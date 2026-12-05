@@ -37,6 +37,8 @@ function view(m) {
       return { text: b.text, data: t.data ? Buffer.from(t.data).toString() : null, url: t.url ?? null };
     })),
     file: m.media ? (m.media.fileName ?? m.media.type) : null,
+    // Emoji reactions on the message, such as the bot's 👌 on a typed answer.
+    reactions: (raw.reactions?.results ?? []).map((r) => r.reaction?.emoticon).filter(Boolean),
     raw: m,
   };
 }
@@ -105,9 +107,12 @@ export async function connectUser({ bot, log = () => {} }) {
     /** The messages seen so far, oldest first. */
     messages: () => [...seen.values()].sort((a, b) => a.id - b.id),
 
-    /** Send a text message, at the chat's top level or into a thread. Returns its view. */
-    async send(text, { thread } = {}) {
-      const m = await client.sendText(peer, text, thread ? { threadId: thread } : {});
+    /**
+     * Send a text message, at the chat's top level or into a thread, and as a
+     * reply to `replyTo` (a message id) if given. Returns its view.
+     */
+    async send(text, { thread, replyTo } = {}) {
+      const m = await client.sendText(peer, text, { ...(thread ? { threadId: thread } : {}), ...(replyTo ? { replyTo } : {}) });
       await refresh();
       return seen.get(m.id) ?? view(m);
     },
@@ -118,6 +123,18 @@ export async function connectUser({ bot, log = () => {} }) {
       const m = await client.sendMedia(peer, input, thread ? { threadId: thread } : {});
       await refresh();
       return seen.get(m.id) ?? view(m);
+    },
+
+    /**
+     * Send files together as one album, the caption on the first. `kind` is
+     * 'document' for files, 'photo' for pictures. Returns the parts' views.
+     */
+    async sendAlbum(files, { caption = '', thread, kind = 'document' } = {}) {
+      const make = kind === 'photo' ? InputMedia.photo : InputMedia.document;
+      const media = files.map((f, i) => make(`file:${f}`, i === 0 && caption ? { caption } : {}));
+      const sent = await client.sendMediaGroup(peer, media, thread ? { threadId: thread } : {});
+      await refresh();
+      return sent.map((m) => seen.get(m.id) ?? view(m));
     },
 
     /**

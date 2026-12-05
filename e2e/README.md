@@ -57,12 +57,19 @@ export default {
 };
 ```
 
-`user` (lib/user.mjs) has `send`, `sendFile`, `createThread`, `waitFor(test)`,
-`waitForButton`, `waitForReply` (the 🌱 Branch button marks a finished turn),
-`waitForQuiet`, `tap` (by text, or by a function of `{ text, data }`), `latest`
-and `download`. Each message it hands back has `text`, `buttons`, `file` and
-`thread` (the thread's id, or null at the top level); `send(text, { thread })`
-and `waitForReply({ thread })` work within one thread.
+`user` (lib/user.mjs) has `send` (into a thread, or as a reply, with
+`{ thread, replyTo }`), `sendFile`, `sendAlbum`, `createThread`, `waitFor(test)`,
+`waitForButton`, `waitForReply` (the 🌱 Branch button marks a finished turn;
+`{ thread }` limits it to one), `waitForQuiet`, `tap` (by text, or by a function
+of `{ text, data }`), `latest` and `download`. Each message it hands back has
+`text`, `buttons`, `file`, `reactions` and `thread` (the thread's id, or null at
+the top level). `lib/png.mjs` makes solid-colour pictures to send.
+
+A 🌱 Branch button is on more than Claude's replies: a new branch's banner and
+a compact's notice have one too, so pick the reply by what comes before it (see
+`06-spinoff`). The test bot's memory guard counts each claude started in the
+last 30 s as memory taken: a scenario that starts several in a row on a busy
+machine may have to wait that out.
 Check what the bot does, not what Claude says: ask for exact output (`reply with
 only…`) and look at files, buttons and messages.
 

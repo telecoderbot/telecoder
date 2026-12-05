@@ -86,6 +86,10 @@ function writeConfig(extra = {}) {
     // machine is often under with the live bots running. A run starts one
     // Claude at a time; 1 GB still stops it short of real exhaustion.
     MEMORY_GUARD_MIN_AVAILABLE_MB: '1024',
+    // And when memory is short, the bot's own claudes idle for 5 s are ended
+    // first (they resume from their transcripts), so a scenario's second
+    // thread finds room its first one held.
+    MEMORY_GUARD_REAP_IDLE_MS: '5000',
     ...extra,
   };
   mkdirSync(CONFIG, { recursive: true });
