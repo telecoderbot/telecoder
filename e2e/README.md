@@ -15,7 +15,9 @@ node run.mjs --model claude-sonnet-5-5
 
 Each scenario gets a fresh bot process, a fresh sandbox project and no memory of
 earlier runs. Output is `PASS`, `FAIL` or `SKIP` (the machine, not the code,
-stopped it: the bot's memory guard, for one) per scenario. Transcripts and bot
+stopped it) per scenario. When the bot's memory guard holds a message, the test
+account taps ⏳ Wait for room as a person would; a scenario is skipped only if
+room never comes, or a wait times out while the guard holds one. Transcripts and bot
 logs go to `/tmp/telecoder-e2e/runs/<time>/`. Exit code 0 when all passed, 1 when
 any failed, 3 when only skips.
 
@@ -69,7 +71,8 @@ A 🌱 Branch button is on more than Claude's replies: a new branch's banner and
 a compact's notice have one too, so pick the reply by what comes before it (see
 `06-spinoff`). The test bot's memory guard counts each claude started in the
 last 30 s as memory taken: a scenario that starts several in a row on a busy
-machine may have to wait that out.
+machine may have to wait that out. Telegram rate-limits the account's history
+polling now and then; the client sits out flood waits of up to two minutes.
 Check what the bot does, not what Claude says: ask for exact output (`reply with
 only…`) and look at files, buttons and messages.
 

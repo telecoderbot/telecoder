@@ -39,6 +39,17 @@ export function whereChatIs(sessionKey: string): { projectPath: string; sessionI
 }
 
 /**
+ * The project folder a chat works in, for a handler that only reads it: the
+ * live conversation's, else the one it left off in, else the bot's home
+ * project. A fresh thread on a home-project bot has no session until its
+ * first message, and a restart drops every session; neither should leave a
+ * command that just looks at the folder asking for /dir. Loads nothing.
+ */
+export function projectFor(sessionKey: string): string | undefined {
+  return whereChatIs(sessionKey)?.projectPath ?? homeProject();
+}
+
+/**
  * Require a session that is already live in memory.
  *
  * For commands that inspect or act on the current session but shouldn't

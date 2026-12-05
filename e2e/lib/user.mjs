@@ -9,12 +9,14 @@
 // mtcute rather than GramJS: GramJS stopped at API layer 198, before bots could
 // have threads in private chats, so it can neither open one nor tell which
 // thread a message is in.
-import { TelegramClient, MemoryStorage, InputMedia } from '@mtcute/node';
+import { TelegramClient, MemoryStorage, InputMedia, networkMiddlewares } from '@mtcute/node';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { SESSION } from './paths.mjs';
 
 const POLL_MS = 1200;
+/** The memory guard's button that waits until a Claude fits. */
+const GUARD_WAIT = '⏳ Wait for room';
 
 /** Plain, comparable view of a message. */
 function view(m) {
@@ -52,7 +54,13 @@ const matches = (s, p) => (p instanceof RegExp ? p.test(s) : s === p);
 /** A client logged in as the test account, from .session/session. */
 export async function connectClient() {
   const { apiId, apiHash } = JSON.parse(readFileSync(path.join(SESSION, 'telegram-api.json'), 'utf8'));
-  const client = new TelegramClient({ apiId, apiHash, storage: new MemoryStorage(), logLevel: 1 });
+  const client = new TelegramClient({
+    apiId, apiHash, storage: new MemoryStorage(), logLevel: 1,
+    // Polling the history for a run or two in a row can earn a flood wait of
+    // some seconds; sit it out rather than fail the scenario (mtcute's own
+    // limit is 10 s).
+    network: { middlewares: networkMiddlewares.basic({ floodWaiter: { maxWait: 120_000 } }) },
+  });
   await client.importSession(readFileSync(path.join(SESSION, 'session'), 'utf8').trim());
   await client.connect();
   return client;
@@ -68,6 +76,8 @@ export async function connectUser({ bot, log = () => {} }) {
   // Buttons pressed whenever they show up (setup questions no scenario is about).
   const autoTaps = [];
   const autoTapped = new Set();
+  // Messages the memory guard held, by the id of its question.
+  const guardHeld = new Set();
 
   async function refresh(limit = 40) {
     const msgs = await client.getHistory(peer, { limit });
@@ -83,8 +93,20 @@ export async function connectUser({ bot, log = () => {} }) {
       seen.set(m.id, v);
     }
     for (const v of api.messages()) {
+      // The memory guard holds a message while the machine is short: wait
+      // for room, as a user would. Only when the wait runs out (it asks
+      // again) is the run off, and that's the machine's doing, not the bot's.
       if (!v.out && /^🧠 Memory is tight/.test(v.text)) {
-        throw new EnvironmentError('the bot\'s memory guard held the message: this machine is short of memory right now. ' + v.text.split('\n')[1]);
+        guardHeld.add(v.id);
+        if (/didn't come/.test(v.text)) {
+          throw new EnvironmentError('the bot\'s memory guard held a message and room never came: this machine is short of memory right now. ' + v.text.split('\n')[1]);
+        }
+        if (!autoTapped.has(v.id) && buttonList(v).some((b) => b.text === GUARD_WAIT)) {
+          autoTapped.add(v.id);
+          log(`⏺ memory guard: ${v.text.split('\n')[1]}`);
+          await api.tap(v, GUARD_WAIT);
+        }
+        continue;
       }
       if (v.out || autoTapped.has(v.id)) continue;
       const pattern = autoTaps.find((p) => buttonList(v).some((b) => matches(b.text, p)));
@@ -158,7 +180,11 @@ export async function connectUser({ bot, log = () => {} }) {
         await refresh();
         const hit = api.messages().find((v) => !v.out && v.id > after && test(v));
         if (hit) return hit;
-        if (Date.now() > end) throw new Error(`Timed out after ${timeout / 1000}s waiting for ${what}`);
+        if (Date.now() > end) {
+          const held = [...guardHeld].some((id) => id > after);
+          if (held) throw new EnvironmentError(`Timed out after ${timeout / 1000}s waiting for ${what}, while the memory guard held a message for room`);
+          throw new Error(`Timed out after ${timeout / 1000}s waiting for ${what}`);
+        }
         await new Promise((r) => setTimeout(r, POLL_MS));
       }
     },

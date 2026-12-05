@@ -47,6 +47,14 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Fixed
 
+- **A mistyped command in a new thread gets "did you mean" too.** The check
+  that answers `/comands` with the commands it probably meant only ran in a
+  conversation already under way, so the first message of a new thread, or
+  of any chat since the bot restarted, went to Claude as a prompt. It now
+  goes by the project the thread opens in. `/projectcommands` and `/file`
+  had the same gap and answered *No project set* there; they work from the
+  first message too.
+
 - **A dialog nobody answered is no longer reported as an error.** When one of
   Claude Code's dialogs ran past the question timeout, the chat was told
   twice: a ⏱️ line on the dialog's message, and a separate *❌ Error: Nobody

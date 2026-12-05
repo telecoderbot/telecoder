@@ -22,7 +22,7 @@ import { replyMd, getEffortLabel, effortLevelLabel, withBackToPrevious } from '.
 import { getSessionTopic } from './command/topic.js';
 import { describeSource } from './command/prefs-scope.js';
 import { describeRole } from './command/access.js';
-import { requireActiveSession } from './session-guard.js';
+import { NO_PROJECT_MESSAGE, projectFor } from './session-guard.js';
 
 // Re-exported so the modules that already import from this file keep working
 // while the command handlers are split out domain by domain.
@@ -358,9 +358,9 @@ export async function handleProjectCommands(ctx: Context): Promise<void> {
   if (!keyInfo) return;
   const { sessionKey } = keyInfo;
 
-  const session = sessionManager.getSession(sessionKey);
-  if (!session) {
-    await replyMd(ctx, '⚠️ No project set. Use `/dir` first.');
+  const workingDirectory = projectFor(sessionKey);
+  if (!workingDirectory) {
+    await replyFormatted(ctx, NO_PROJECT_MESSAGE);
     return;
   }
 
@@ -368,7 +368,7 @@ export async function handleProjectCommands(ctx: Context): Promise<void> {
   const { getAvailableCommands: getClaudeCommands } = await import('../../claude/available-commands.js');
   const { getBotCommandNames } = await import('../../claude/command-parser.js');
 
-  const projectCommands = getProjectCommands(session.workingDirectory);
+  const projectCommands = getProjectCommands(workingDirectory);
   // Ask the binary the chat's turns actually run through: command sets differ
   // between releases, and another install's list would name commands that
   // don't exist here.
@@ -376,11 +376,11 @@ export async function handleProjectCommands(ctx: Context): Promise<void> {
   // A cold cache means a probe — a fresh headless process — so show a typing
   // indicator rather than leaving the chat silent for a second or two.
   const typing = ctx.replyWithChatAction?.('typing');
-  const snapshot = await getClaudeCommands(session.workingDirectory, executable);
+  const snapshot = await getClaudeCommands(workingDirectory, executable);
   await typing?.catch(() => { /* chat action is best-effort */ });
 
   await replyFormatted(ctx, buildProjectCommandsMessage({
-    directory: path.basename(session.workingDirectory),
+    directory: path.basename(workingDirectory),
     projectCommands,
     snapshot,
     botCommandNames: getBotCommandNames(),
@@ -503,8 +503,11 @@ export async function handleFile(ctx: Context): Promise<void> {
   const text = ctx.message?.text || '';
   const filePath = text.split(' ').slice(1).join(' ').trim();
 
-  const session = await requireActiveSession(ctx, sessionKey);
-  if (!session) return;
+  const workingDirectory = projectFor(sessionKey);
+  if (!workingDirectory) {
+    await replyFormatted(ctx, NO_PROJECT_MESSAGE);
+    return;
+  }
 
   if (!filePath) {
     await replyFormatted(ctx, new EntityText()
@@ -515,7 +518,7 @@ export async function handleFile(ctx: Context): Promise<void> {
     return;
   }
 
-  const fullPath = await resolveShareableFile(ctx, session.workingDirectory, filePath);
+  const fullPath = await resolveShareableFile(ctx, workingDirectory, filePath);
   if (!fullPath) return;
 
   const success = await messageSender.sendDocument(ctx, fullPath, `📎 ${path.basename(fullPath)}`);
