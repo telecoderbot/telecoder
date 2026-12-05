@@ -72,7 +72,7 @@ import {
 } from './tui-state.js';
 import { stageImagesForPty } from './stage-images.js';
 import {
-  blockingModal, openDialogError, relayDialog, type ModalPty, type RelayStage,
+  blockingModal, dialogLeftOpen, relayDialog, type ModalPty, type RelayStage,
 } from './modal-relay.js';
 import { questionTimeoutMs } from './ask-user.js';
 import {
@@ -2247,9 +2247,10 @@ export class PtyProvider implements Provider {
    * Put claude's dialog in the chat and press what comes back, screen after
    * screen for a dialog that has more than one.
    *
-   * Returns only once the dialog has closed. Every other outcome throws,
-   * saying what it means for `stage` (see openDialogError) — that beats a
-   * silent retry. Nothing is pressed on a timeout: see modal-relay.ts for why
+   * Returns only once the dialog has closed. Every other outcome throws a
+   * DialogLeftOpen, saying what it means for `stage` (see openDialogError) —
+   * that beats a silent retry. A dialog nobody answered is the exception in
+   * how it is reported: its own message says so, and the chat gets no error. Nothing is pressed on a timeout: see modal-relay.ts for why
    * an unanswered dialog is left exactly as it is.
    */
   private async _relayModal(
@@ -2283,7 +2284,7 @@ export class PtyProvider implements Provider {
     }));
     console.warn(`[PtyProvider] ${sessionKey}: claude opened a dialog — relay ${outcome.kind}`);
 
-    if (outcome.kind !== 'closed') throw new Error(openDialogError(outcome, stage));
+    if (outcome.kind !== 'closed') throw dialogLeftOpen(outcome, stage);
     // Marked only now, with the dialog gone: from here the screen looks like a
     // finished turn until claude resumes, and _checkEndOfTurn needs to know
     // not to believe it.

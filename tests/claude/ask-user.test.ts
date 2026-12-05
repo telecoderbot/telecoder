@@ -146,7 +146,8 @@ describe('closeExpiredQuestion', () => {
 
   it('rewrites the question with the note, which takes the keyboard down with it', async () => {
     const api = fakeApi();
-    await close(api, '❓ Pick one');
+    // True: the note is on the message, so its caller need not say it elsewhere.
+    expect(await close(api, '❓ Pick one')).toBe(true);
     // An edit without reply_markup is what removes the keyboard.
     expect(api.editMessageText).toHaveBeenCalledWith(42, 7, '❓ Pick one\n\n⏱️ No answer.', undefined);
     expect(api.editMessageReplyMarkup).not.toHaveBeenCalled();
@@ -162,13 +163,13 @@ describe('closeExpiredQuestion', () => {
   it('still takes the keyboard down when Telegram refuses the rewrite', async () => {
     const api = fakeApi();
     api.editMessageText.mockRejectedValue(new Error('400: Bad Request'));
-    await close(api, '❓ Pick one');
+    expect(await close(api, '❓ Pick one')).toBe(false);
     expect(api.editMessageReplyMarkup).toHaveBeenCalledWith(42, 7);
   });
 
   it('takes the keyboard down on its own when the note will not fit', async () => {
     const api = fakeApi();
-    await close(api, 'x'.repeat(4090));
+    expect(await close(api, 'x'.repeat(4090))).toBe(false);
     expect(api.editMessageText).not.toHaveBeenCalled();
     expect(api.editMessageReplyMarkup).toHaveBeenCalledWith(42, 7);
   });
@@ -178,7 +179,7 @@ describe('closeExpiredQuestion', () => {
     api.editMessageText.mockRejectedValue(new Error('gone'));
     api.editMessageReplyMarkup.mockRejectedValue(new Error('gone'));
     const quiet = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    await expect(close(api, '❓ Pick one')).resolves.toBeUndefined();
+    await expect(close(api, '❓ Pick one')).resolves.toBe(false);
     quiet.mockRestore();
   });
 });

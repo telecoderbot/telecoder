@@ -194,7 +194,9 @@ export function answerOrHangUp<T>(answer: Promise<T>, signal?: AbortSignal): Pro
  * formatting. They stay valid because the footer only appends.
  *
  * Best-effort, like the answered path in bot.ts. A footer that won't fit or an
- * edit Telegram refuses still gets the keyboard taken down on its own.
+ * edit Telegram refuses still gets the keyboard taken down on its own. True
+ * when the note is on the message, for a caller that has to say it elsewhere
+ * when it isn't.
  */
 export async function closeExpiredQuestion(
   api: Pick<Api, 'editMessageText' | 'editMessageReplyMarkup'>,
@@ -202,8 +204,8 @@ export async function closeExpiredQuestion(
   text: string,
   note: string,
   entities?: MessageEntity[],
-): Promise<void> {
-  await closeQuestion(api, message, appendExpiredFooter(text, note), entities);
+): Promise<boolean> {
+  return closeQuestion(api, message, appendExpiredFooter(text, note), entities);
 }
 
 /**
@@ -234,12 +236,12 @@ async function closeQuestion(
   message: { chat: { id: number }; message_id: number },
   closed: string | null,
   entities?: MessageEntity[],
-): Promise<void> {
+): Promise<boolean> {
   const chatId = message.chat.id;
   if (closed !== null) {
     try {
       await api.editMessageText(chatId, message.message_id, closed, entities ? { entities } : undefined);
-      return;
+      return true;
     } catch {
       // Losing the note is cosmetic; a live keyboard on a closed question is
       // not — fall through and take the keyboard down on its own.
@@ -252,6 +254,7 @@ async function closeQuestion(
     // and the tap handler strips the keyboard then.
     console.warn('[AskUser] could not close a question:', err instanceof Error ? err.message : err);
   }
+  return false;
 }
 
 /**

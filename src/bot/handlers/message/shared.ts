@@ -20,6 +20,7 @@ import { parseSessionKey } from '../../../utils/session-key.js';
 import { getSessionTopic, setSessionTopic } from '../command.handler.js';
 import { getMsSinceTopicSet } from '../command/topic-store.js';
 import { turnErrorReply } from '../../../claude/claude-auth.js';
+import { unansweredDialogNotice } from '../../../claude/dialog-left-open.js';
 
 export { requireSession } from '../session-guard.js';
 
@@ -96,6 +97,14 @@ export async function runQueuedTurn(
     await queueRequest(sessionKey, message, run);
   } catch (error) {
     if ((error as Error).message === 'Queue cleared') return;
+    // A dialog nobody answered is a pause, and the dialog's own message says
+    // so. An `❌ Error` beside it read as if something had broken.
+    const unanswered = unansweredDialogNotice(error);
+    if (unanswered) {
+      console.warn(`[${label}] ${sessionKey}: stopped waiting on a dialog nobody answered`);
+      if (unanswered.reply) await ctx.reply(unanswered.reply);
+      return;
+    }
     console.error(`[${label}] Turn failed:`, error);
     // An auth failure gets a reply saying how to sign in rather than the
     // CLI's own "Please run /login", which nobody can do from a phone.

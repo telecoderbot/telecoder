@@ -48,6 +48,7 @@ import {
   closeAnsweredQuestion, closeExpiredQuestion, createPendingQuestion, questionTimeoutMinutes,
   resolvePendingQuestionWithText, type AskUserAnswer,
 } from './ask-user.js';
+import { DialogLeftOpen } from './dialog-left-open.js';
 import {
   arrowsTo, keystrokeFor, parseModal, tabsOn, type ModalOption, type ModalTabs, type TuiModal,
 } from './tui-modal.js';
@@ -95,8 +96,12 @@ export type ModalOutcome =
    * what the screen has to move on from for the press to have done anything.
    */
   | { kind: 'answered'; label: string; dialog: TuiModal; option?: ModalOption }
-  /** Nobody tapped in time. The dialog is untouched and still on screen. */
-  | { kind: 'timeout' }
+  /**
+   * Nobody tapped in time. The dialog is untouched and still on screen. `told`
+   * when its message in the chat now ends on {@link unansweredNote}, so there
+   * is nothing left to say about it.
+   */
+  | { kind: 'timeout'; told: boolean }
   /** The user chose to leave it alone, or we could offer nothing to press. */
   | { kind: 'declined'; why: string }
   /** We could not drive it: the cursor would not land where it was asked to. */
@@ -322,6 +327,10 @@ export type OpenDialog =
  * people off to resend a message claude already had. What stops there is the
  * bot waiting on the turn, while claude stays paused on the dialog — and the
  * next message meets it before anything else, with its buttons.
+ *
+ * For a dialog nobody answered this is the fallback: the dialog's own message
+ * normally says it ({@link unansweredNote}), and this goes out only when that
+ * line could not be written there.
  */
 export function openDialogError(dialog: OpenDialog, stage: RelayStage): string {
   if (stage === 'before-prompt') {
@@ -346,6 +355,28 @@ export function openDialogError(dialog: OpenDialog, stage: RelayStage): string {
     default:
       return `I stopped waiting on this turn — ${dialog.why}. Claude Code is still paused on that dialog.`;
   }
+}
+
+/**
+ * The error a turn stops on at `dialog`. Nobody answering is the one ending
+ * that is a pause and not a failure, and `told` rides along so that the chat
+ * isn't told twice (dialog-left-open.ts).
+ */
+export function dialogLeftOpen(dialog: OpenDialog, stage: RelayStage): DialogLeftOpen {
+  const unanswered = dialog.kind === 'timeout';
+  return new DialogLeftOpen(openDialogError(dialog, stage), unanswered, unanswered && dialog.told);
+}
+
+/**
+ * The line a dialog's message ends on when nobody answered it in time. It is
+ * the whole notice: what happened, and how to get the buttons back. The turn
+ * stops without an error message beside it (dialog-left-open.ts).
+ */
+export function unansweredNote(stage: RelayStage): string {
+  const left = `No answer within ${questionTimeoutMinutes()} min, so I left the dialog alone`;
+  return stage === 'before-prompt'
+    ? `${left} and your message wasn't delivered. Send it again to get the dialog's buttons back.`
+    : `${left}. Claude Code is paused on it until your next message, which brings its buttons back.`;
 }
 
 /**
@@ -474,8 +505,9 @@ export async function relayModal(
     return { kind: 'declined', why: 'the dialog offers no keys this bot can press' };
   }
 
-  const answer = await ask(ctx, sessionKey, message, choices, labels, typing !== null, hooks);
-  if (!answer) return { kind: 'timeout' };
+  const asked = await ask(ctx, sessionKey, message, choices, labels, typing !== null, stage, hooks);
+  if (!asked.answer) return { kind: 'timeout', told: asked.told };
+  const { answer } = asked;
   const choice = answer.typed ? undefined : choices[answer.index];
   if (!answer.typed && !choice) return { kind: 'declined', why: 'you chose to leave it alone' };
 
@@ -502,7 +534,7 @@ export async function relayModal(
   }
   // The plan's row for a note is a line to type on, and a tap can't type.
   if (feedbackRow(current)?.index === choice.index) {
-    const note = await askWhatToChange(pty, sessionKey, ctx, current, choice, hooks);
+    const note = await askWhatToChange(pty, sessionKey, ctx, current, choice, stage, hooks);
     return note === 'back' ? relayModal(pty, sessionKey, ctx, cwd, stage, shown, hooks) : note;
   }
   return pressOption(pty, current, choice.index, choice.label);
@@ -510,9 +542,10 @@ export async function relayModal(
 
 /**
  * Put a question to the chat and wait for what comes back: a tap, a message
- * when `typing` says the question takes one, or null when nobody answers in
- * QUESTION_TIMEOUT_MINUTES, as for any other question a turn asks. The
- * question's message is closed here in the two cases no tap closed it.
+ * when `typing` says the question takes one, or no answer when nobody gives
+ * one in QUESTION_TIMEOUT_MINUTES, as for any other question a turn asks. The
+ * question's message is closed here in the two cases no tap closed it; `told`
+ * says whether {@link unansweredNote} made it onto the message.
  */
 async function ask(
   ctx: Context,
@@ -521,8 +554,9 @@ async function ask(
   choices: ModalChoice[],
   labels: string[],
   typing: boolean,
+  stage: RelayStage,
   hooks: RelayHooks | undefined,
-): Promise<AskUserAnswer | null> {
+): Promise<{ answer: AskUserAnswer } | { answer: null; told: boolean }> {
   const { id, promise } = createPendingQuestion(labels, undefined, sessionKey);
   const keyboard = layOut(choices, labels, (idx) => `q:${id}:${idx}`);
   const { sent, entities } = await send(ctx, sessionKey, message, keyboard);
@@ -545,18 +579,14 @@ async function ask(
   stopTyped?.();
   await tell(hooks?.settled);
   if (!answer) {
-    await closeExpiredQuestion(
-      ctx.api, sent, message.text,
-      `No answer within ${questionTimeoutMinutes()} min, so I left the dialog alone.`,
-      entities,
-    );
-    return null;
+    const told = await closeExpiredQuestion(ctx.api, sent, message.text, unansweredNote(stage), entities);
+    return { answer: null, told };
   }
   // A tap closes its question in bot.ts; a typed answer has no tap to do it.
   if (answer.typed) {
     await closeAnsweredQuestion(ctx.api, sent, message.text, shownTypedAnswer(answer.label), entities);
   }
-  return answer;
+  return { answer };
 }
 
 const CHANGED: ModalOutcome = { kind: 'failed', why: 'the dialog changed before your answer reached it' };
@@ -600,14 +630,16 @@ async function askWhatToChange(
   ctx: Context,
   modal: TuiModal,
   row: Extract<ModalChoice, { kind: 'row' }>,
+  stage: RelayStage,
   hooks: RelayHooks | undefined,
 ): Promise<ModalOutcome | 'back'> {
   const message = new EntityText()
     .add('✏️ ').bold('What should change?').newline()
     .italic("Send it as a message and I'll give it to Claude with the plan.")
     .build();
-  const answer = await ask(ctx, sessionKey, message, [], [WITHOUT_NOTE, BACK_TO_CHOICES], true, hooks);
-  if (!answer) return { kind: 'timeout' };
+  const asked = await ask(ctx, sessionKey, message, [], [WITHOUT_NOTE, BACK_TO_CHOICES], true, stage, hooks);
+  if (!asked.answer) return { kind: 'timeout', told: asked.told };
+  const { answer } = asked;
   if (!answer.typed && answer.index !== 0) return 'back';
 
   const current = stillOpen(pty, modal);

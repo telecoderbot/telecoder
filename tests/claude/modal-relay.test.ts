@@ -2,7 +2,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { Context } from 'grammy';
 import type { MessageEntity } from 'grammy/types';
 import {
-  blockingModal, buildChoices, buildModalMessage, layOut, openDialogError, relayDialog, relayModal, typedInput,
+  blockingModal, buildChoices, buildModalMessage, dialogLeftOpen, layOut, openDialogError, relayDialog, relayModal,
+  typedInput,
+  unansweredNote,
   type ModalPty, type OpenDialog, type RelayHooks,
 } from '../../src/claude/modal-relay.js';
 import { parseModal } from '../../src/claude/tui-modal.js';
@@ -506,7 +508,7 @@ describe('relayModal', () => {
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     resolvePendingQuestion(questionId(sent), 99); // out of range → resolves null
 
-    expect(await pending).toEqual({ kind: 'timeout' });
+    expect(await pending).toEqual({ kind: 'timeout', told: true });
     expect(pty.written).toEqual([]);
   });
 
@@ -520,16 +522,52 @@ describe('relayModal', () => {
     const pending = relayModal(pty, '42', ctx, '/tmp/x', 'before-prompt');
     await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
 
-    expect(await pending).toEqual({ kind: 'timeout' });
+    expect(await pending).toEqual({ kind: 'timeout', told: true });
     expect(pty.written).toEqual([]);
     // With the entities it went out with — an edit without them would strip
     // the dialog back to plain text just as it closes.
     expect(sent[0].entities?.length).toBeGreaterThan(0);
     expect(edits).toEqual([{
       messageId: 1,
-      text: `${sent[0].text}\n\n⏱️ No answer within 10 min, so I left the dialog alone.`,
+      text: `${sent[0].text}\n\n⏱️ ${unansweredNote('before-prompt')}`,
       entities: sent[0].entities,
     }]);
+  });
+
+  it('says on the dialog itself what an unanswered dialog means for the turn', async () => {
+    // The whole notice is this one line. A second message beside it, headed
+    // "❌ Error", made a pause look like a breakage.
+    expect(unansweredNote('mid-turn')).toBe(
+      'No answer within 10 min, so I left the dialog alone. Claude Code is paused on it '
+      + 'until your next message, which brings its buttons back.',
+    );
+    expect(unansweredNote('before-prompt')).toBe(
+      "No answer within 10 min, so I left the dialog alone and your message wasn't delivered. "
+      + "Send it again to get the dialog's buttons back.",
+    );
+
+    vi.useFakeTimers();
+    const pty = fakePty([trustDialog]);
+    const { ctx, sent, edits } = fakeCtx();
+    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+
+    expect(await pending).toEqual({ kind: 'timeout', told: true });
+    expect(edits[0].text).toBe(`${sent[0].text}\n\n⏱️ ${unansweredNote('mid-turn')}`);
+  });
+
+  it('reports a note that never reached the dialog, so it can be said elsewhere', async () => {
+    vi.useFakeTimers();
+    const pty = fakePty([trustDialog]);
+    const { ctx } = fakeCtx();
+    vi.mocked(ctx.api.editMessageText).mockRejectedValue(new Error('Bad Request: message is too long'));
+
+    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+
+    expect(await pending).toEqual({ kind: 'timeout', told: false });
+    // The keyboard still comes down on its own.
+    expect(ctx.api.editMessageReplyMarkup).toHaveBeenCalledTimes(1);
   });
 
   it('presses nothing when the user leaves it alone', async () => {
@@ -671,7 +709,7 @@ function styled(message: { text: string; entities: MessageEntity[] }): [string, 
 
 describe('openDialogError', () => {
   const open: OpenDialog[] = [
-    { kind: 'timeout' },
+    { kind: 'timeout', told: false },
     { kind: 'declined', why: 'you chose to leave it alone' },
     { kind: 'failed', why: 'the cursor stopped on option 1, not 2' },
     { kind: 'still-open', label: '1. Yes' },
@@ -692,8 +730,20 @@ describe('openDialogError', () => {
       .toBe('I stopped waiting on this turn — you chose to leave it alone. Claude Code is still paused on that dialog.');
   });
 
+  it('marks only an unanswered dialog as a pause, and carries whether the chat was told', () => {
+    expect(dialogLeftOpen({ kind: 'timeout', told: true }, 'mid-turn')).toMatchObject({ unanswered: true, told: true });
+    expect(dialogLeftOpen({ kind: 'timeout', told: false }, 'mid-turn')).toMatchObject({
+      unanswered: true,
+      told: false,
+      message: openDialogError({ kind: 'timeout', told: false }, 'mid-turn'),
+    });
+    for (const dialog of open.slice(1)) {
+      expect(dialogLeftOpen(dialog, 'mid-turn'), dialog.kind).toMatchObject({ unanswered: false, told: false });
+    }
+  });
+
   it('points a dialog left open mid-turn at the next message, which offers it again', () => {
-    expect(openDialogError({ kind: 'timeout' }, 'mid-turn')).toMatch(/next message, which brings its buttons back\.$/);
+    expect(openDialogError({ kind: 'timeout', told: false }, 'mid-turn')).toMatch(/next message, which brings its buttons back\.$/);
     expect(openDialogError({ kind: 'still-open', label: '1. Yes' }, 'mid-turn'))
       .toBe('I pressed "1. Yes", but Claude Code\'s dialog is still open, so I stopped waiting on this turn. '
         + 'Your next message brings its buttons back.');

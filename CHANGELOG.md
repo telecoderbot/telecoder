@@ -47,6 +47,15 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Fixed
 
+- **A dialog nobody answered is no longer reported as an error.** When one of
+  Claude Code's dialogs ran past the question timeout, the chat was told
+  twice: a ⏱️ line on the dialog's message, and a separate *❌ Error: Nobody
+  answered Claude Code's dialog…* that made a pause look like a breakage.
+  The ⏱️ line now says all of it (the dialog was left alone, Claude Code is
+  paused on it, and the next message brings its buttons back), and no error
+  follows. Only when that line can't be written on the dialog's message does
+  the same text go out as a message of its own, marked ⏸️.
+
 - **A permission prompt for a read or a search reaches the chat.** Claude
   Code folds reads and searches into one row (`● Reading 1 file…`), and that
   row's bullet goes on blinking under the permission prompt the call opened,

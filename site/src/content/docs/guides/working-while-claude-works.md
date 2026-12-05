@@ -85,7 +85,8 @@ it, and the rest of the reply arrives under it as a new message once you have an
 
 A dialog nobody answers within the question timeout
 ([`QUESTION_TIMEOUT_MINUTES`](../reference/configuration.md), ten minutes unless set) stays
-open in Claude Code, and the bot stops waiting on the turn, so the chat is free again. Your
+open in Claude Code, and the bot stops waiting on the turn, so the chat is free again. The
+dialog's message loses its buttons and ends on a ⏱️ line saying so; nothing has failed. Your
 next message brings the dialog's buttons back. Answer them and Claude carries on with the
 turn it was in: any further dialog it opens arrives as well, what it goes on to write is
 posted when that turn ends, and your message is delivered after it.
