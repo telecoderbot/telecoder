@@ -17,6 +17,10 @@ The tests need no Telegram bot, no Claude login and no `.env`: `vitest.config.ts
 dummy values and keeps the suite away from any real `.env`. To run the bot itself, follow
 the [Quick Start](README.md#quick-start).
 
+[`e2e/`](e2e/README.md) holds end-to-end tests: a Telegram account drives a bot built from
+the working tree, with a real Claude behind it. They need the maintainer's test account and
+bot, so they run locally, not in CI.
+
 ## Before you open a pull request
 
 - `npm run typecheck`, `npm test` and `npm run build` pass (CI runs the same three)

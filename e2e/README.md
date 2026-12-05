@@ -1,0 +1,74 @@
+# End-to-end tests
+
+A real Telegram account talks to a real TeleCoder bot built from the working
+tree, with a real Claude behind it, and checks what comes back: messages,
+buttons, files, and what happened in the project. This covers what unit tests
+and the live TUI probes can't: the whole path through Telegram.
+
+```sh
+cd e2e
+node run.mjs                 # build the working tree, run every scenario
+node run.mjs approval files  # only scenarios whose file names contain these words
+node run.mjs --no-build      # reuse the last build
+node run.mjs --model claude-sonnet-5-5
+```
+
+Each scenario gets a fresh bot process, a fresh sandbox project and no memory of
+earlier runs. Output is `PASS`, `FAIL` or `SKIP` (the machine, not the code,
+stopped it: the bot's memory guard, for one) per scenario. Transcripts and bot
+logs go to `/tmp/telecoder-e2e/runs/<time>/`. Exit code 0 when all passed, 1 when
+any failed, 3 when only skips.
+
+## What it uses
+
+- **The test account**: a separate Telegram account on a prepaid number (the one
+  the demo videos use), driven through Telegram's user API with
+  [GramJS](https://gram.js.org). Buttons, threads and files come back as data.
+- **The test bot**: a bot of its own, which nothing else runs.
+- **The build**: the working tree, uncommitted changes included, copied to
+  `/tmp/telecoder-e2e/build` and compiled there. The repo's `dist/` and `.env`
+  aren't touched.
+- **The sandbox**: `/tmp/telecoder-e2e/projects/sandbox`, a small git repo made
+  new for each scenario. Its `.claude/settings.json` makes every `touch` ask for
+  approval.
+- **Claude**: the account's own login, Haiku by default, without the account's
+  `~/.claude` setup (`CLAUDE_USER_SETUP=off`).
+
+The runner starts the bot with only a short list of environment variables, and
+refuses to go on unless the bot comes up as the test bot with the test account as
+its only user. Started from inside a live bot, it would otherwise inherit that
+bot's token.
+
+## Writing a scenario
+
+A file in `scenarios/` that exports `{ run }`. `run` gets `{ user, sandbox, log, runDir, name }`:
+
+```js
+export default {
+  async run({ user, sandbox }) {
+    const sent = await user.send('Run exactly this command with the Bash tool: touch approved.txt');
+    const ask = await user.waitForButton(/^1\. Yes/, { after: sent.id });
+    await user.tap(ask, /^1\. Yes/);
+    await user.waitForReply({ after: ask.id });
+    // ...then check the sandbox
+  },
+};
+```
+
+`user` (lib/user.mjs) has `send`, `sendFile`, `waitFor(test)`, `waitForButton`,
+`waitForReply` (the 🌱 Branch button marks a finished turn), `waitForQuiet`,
+`tap` (by text, or by a function of `{ text, data }`), `latest` and `download`.
+Check what the bot does, not what Claude says: ask for exact output (`reply with
+only…`) and look at files, buttons and messages.
+
+## One-time setup (done)
+
+All of it lives in `.session/` (gitignored; full access to the account and
+the bot, so never share it):
+
+- `telegram-api.json`: `api_id`/`api_hash` from my.telegram.org.
+- `session`: the user API login. `TG_PHONE=… node login.mjs` makes a new one;
+  `node read-code.mjs` fetches the login code from the account's Telegram Web
+  login in `../demo-videos/.session/`. The account has a two-step password: put
+  it in `.session/password` when the login asks for it.
+- `bot-token`, `bot-username`: from `node create-bot.mjs`.

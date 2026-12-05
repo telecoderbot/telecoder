@@ -1,0 +1,10 @@
+{
+  "name": "telecoder-e2e",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end tests: a real Telegram user account talks to a test TeleCoder bot. Not part of the npm package.",
+  "dependencies": {
+    "playwright-core": "^1.64.0",
+    "telegram": "^2.26.22"
+  }
+}
