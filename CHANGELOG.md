@@ -47,6 +47,14 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Fixed
 
+- **A message the memory guard dropped can be sent again with a tap.** When
+  memory was tight and the message was dropped, or nobody answered the
+  question in time, the notice said to send it again, which from a phone
+  meant retyping it. The notice now has ↩️ *Send it again*: it sends the same
+  text through the same check, so a machine still short of memory asks again,
+  now with someone there. Only the sender or an admin can tap it, and it is
+  kept for a day.
+
 - **A mistyped command in a new thread gets "did you mean" too.** The check
   that answers `/comands` with the commands it probably meant only ran in a
   conversation already under way, so the first message of a new thread, or

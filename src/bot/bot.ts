@@ -87,6 +87,7 @@ import {
 } from './handlers/command/access.js';
 import { handleAutoApprove } from './handlers/command/auto-approve.js';
 import { handleSuggestionTapCallback } from './handlers/suggestion.handler.js';
+import { handleResendCallback, isResendCallback } from './handlers/resend-dropped.js';
 import { handleVoice } from './handlers/voice.handler.js';
 import { handlePhoto, handleImageDocument, handleTextDocument } from './handlers/photo.handler.js';
 import {
@@ -610,6 +611,8 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
       await handleEffortCallback(ctx);
     } else if (data.startsWith('sgt:')) {
       await handleSuggestionTapCallback(ctx);
+    } else if (isResendCallback(data)) {
+      await handleResendCallback(ctx);
     } else {
       // Nothing answers to this button: it is on a message from a build that
       // named its buttons differently. Say so rather than leave the tap spinning.

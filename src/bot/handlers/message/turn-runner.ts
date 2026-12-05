@@ -13,6 +13,7 @@ import { progressCallbacks, toolCallbacks, withStreamingTurn } from '../../../te
 import { fireAutoTopic } from './shared.js';
 import { closeTurn, relayCatchUpIfMissed } from './turn-notify.js';
 import { guardSpawn } from '../../../claude/memory-guard.js';
+import { resendKeyboard } from '../resend-dropped.js';
 
 
 /**
@@ -23,10 +24,11 @@ import { guardSpawn } from '../../../claude/memory-guard.js';
 export async function runTurn(ctx: Context, sessionKey: string, message: string): Promise<void> {
   // A message that would start a new claude on a machine short of memory is
   // held until the chat says so (see memory-guard.ts). One to a running
-  // claude passes straight through.
+  // claude passes straight through. A message it drops gets a button that
+  // sends it again, so nobody has to retype it.
   const guard = await guardSpawn(ctx, sessionKey);
   if (!guard.proceed) {
-    await ctx.reply(guard.message);
+    await ctx.reply(guard.message, { reply_markup: resendKeyboard(sessionKey, message, ctx.from?.id) });
     return;
   }
   await streamTurn(ctx, sessionKey, message);

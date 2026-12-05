@@ -41,7 +41,7 @@ import { EntityText } from '../telegram/entities.js';
 export interface SpawnGuardOutcome {
   /** True when the message may go on to start a claude. */
   proceed: boolean;
-  /** What to tell the chat when it may not. Empty when it may. */
+  /** What to tell the chat when it may not. Empty when it may. The caller offers the resend. */
   message: string;
 }
 
@@ -244,7 +244,7 @@ async function askChat(ctx: Context, sessionKey: string, mem: MemoryReading, sta
     const answer = await promise;
     if (answer === null) {
       await closeExpiredQuestion(api, sent, shown.text, `No answer within ${timeoutMin} min, so the message was dropped.`, shown.entities);
-      return { proceed: false, message: `🧠 Memory was tight and nobody answered in ${timeoutMin} min, so that message was dropped. Send it again to start Claude anyway.` };
+      return { proceed: false, message: `🧠 Memory was tight and nobody answered in ${timeoutMin} min, so that message was dropped.` };
     }
     let chosen = labels[answer.index];
 
@@ -292,7 +292,7 @@ async function askChat(ctx: Context, sessionKey: string, mem: MemoryReading, sta
       return noteSpawn(sessionKey);
     }
     await closeQuestion(api, sent, shown, `✅ Answered: ${DROP}`);
-    return { proceed: false, message: '🧠 Dropped. Send it again when you want Claude started anyway.' };
+    return { proceed: false, message: '🧠 Dropped.' };
   }
 }
 
