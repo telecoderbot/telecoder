@@ -1,12 +1,15 @@
-// The test account, through Telegram's user API (GramJS). It talks to the bot
+// The test account, through Telegram's user API (mtcute). It talks to the bot
 // the way a person does, and reads what comes back as data: text, buttons,
 // threads, files.
 //
 // The bot streams its replies by editing messages, so this keeps its own copy
 // of the chat, refreshed by polling the history: a wait sees each message as it
 // is now, edits included.
-import { TelegramClient, Api } from 'telegram';
-import { StringSession } from 'telegram/sessions/index.js';
+//
+// mtcute rather than GramJS: GramJS stopped at API layer 198, before bots could
+// have threads in private chats, so it can neither open one nor tell which
+// thread a message is in.
+import { TelegramClient, MemoryStorage, InputMedia } from '@mtcute/node';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { SESSION } from './paths.mjs';
@@ -15,21 +18,25 @@ const POLL_MS = 1200;
 
 /** Plain, comparable view of a message. */
 function view(m) {
-  const rows = m.replyMarkup?.rows ?? [];
+  const raw = m.raw;
+  const rows = raw.replyMarkup?._ === 'replyInlineMarkup' ? raw.replyMarkup.rows : [];
   return {
     id: m.id,
-    out: Boolean(m.out),
+    out: m.isOutgoing,
     date: m.date,
-    edited: m.editDate ?? null,
-    text: m.message ?? '',
-    // Thread (topic) the message is in, when the chat has threads.
-    thread: m.replyTo?.forumTopic ? (m.replyTo.replyToTopId ?? m.replyTo.replyToMsgId) : null,
-    buttons: rows.map((r) => r.buttons.map((b) => ({
-      text: b.text,
-      data: b.data ? Buffer.from(b.data).toString() : null,
-      url: b.url ?? null,
-    }))),
-    file: m.media ? (m.file?.name ?? m.media.className) : null,
+    edited: m.editDate,
+    text: m.text ?? '',
+    // The thread (topic) the message is in: its id in the account's ID space,
+    // which is what replies and Bot API's message_thread_id use.
+    thread: m.isTopicMessage ? (m.replyToMessage?.threadId ?? null) : null,
+    service: raw._ === 'messageService' ? raw.action._ : null,
+    // Since layer 22x a button is keyboardInlineButton { text, type }, the kind
+    // and its callback data or URL in `type`.
+    buttons: rows.map((r) => r.buttons.map((b) => {
+      const t = b.type ?? b;
+      return { text: b.text, data: t.data ? Buffer.from(t.data).toString() : null, url: t.url ?? null };
+    })),
+    file: m.media ? (m.media.fileName ?? m.media.type) : null,
     raw: m,
   };
 }
@@ -40,13 +47,18 @@ const buttonList = (v) => v.buttons.flat();
 export class EnvironmentError extends Error {}
 const matches = (s, p) => (p instanceof RegExp ? p.test(s) : s === p);
 
-export async function connectUser({ bot, log = () => {} }) {
+/** A client logged in as the test account, from .session/session. */
+export async function connectClient() {
   const { apiId, apiHash } = JSON.parse(readFileSync(path.join(SESSION, 'telegram-api.json'), 'utf8'));
-  const session = new StringSession(readFileSync(path.join(SESSION, 'session'), 'utf8').trim());
-  const client = new TelegramClient(session, apiId, apiHash, { connectionRetries: 5 });
-  client.setLogLevel('error');
+  const client = new TelegramClient({ apiId, apiHash, storage: new MemoryStorage(), logLevel: 1 });
+  await client.importSession(readFileSync(path.join(SESSION, 'session'), 'utf8').trim());
   await client.connect();
-  const peer = await client.getInputEntity(bot);
+  return client;
+}
+
+export async function connectUser({ bot, log = () => {} }) {
+  const client = await connectClient();
+  const peer = await client.resolvePeer(bot);
 
   /** Every message seen this run, by id, newest state. Also the transcript. */
   const seen = new Map();
@@ -56,13 +68,14 @@ export async function connectUser({ bot, log = () => {} }) {
   const autoTapped = new Set();
 
   async function refresh(limit = 40) {
-    const msgs = await client.getMessages(peer, { limit });
+    const msgs = await client.getHistory(peer, { limit });
     for (const m of msgs) {
       if (m.id <= floor) continue;
       const v = view(m);
       const before = seen.get(m.id);
       if (!before || before.text !== v.text || JSON.stringify(before.buttons) !== JSON.stringify(v.buttons)) {
-        log(`${v.out ? '→' : '←'} #${v.id}${v.thread ? ` [t${v.thread}]` : ''} ${v.text.replace(/\s+/g, ' ').slice(0, 160)}${
+        const body = v.service ? `(${v.service})` : v.text.replace(/\s+/g, ' ').slice(0, 160);
+        log(`${v.out ? '→' : '←'} #${v.id}${v.thread ? ` [t${v.thread}]` : ''} ${body}${
           buttonList(v).length ? `  [${buttonList(v).map((b) => b.text).join(' | ')}]` : ''}${v.file ? `  (file: ${v.file})` : ''}`);
       }
       seen.set(m.id, v);
@@ -80,7 +93,7 @@ export async function connectUser({ bot, log = () => {} }) {
   }
 
   // Start from now: whatever is already in the chat is not this run's.
-  const [latest] = await client.getMessages(peer, { limit: 1 });
+  const [latest] = await client.getHistory(peer, { limit: 1 });
   floor = latest?.id ?? 0;
 
   const api = {
@@ -94,16 +107,28 @@ export async function connectUser({ bot, log = () => {} }) {
 
     /** Send a text message, at the chat's top level or into a thread. Returns its view. */
     async send(text, { thread } = {}) {
-      const m = await client.sendMessage(peer, { message: text, ...(thread ? { replyTo: thread } : {}) });
+      const m = await client.sendText(peer, text, thread ? { threadId: thread } : {});
       await refresh();
       return seen.get(m.id) ?? view(m);
     },
 
     /** Send a file with an optional caption. */
     async sendFile(file, { caption = '', thread, forceDocument = false } = {}) {
-      const m = await client.sendFile(peer, { file, caption, forceDocument, ...(thread ? { replyTo: thread } : {}) });
+      const input = forceDocument ? InputMedia.document(`file:${file}`, { caption }) : InputMedia.auto(`file:${file}`, { caption });
+      const m = await client.sendMedia(peer, input, thread ? { threadId: thread } : {});
       await refresh();
       return seen.get(m.id) ?? view(m);
+    },
+
+    /**
+     * Open a new thread in the bot's chat, as the "new thread" button in the
+     * apps does. Returns its id, for `send(text, { thread })`.
+     */
+    async createThread(title = 'Test thread') {
+      const service = await client.createForumTopic({ chatId: peer, title });
+      const id = service.replyToMessage?.threadId ?? service.id;
+      log(`⏺ new thread "${title}" → t${id}`);
+      return id;
     },
 
     /**
@@ -147,10 +172,12 @@ export async function connectUser({ bot, log = () => {} }) {
 
     /**
      * Wait for Claude's reply to be finished: the bot puts a 🌱 Branch button
-     * on a reply once its turn is over.
+     * on a reply once its turn is over. `thread` limits it to one thread.
      */
-    waitForReply(opts = {}) {
-      return api.waitForButton(/Branch$/, { what: 'a finished reply (🌱 Branch)', ...opts });
+    waitForReply({ thread, ...opts } = {}) {
+      const done = (v) => buttonList(v).some((b) => /Branch$/.test(b.text));
+      return api.waitFor(thread === undefined ? done : (v) => v.thread === thread && done(v),
+        { what: `a finished reply (🌱 Branch)${thread === undefined ? '' : ` in t${thread}`}`, ...opts });
     },
 
     /**
@@ -165,11 +192,11 @@ export async function connectUser({ bot, log = () => {} }) {
       if (!button.data) throw new Error(`Button "${button.text}" is a link, not a callback`);
       log(`⏺ tap "${button.text}" on #${message.id}`);
       try {
-        await client.invoke(new Api.messages.GetBotCallbackAnswer({ peer, msgId: message.id, data: Buffer.from(button.data) }));
+        await client.getCallbackAnswer({ chatId: peer, message: message.id, data: Buffer.from(button.data), timeout: 15_000 });
       } catch (err) {
         // The bot answers the callback after it has acted, sometimes later than
         // Telegram waits. The press itself still went through.
-        if (!/BOT_RESPONSE_TIMEOUT|Timeout/i.test(err.message)) throw err;
+        if (!/BOT_RESPONSE_TIMEOUT|Timeout|timed out/i.test(err.message)) throw err;
       }
       await refresh();
     },
@@ -182,14 +209,11 @@ export async function connectUser({ bot, log = () => {} }) {
 
     /** Download a message's file to `dest`; returns the path. */
     async download(message, dest) {
-      // To a buffer first: with outputFile, GramJS can resolve before the file is flushed.
-      const data = await client.downloadMedia(message.raw, {});
-      writeFileSync(dest, data);
+      writeFileSync(dest, await client.downloadAsBuffer(message.raw.media));
       return dest;
     },
 
     async close() {
-      await client.disconnect();
       await client.destroy().catch(() => {});
     },
   };

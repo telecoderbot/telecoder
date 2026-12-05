@@ -10,8 +10,7 @@
 // from the logged-in Telegram Web profile in ../demo-videos). A two-step
 // password, if the account has one, goes in .session/password. Both files are
 // read once and deleted.
-import { TelegramClient } from 'telegram';
-import { StringSession } from 'telegram/sessions/index.js';
+import { TelegramClient, MemoryStorage } from '@mtcute/node';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 
 const dir = new URL('./.session/', import.meta.url).pathname;
@@ -30,16 +29,13 @@ async function takeFile(name, label) {
   throw new Error(`no ${label} within 10 minutes`);
 }
 
-const client = new TelegramClient(new StringSession(''), apiId, apiHash, { connectionRetries: 3 });
-client.setLogLevel('error');
-await client.start({
-  phoneNumber: async () => phone,
-  phoneCode: async () => { console.log('code-sent'); return takeFile('code', 'the login code'); },
+const client = new TelegramClient({ apiId, apiHash, storage: new MemoryStorage(), logLevel: 1 });
+const me = await client.start({
+  phone: async () => phone,
+  code: async () => { console.log('code-sent'); return takeFile('code', 'the login code'); },
   password: async () => takeFile('password', 'the two-step password'),
-  onError: (err) => { console.error('login error:', err.message); },
 });
-const me = await client.getMe();
-await writeFile(dir + 'session', client.session.save() + '\n', { mode: 0o600 });
+await writeFile(dir + 'session', (await client.exportSession()) + '\n', { mode: 0o600 });
 console.log(`logged-in as user ${me.id} (${me.firstName ?? ''} ${me.lastName ?? ''})`.trim());
-await client.disconnect();
+await client.destroy();
 process.exit(0);

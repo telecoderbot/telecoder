@@ -23,7 +23,9 @@ any failed, 3 when only skips.
 
 - **The test account**: a separate Telegram account on a prepaid number (the one
   the demo videos use), driven through Telegram's user API with
-  [GramJS](https://gram.js.org). Buttons, threads and files come back as data.
+  [mtcute](https://mtcute.dev). Buttons, threads and files come back as data.
+  (Not GramJS: it stopped at API layer 198, before bots had threads in private
+  chats.)
 - **The test bot**: a bot of its own, which nothing else runs.
 - **The build**: the working tree, uncommitted changes included, copied to
   `/tmp/telecoder-e2e/build` and compiled there. The repo's `dist/` and `.env`
@@ -55,9 +57,12 @@ export default {
 };
 ```
 
-`user` (lib/user.mjs) has `send`, `sendFile`, `waitFor(test)`, `waitForButton`,
-`waitForReply` (the 🌱 Branch button marks a finished turn), `waitForQuiet`,
-`tap` (by text, or by a function of `{ text, data }`), `latest` and `download`.
+`user` (lib/user.mjs) has `send`, `sendFile`, `createThread`, `waitFor(test)`,
+`waitForButton`, `waitForReply` (the 🌱 Branch button marks a finished turn),
+`waitForQuiet`, `tap` (by text, or by a function of `{ text, data }`), `latest`
+and `download`. Each message it hands back has `text`, `buttons`, `file` and
+`thread` (the thread's id, or null at the top level); `send(text, { thread })`
+and `waitForReply({ thread })` work within one thread.
 Check what the bot does, not what Claude says: ask for exact output (`reply with
 only…`) and look at files, buttons and messages.
 
