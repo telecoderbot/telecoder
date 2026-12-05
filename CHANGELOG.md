@@ -47,6 +47,15 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Fixed
 
+- **📄 Output and 🔎 Ask claude in `/tasks` work on Claude Code 2.1.332.**
+  Its `/tasks` overlay titles a task's detail with the task's own description
+  now, where it used to say *Shell details*, so every detail read as *Couldn't
+  read the /tasks overlay*. The detail is now told apart by its *← to go back*
+  hint. A background agent's row, which carries its model after the status,
+  matches its task again, and an agent's detail shows its progress and prompt,
+  which is what Claude Code draws there in place of output. Found by the new
+  end-to-end scenario for `/tasks`.
+
 - **A message the memory guard dropped can be sent again with a tap.** When
   memory was tight and the message was dropped, or nobody answered the
   question in time, the notice said to send it again, which from a phone

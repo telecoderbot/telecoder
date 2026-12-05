@@ -42,6 +42,32 @@
  *
  *       ← to go back · Esc/Enter/Space to close · x to stop
  *
+ * 2.1.332 dropped the `… details` title. A detail now opens with the task's
+ * own description, then a line naming its kind, and `Output` lost its colon;
+ * an agent's has no fields or output at all, but `Progress` and `Prompt`:
+ *
+ *       Start alpha background tick loop
+ *       shell
+ *
+ *       Status:   running
+ *       …
+ *       Output
+ *       ╭──────────────────────────────────────────────────────────╮
+ *
+ *       count slowly
+ *       general-purpose · 10s · 30k tokens · 1 tool · Haiku 5.5
+ *
+ *       Progress
+ *       › Bash(for i in $(seq 1 20); do echo $i; sleep 3; done)
+ *
+ *       Prompt
+ *       Use the Bash tool in the foreground to run exactly this command: …
+ *
+ *       ← to go back · x to stop · f to foreground · Enter/Space to close · …
+ *
+ * With a free-text title, it is the hint line that says it's a detail: only a
+ * detail offers `← to go back`.
+ *
  * Anchor: the overlay sits under a full-width rule, and while it is open the
  * input box (two rules around a `❯` row) is not drawn, so the lowest rule in
  * the buffer is the overlay's — with everything above it being scrollback. Up
@@ -63,6 +89,9 @@ const OVERLAY_RULE_RE = /^(?:▔{10,}|─{10,})$/;
  */
 const HEADING_RE = /^(?:Background|\S.* details)$/;
 
+/** A detail's title up to 2.1.311: `Shell details`, `Agent details`, … */
+const DETAIL_TITLE_RE = /^\S.* details$/;
+
 /**
  * The trailing keyboard-hint line ("… Esc to close"). Useless over Telegram —
  * there's no keyboard attached — so it gets dropped. Both shapes end in
@@ -71,6 +100,9 @@ const HEADING_RE = /^(?:Background|\S.* details)$/;
  * to contain that phrase.
  */
 const HINT_RE = /(?:↑\/↓|←|Esc|Enter)\s.*\bto close\b/;
+
+/** A detail's hint offers a way back to the list; the list's doesn't. */
+const BACK_HINT_RE = /←\s+to go back\b/;
 
 /**
  * Selection caret on the highlighted row; meaningless in a chat transcript.
@@ -84,6 +116,11 @@ export interface TasksOverlay {
   text: string;
   /** True when claude reported nothing running. */
   empty: boolean;
+  /**
+   * True when it is a task's detail rather than the list. Since 2.1.332 the
+   * title alone doesn't say so: see the hint line.
+   */
+  detail: boolean;
 }
 
 /** Strip the common leading indentation shared by every non-blank line. */
@@ -113,9 +150,11 @@ export function scrapeTasksOverlay(screenText: string): TasksOverlay | null {
   let body = lines.slice(ruleIndex + 1);
 
   // Drop the trailing hint line and any blank padding around it.
+  let backHint = false;
   while (body.length > 0) {
     const last = body[body.length - 1];
     if (last.trim() === '' || HINT_RE.test(last)) {
+      if (BACK_HINT_RE.test(last)) backHint = true;
       body.pop();
       continue;
     }
@@ -132,14 +171,15 @@ export function scrapeTasksOverlay(screenText: string): TasksOverlay | null {
     .trim();
 
   if (!text) return null;
-  if (!HEADING_RE.test(text.split('\n', 1)[0].trim())) return null;
+  const heading = text.split('\n', 1)[0].trim();
+  if (!HEADING_RE.test(heading) && !backHint) return null;
 
   // claude's own wording for the idle case. Matched loosely so a phrasing
   // change degrades to "not empty" (we show the text) rather than a wrong
   // "nothing running".
   const empty = /\bno (?:tasks|shells|agents)\b.*\brunning\b/i.test(text);
 
-  return { text, empty };
+  return { text, empty, detail: backHint || DETAIL_TITLE_RE.test(heading) };
 }
 
 // ---------------------------------------------------------------------------
@@ -153,7 +193,7 @@ export interface TaskRow {
    * column is narrow, so a long one ends in `…` — see `truncated`.
    */
   label: string;
-  /** The status column (`running`, `completed`, …); empty when there is none. */
+  /** The status column (`running`, `running · Haiku 5.5`, …); empty when there is none. */
   status: string;
   /** True when the label was cut to fit, and so is a prefix of the real one. */
   truncated: boolean;
@@ -161,10 +201,11 @@ export interface TaskRow {
 
 /**
  * A row: a `●` bullet, the label, and (2.1.311) two or more spaces before
- * the status word. The `Earlier in this session (0)` section heading carries
- * no bullet, so it isn't one.
+ * the status word — which an agent's row follows with its model (2.1.332:
+ * `count slowly   running · Haiku 5.5`). The `Earlier in this session (0)`
+ * section heading carries no bullet, so it isn't one.
  */
-const ROW_RE = /^\s*●\s+(.+?)(?:\s{2,}(\S+))?\s*$/;
+const ROW_RE = /^\s*●\s+(.+?)(?:\s{2,}(\S+(?: · .+?)?))?\s*$/;
 
 /**
  * The list's rows, top to bottom. Cursor position `i` in the TUI is `i`
@@ -188,8 +229,10 @@ export function parseTaskRows(overlayText: string): TaskRow[] {
 }
 
 export interface TaskDetail {
-  /** `Shell details`, `Agent details`, … */
+  /** `Shell details` up to 2.1.311; since 2.1.332 the task's description. */
   title: string;
+  /** 2.1.332: the line under the title, `shell` or `general-purpose · 10s · …`. */
+  kind?: string;
   /** `Status`, `Runtime`, `Command` and whatever else the view lists, in order. */
   fields: { label: string; value: string }[];
   /**
@@ -199,11 +242,16 @@ export interface TaskDetail {
   output: string | null;
   /** The line under the box, if any: `Showing 9 lines`. */
   note?: string;
+  /**
+   * Whatever else the view draws, as drawn: an agent's `Progress` and
+   * `Prompt` sections. Undefined when there is nothing besides fields and
+   * output.
+   */
+  body?: string;
 }
 
-const DETAIL_TITLE_RE = /^\S.* details$/;
 const FIELD_RE = /^([A-Z][\w ]*):\s+(.*)$/;
-const OUTPUT_HEADING_RE = /^Output:\s*$/;
+const OUTPUT_HEADING_RE = /^Output:?\s*$/;
 /** The output box's top and bottom edges. */
 const BOX_EDGE_RE = /^[╭╰]─*[╮╯]\s*$/;
 /** A line inside the box: `│ text   │`. */
@@ -213,27 +261,43 @@ const NO_OUTPUT_RE = /^no output available$/i;
 /**
  * A task's detail view, or null when the overlay text is the list. The
  * fields are kept as drawn rather than mapped to known names, so a field
- * added in a later release shows up instead of vanishing.
+ * added in a later release shows up instead of vanishing. `isDetail` is the
+ * overlay's own verdict (TasksOverlay.detail), needed since the title stopped
+ * saying so; without it only a `… details` title counts.
  */
-export function parseTaskDetail(overlayText: string): TaskDetail | null {
-  const lines = overlayText.split('\n');
+export function parseTaskDetail(overlayText: string, isDetail = false): TaskDetail | null {
+  let lines = overlayText.split('\n');
   const title = lines[0]?.trim() ?? '';
-  if (!DETAIL_TITLE_RE.test(title)) return null;
+  if (!title || (!isDetail && !DETAIL_TITLE_RE.test(title))) return null;
+  lines = lines.slice(1);
+
+  // The kind line sits right under the title; old layouts left a blank there.
+  let kind: string | undefined;
+  const second = lines[0]?.trim() ?? '';
+  if (second && !FIELD_RE.test(second) && !OUTPUT_HEADING_RE.test(second)) {
+    kind = second;
+    lines = lines.slice(1);
+  }
 
   const fields: TaskDetail['fields'] = [];
+  const bodyLines: string[] = [];
   const outputLines: string[] = [];
   let note: string | undefined;
   let inOutput = false;
   let inBox = false;
 
-  for (const line of lines.slice(1)) {
+  for (const line of lines) {
     if (!inOutput) {
       if (OUTPUT_HEADING_RE.test(line.trim())) {
         inOutput = true;
         continue;
       }
-      const m = FIELD_RE.exec(line.trim());
+      // Fields come first; past a section's heading, a colon is the
+      // section's text (an agent's prompt), not a field.
+      const inBody = bodyLines.some((l) => l.trim() !== '');
+      const m = inBody ? null : FIELD_RE.exec(line.trim());
       if (m) fields.push({ label: m[1], value: m[2].trim() });
+      else bodyLines.push(line.trimEnd());
       continue;
     }
     const trimmed = line.trim();
@@ -257,10 +321,13 @@ export function parseTaskDetail(overlayText: string): TaskDetail | null {
     outputLines.pop();
   }
 
+  const body = bodyLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   return {
     title,
+    ...(kind !== undefined ? { kind } : {}),
     fields,
     output: outputLines.length > 0 ? outputLines.join('\n') : null,
     ...(note !== undefined ? { note } : {}),
+    ...(body ? { body } : {}),
   };
 }

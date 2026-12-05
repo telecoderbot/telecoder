@@ -405,7 +405,7 @@ async function readClaudeTasks(
   const overlay = scrapeTasksOverlay(result.screen);
   if (!overlay) return { kind: 'unreadable' };
   if (overlay.empty) return { kind: 'empty' };
-  const detail = parseTaskDetail(overlay.text);
+  const detail = parseTaskDetail(overlay.text, overlay.detail);
   if (detail) return { kind: 'detail', detail };
   return { kind: 'list', rows: parseTaskRows(overlay.text), text: overlay.text };
 }
@@ -495,20 +495,31 @@ function renderClaudeDetail(
   nav: ClaudeNav,
 ): { message: EntityMessage; keyboard: { text: string; callback_data: string }[][] } {
   const b = claudeHeading().bold(detail.title);
+  if (detail.kind) b.newline().italic(detail.kind);
   for (const f of detail.fields) {
     b.newline().add('• ').bold(`${f.label}:`).add(' ');
     if (f.label === 'Command') b.code(f.value);
     else b.add(f.value);
   }
-  b.newline(2).bold('Output:').newline();
-  if (detail.output === null) {
-    b.italic('No output yet.');
-  } else {
-    const out = detail.output.length > OUTPUT_MAX_CHARS
-      ? '…' + detail.output.slice(-(OUTPUT_MAX_CHARS - 1))
-      : detail.output;
-    b.pre(out);
-    if (detail.note) b.newline().italic(detail.note);
+  // An agent's detail has no output pane, but its progress and prompt: shown
+  // as drawn, in place of the output.
+  if (detail.body) {
+    const body = detail.body.length > OUTPUT_MAX_CHARS
+      ? detail.body.slice(0, OUTPUT_MAX_CHARS - 1) + '…'
+      : detail.body;
+    b.newline(2).pre(body);
+  }
+  if (detail.output !== null || !detail.body) {
+    b.newline(2).bold('Output:').newline();
+    if (detail.output === null) {
+      b.italic('No output yet.');
+    } else {
+      const out = detail.output.length > OUTPUT_MAX_CHARS
+        ? '…' + detail.output.slice(-(OUTPUT_MAX_CHARS - 1))
+        : detail.output;
+      b.pre(out);
+      if (detail.note) b.newline().italic(detail.note);
+    }
   }
   const last = [{ text: '🔄 Refresh', callback_data: nav.refresh }];
   if (nav.back) last.unshift({ text: '← Back', callback_data: nav.back });

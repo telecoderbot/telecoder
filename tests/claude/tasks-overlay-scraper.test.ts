@@ -307,3 +307,135 @@ describe('parseTaskDetail', () => {
     expect(detail.output).toBeNull();
   });
 });
+
+// From claude 2.1.332, captured live at 120 cols: list rows the same as
+// 2.1.311 but an agent's carries its model; a detail titled with the task's
+// own description and a kind line, `Output` without its colon, and an
+// agent's detail with Progress and Prompt instead of fields and output.
+describe('2.1.332 layout', () => {
+  const LIST_332 = [
+    SCROLLBACK,
+    '❯ /tasks',
+    '',
+    THIN_RULE,
+    '  Background',
+    '  2 shells',
+    '',
+    '  ❯ ● echo bravo-start; for i in $(seq 1 150); do echo …   running',
+    '    ● echo alpha-start; for i in $(seq 1 150); do echo …   running',
+    '',
+    '      Earlier in this session (0)',
+    '',
+    '  ↑/↓ to navigate · x to stop · Enter to view · Esc to close',
+  ].join('\n');
+
+  const SHELL_DETAIL_332 = [
+    SCROLLBACK,
+    '❯ /tasks',
+    '',
+    THIN_RULE,
+    '  Start bravo background tick loop',
+    '  shell',
+    '',
+    '  Status:   running',
+    '  Runtime:  16s',
+    '  Command:  echo bravo-start; for i in $(seq 1 150); do echo bravo-tick $i; sleep 2; done',
+    '',
+    '  Output',
+    '  ╭' + '─'.repeat(114) + '╮',
+    '  │ bravo-start' + ' '.repeat(102) + '│',
+    '  │ bravo-tick 1' + ' '.repeat(101) + '│',
+    '  │ bravo-tick 2' + ' '.repeat(101) + '│',
+    '  ╰' + '─'.repeat(114) + '╯',
+    '  Showing 3 lines',
+    '',
+    '  ← to go back · x to stop · Enter/Space to close · Esc to close',
+  ].join('\n');
+
+  const AGENT_LIST_332 = [
+    SCROLLBACK,
+    '❯ /tasks',
+    '',
+    THIN_RULE,
+    '  Background',
+    '  2 background agents',
+    '',
+    '    Background agents',
+    '  ❯ ● count slowly   running · Haiku 5.5',
+    '    ● count files    running · Haiku 5.5',
+    '',
+    '      Earlier in this session (0)',
+    '',
+    '  ↑/↓ to navigate · x to stop · f to foreground · Enter to view · ctrl+x ctrl+k to stop all agents · Esc to close',
+  ].join('\n');
+
+  const AGENT_DETAIL_332 = [
+    SCROLLBACK,
+    '❯ /tasks',
+    '',
+    THIN_RULE,
+    '  count slowly',
+    '  general-purpose · 10s · 30k tokens · 1 tool · Haiku 5.5',
+    '',
+    '  Progress',
+    '  › Bash(for i in $(seq 1 20); do echo $i; sleep 3; done)',
+    '',
+    '  Prompt',
+    '  Use the Bash tool in the foreground to run exactly this command: for i in $(seq 1 20); do echo $i; sleep 3; done .',
+    '  Once it finishes, report the last number it printed. Do nothing else.',
+    '',
+    '  ← to go back · x to stop · f to foreground · Enter/Space to close · ctrl+x ctrl+k to stop all agents · Esc to close',
+  ].join('\n');
+
+  it('reads the list as a list', () => {
+    const overlay = scrapeTasksOverlay(LIST_332)!;
+    expect(overlay.detail).toBe(false);
+    expect(parseTaskDetail(overlay.text, overlay.detail)).toBeNull();
+    expect(parseTaskRows(overlay.text).map((r) => r.label)).toEqual([
+      'echo bravo-start; for i in $(seq 1 150); do echo',
+      'echo alpha-start; for i in $(seq 1 150); do echo',
+    ]);
+  });
+
+  it("reads a shell's detail by its back hint, with its kind and output", () => {
+    const overlay = scrapeTasksOverlay(SHELL_DETAIL_332)!;
+    expect(overlay).not.toBeNull();
+    expect(overlay.detail).toBe(true);
+    const detail = parseTaskDetail(overlay.text, overlay.detail)!;
+    expect(detail.title).toBe('Start bravo background tick loop');
+    expect(detail.kind).toBe('shell');
+    expect(detail.fields.map((f) => f.label)).toEqual(['Status', 'Runtime', 'Command']);
+    expect(detail.output).toBe('bravo-start\nbravo-tick 1\nbravo-tick 2');
+    expect(detail.note).toBe('Showing 3 lines');
+    expect(detail.body).toBeUndefined();
+  });
+
+  it("splits an agent row's status from its label", () => {
+    const rows = parseTaskRows(scrapeTasksOverlay(AGENT_LIST_332)!.text);
+    expect(rows).toEqual([
+      { label: 'count slowly', status: 'running · Haiku 5.5', truncated: false },
+      { label: 'count files', status: 'running · Haiku 5.5', truncated: false },
+    ]);
+  });
+
+  it("keeps an agent detail's progress and prompt", () => {
+    const overlay = scrapeTasksOverlay(AGENT_DETAIL_332)!;
+    expect(overlay.detail).toBe(true);
+    const detail = parseTaskDetail(overlay.text, overlay.detail)!;
+    expect(detail.title).toBe('count slowly');
+    expect(detail.kind).toBe('general-purpose · 10s · 30k tokens · 1 tool · Haiku 5.5');
+    expect(detail.fields).toEqual([]);
+    expect(detail.output).toBeNull();
+    expect(detail.body).toMatch(/^Progress\n› Bash\(for i in/);
+    expect(detail.body).toMatch(/\n\nPrompt\nUse the Bash tool/);
+  });
+
+  it('still takes a closed overlay for no overlay', () => {
+    expect(scrapeTasksOverlay(NO_OVERLAY_311)).toBeNull();
+  });
+
+  it("doesn't take the old title alone for a detail without the flag", () => {
+    const overlay = scrapeTasksOverlay(SHELL_DETAIL_332)!;
+    expect(parseTaskDetail(overlay.text)).toBeNull();
+  });
+});

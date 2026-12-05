@@ -18,8 +18,9 @@ line Claude Code's terminal shows under the call.
 - **`/tasks`** lists the background tasks, with details per task. **📄 Output**
   on a task shows what it has printed so far, the way Enter on a task in Claude Code's own
   `/tasks` does, and **🔎 Ask claude** shows Claude Code's own list, with a button per row
-  that opens that row's output. That list also covers work the bot never saw start, such
-  as a shell Claude backgrounded on its own or anything from before the bot's last restart.
+  that opens that row's output (for a background agent, its progress and prompt). That
+  list also covers work the bot never saw start, such as a shell Claude backgrounded on its
+  own or anything from before the bot's last restart.
 - **`/shells`** lists the background processes and stops them.
 
 When a background task reports back, Claude can pick it up by itself, and its answer
