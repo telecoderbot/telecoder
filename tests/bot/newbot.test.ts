@@ -30,11 +30,13 @@ vi.mock('grammy', async (importOriginal) => {
 
 const nb = await import('../../src/bot/handlers/newbot.handler.js');
 
-function ctxFor(opts: { text?: string; from?: number; canManage?: boolean; created?: { id: number; first_name: string; username?: string } }) {
+function ctxFor(opts: { text?: string; from?: number; canManage?: boolean; refuse?: boolean; created?: { id: number; first_name: string; username?: string } }) {
   const reply = vi.fn().mockResolvedValue({});
   const api = {
     getMe: vi.fn().mockResolvedValue({ can_manage_bots: opts.canManage ?? true }),
-    sendMessage: vi.fn().mockResolvedValue({}),
+    sendMessage: opts.refuse
+      ? vi.fn().mockRejectedValue(new Error('Bad Request: BUTTON_TYPE_INVALID'))
+      : vi.fn().mockResolvedValue({}),
     getManagedBotToken: vi.fn().mockResolvedValue('555:secret'),
     setManagedBotAccessSettings: vi.fn().mockResolvedValue(true),
   };
@@ -90,10 +92,23 @@ describe('/newbot', () => {
     expect(api.sendMessage.mock.calls[0][2].reply_markup.keyboard[0][0].request_managed_bot.suggested_name).toBe('TeleCoder — telecoder');
   });
 
+  it('offers the button even when getMe still says the bot cannot manage bots', async () => {
+    // getMe lagged for hours after the switch was turned on, while Telegram took the button.
+    const { ctx, api, reply } = ctxFor({ text: '/newbot sjs', canManage: false });
+    await nb.handleNewBot(ctx);
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    expect(reply).not.toHaveBeenCalled();
+  });
+
   it('says so on a bot without Bot Management Mode, and for a missing folder', async () => {
-    const off = ctxFor({ text: '/newbot sjs', canManage: false });
+    const off = ctxFor({ text: '/newbot sjs', canManage: false, refuse: true });
     await nb.handleNewBot(off.ctx);
     expect(off.reply.mock.calls[0][0]).toMatch(/Bot Management Mode/);
+
+    // Refused for another reason: Telegram's own words, and no bot waits for the project.
+    const other = ctxFor({ text: '/newbot sjs', refuse: true });
+    await nb.handleNewBot(other.ctx);
+    expect(other.reply.mock.calls[0][0]).toMatch(/couldn't be sent: .*BUTTON_TYPE_INVALID/);
 
     const missing = ctxFor({ text: '/newbot nope' });
     await nb.handleNewBot(missing.ctx);

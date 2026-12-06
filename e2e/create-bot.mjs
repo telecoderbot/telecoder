@@ -1,4 +1,5 @@
-// One-time: create the test bot under the test account, with Threaded Mode on.
+// One-time: create the test bot under the test account, with Threaded Mode and
+// Bot Management Mode on.
 // Writes the token to .session/bot-token and the username to .session/bot-username
 // (the token is never printed). Drives Telegram Web through the demo-videos
 // browser profile, because Threaded Mode is only in BotFather's Mini App.
@@ -17,8 +18,8 @@ try {
   await writeFile(dir + 'bot-username', username + '\n');
   console.log('created @' + username);
   const app = await openBotPage(page, username);
-  const state = await turnOn(page, app, ['Threaded Mode']);
-  console.log('Threaded Mode:', state['Threaded Mode'] ?? '(not found)');
+  const state = await turnOn(page, app, ['Threaded Mode', 'Bot Management Mode']);
+  console.log(state);
 } finally {
   await context.close();
 }

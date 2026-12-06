@@ -87,3 +87,11 @@ the bot, so never share it):
   login in `../demo-videos/.session/`. The account has a two-step password: put
   it in `.session/password` when the login asks for it.
 - `bot-token`, `bot-username`: from `node create-bot.mjs`.
+- Switches only BotFather's Mini App has: `node bot-settings.mjs` lists the
+  test bot's, `node bot-settings.mjs "Bot Management Mode"` turns one on.
+  Threaded Mode (threads) and Bot Management Mode (`14-newbot`) are on;
+  `getMe` can take ~20 minutes to show a change.
+
+`14-newbot` creates a real bot owned by the account each run and deletes it
+through BotFather afterwards. If a run dies before that, the transcript names
+the leftover bot: delete it in BotFather, since an account can own only so many.

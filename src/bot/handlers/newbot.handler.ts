@@ -54,8 +54,6 @@ export function suggestedBotUsername(project: string): string {
 /** What offerNewBot did: the button is up, or why it isn't. */
 export type OfferResult = { ok: true; project: string } | { ok: false; message: string };
 
-let canManageBots: boolean | undefined;
-
 /**
  * Put the create-a-bot button for `projectPath` in front of `userId`, in
  * their private chat with this bot (and in `threadId`, when given). Shared by
@@ -69,44 +67,51 @@ export async function offerNewBot(
   threadId?: number,
 ): Promise<OfferResult> {
   if (!isAdmin(userId)) return { ok: false, message: 'Only an admin of this bot can create bots.' };
-  // Only a yes is kept: a no should notice Bot Management Mode being turned on.
-  if (!canManageBots) canManageBots = (await api.getMe()).can_manage_bots;
-  if (!canManageBots) {
-    return {
-      ok: false,
-      message: 'This bot can\'t create bots. Turn on Bot Management Mode for it in @BotFather\'s Mini App, then try again.',
-    };
-  }
   if (!fs.existsSync(projectPath) || !fs.statSync(projectPath).isDirectory()) {
     return { ok: false, message: `There's no project folder at ${projectPath}. Create it first — ask Claude to, or run mkdir.` };
   }
 
   const project = path.basename(projectPath);
   pending.set(userId, { projectPath, at: Date.now() });
-  await sendFormatted(
-    api,
-    userId,
-    new EntityText()
-      .add('🤖 Tap the button to create a bot for ').bold(project)
-      .add('. You can change its name and username on the next screen.\n\n')
-      .add('It starts in that project, and its threads are named without the project in front.')
-      .build(),
-    {
-      ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
-      reply_markup: {
-        keyboard: [[{
-          text: `🤖 Create a bot for ${project}`,
-          request_managed_bot: {
-            request_id: Math.floor(Math.random() * 2 ** 31),
-            suggested_name: suggestedBotName(project),
-            suggested_username: suggestedBotUsername(project),
-          },
-        }]],
-        resize_keyboard: true,
-        one_time_keyboard: true,
+  // Sent without asking getMe first: its can_manage_bots stayed false for
+  // hours after Bot Management Mode was turned on (2026-12-06), while Telegram
+  // already took the button. getMe only explains a refusal.
+  try {
+    await sendFormatted(
+      api,
+      userId,
+      new EntityText()
+        .add('🤖 Tap the button to create a bot for ').bold(project)
+        .add('. You can change its name and username on the next screen.\n\n')
+        .add('It starts in that project, and its threads are named without the project in front.')
+        .build(),
+      {
+        ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+        reply_markup: {
+          keyboard: [[{
+            text: `🤖 Create a bot for ${project}`,
+            request_managed_bot: {
+              request_id: Math.floor(Math.random() * 2 ** 31),
+              suggested_name: suggestedBotName(project),
+              suggested_username: suggestedBotUsername(project),
+            },
+          }]],
+          resize_keyboard: true,
+          one_time_keyboard: true,
+        },
       },
-    },
-  );
+    );
+  } catch (err) {
+    pending.delete(userId);
+    const canManage = await api.getMe().then((me) => me.can_manage_bots, () => undefined);
+    if (canManage === false) {
+      return {
+        ok: false,
+        message: 'This bot can\'t create bots. Turn on Bot Management Mode for it in @BotFather\'s Mini App, then try again.',
+      };
+    }
+    return { ok: false, message: `The create-a-bot button couldn't be sent: ${sanitizeError(err)}` };
+  }
   return { ok: true, project };
 }
 
@@ -242,5 +247,4 @@ export async function handleManagedBotCreated(ctx: Context): Promise<void> {
 /** Test hook. */
 export function resetNewBotForTest(): void {
   pending.clear();
-  canManageBots = undefined;
 }

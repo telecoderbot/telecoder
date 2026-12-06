@@ -47,6 +47,14 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Fixed
 
+- **`/newbot` right after Bot Management Mode is turned on.** The bot asked
+  Telegram's `getMe` whether it may create bots before offering the button,
+  and `getMe` went on saying no for hours after the switch was on in
+  BotFather, while Telegram already accepted the button. `/newbot` (and
+  asking Claude for a bot) now sends the button straight away, and says to
+  turn Bot Management Mode on only when Telegram refuses it. The whole flow is
+  now covered by an end-to-end test.
+
 - **📄 Output and 🔎 Ask claude in `/tasks` work on Claude Code 2.1.332.**
   Its `/tasks` overlay titles a task's detail with the task's own description
   now, where it used to say *Shell details*, so every detail read as *Couldn't
