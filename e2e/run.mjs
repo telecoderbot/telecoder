@@ -53,7 +53,7 @@ for (const file of files) {
   try {
     wipeBotState();
     resetSandbox();
-    bot = await startBot({ logPath: path.join(runDir, `${name}.bot.log`), model: scenario.model ?? model, extraEnv: scenario.env });
+    bot = await startBot({ logPath: path.join(runDir, `${name}.bot.log`), model: scenario.model ?? model, extraEnv: scenario.env, launcher: scenario.launcher });
     user = await connectUser({ bot: botUsername, log });
     // Claude Code asks once per folder; the sandbox's path never changes.
     user.autoTap(/^Yes, I trust this folder$/);

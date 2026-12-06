@@ -766,6 +766,13 @@ function spawnWorker(inst: ResolvedInstance): Worker {
     // rather than making the bot that asked wait out the timeout.
     prefsRelay.abandonEverywhere(inst.name);
 
+    // Asked to stop by the shutdown signal: not a crash, nothing to respawn,
+    // and once the last one is gone the launcher needn't wait out its timer.
+    if (shuttingDown) {
+      shutdownIfNothingLeft(0);
+      return;
+    }
+
     if (pendingRestarts.has(inst.name)) {
       // Planned restart — respawn after a short delay
       pendingRestarts.delete(inst.name);

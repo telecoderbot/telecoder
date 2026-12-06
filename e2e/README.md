@@ -41,11 +41,12 @@ any failed, 3 when only skips.
 The runner starts the bot with only a short list of environment variables, and
 refuses to go on unless the bot comes up as the test bot with the test account as
 its only user. Started from inside a live bot, it would otherwise inherit that
-bot's token.
+bot's token. It goes on watching the bot's output for as long as it runs, and
+kills it if any other bot starts or a bot lets in anyone else.
 
 ## Writing a scenario
 
-A file in `scenarios/` that exports `{ run }`. `run` gets `{ user, sandbox, log, runDir, name }`:
+A file in `scenarios/` that exports `{ run }`. `run` gets `{ user, bot, sandbox, log, runDir, name }`:
 
 ```js
 export default {
@@ -76,6 +77,14 @@ polling now and then; the client sits out flood waits of up to two minutes.
 Check what the bot does, not what Claude says: ask for exact output (`reply with
 only…`) and look at files, buttons and messages.
 
+Besides `run`, a scenario can export `model` (its Claude model), `env` (more
+settings for the bot's .env) and `launcher: true`. With `launcher`, the test bot
+runs as the one entry of `instances.json` under `dist/launcher.js`, which starts
+and stops bots as that file changes. A bot the scenario makes may run beside it
+once the scenario calls `bot.allow(username)`; any other stops the run
+(`bot.refused()` says why). `bot.logText()` is everything the bot has logged so
+far.
+
 ## One-time setup (done)
 
 All of it lives in `.session/` (gitignored; full access to the account and
@@ -95,3 +104,6 @@ the bot, so never share it):
 `14-newbot` creates a real bot owned by the account each run and deletes it
 through BotFather afterwards. If a run dies before that, the transcript names
 the leftover bot: delete it in BotFather, since an account can own only so many.
+Telegram limits how often an account creates bots: a third run within a few
+minutes got a wait of almost 20 hours (2026-12-06), which the run reports as a
+SKIP.

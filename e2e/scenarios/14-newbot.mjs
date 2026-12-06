@@ -4,17 +4,20 @@
 // Telegram sends the managed_bot_created message the handler waits for. Then
 // the new bot is checked from outside: in instances.json with HOME_PROJECT set
 // to the project, its token its own, locked to its owner, and given the
-// TeleCoder icon. No launcher runs here, so it isn't started; HOME_PROJECT
-// itself is what every scenario's bot runs with.
+// TeleCoder icon. The test bot runs under the launcher here, as /newbot
+// expects, so the new bot starts beside it; the test account then writes to
+// it, first message and all, and gets the steps for its threads and a Claude
+// reply from inside the sandbox.
 //
 // The new bot is real, so it is deleted through BotFather at the end, pass or
 // fail. An account can own only so many bots.
 //
 // Needs Bot Management Mode on the test bot: node bot-settings.mjs "Bot Management Mode".
 
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, rmSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { EnvironmentError } from '../lib/user.mjs';
+import { connectUser, EnvironmentError } from '../lib/user.mjs';
 import { CONFIG, SESSION, USER_ID } from '../lib/paths.mjs';
 
 const INSTANCES = path.join(CONFIG, 'instances.json');
@@ -52,18 +55,32 @@ async function deleteViaBotFather(client, username, log) {
   log(`deleted @${username} through BotFather`);
 }
 
+/** Wait for a line in the launcher's output, failing at once if the run was stopped. */
+async function waitForLog(bot, pattern, what, timeout = 60_000) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    if (bot.refused()) throw bot.refused();
+    if (pattern.test(bot.logText())) return;
+    if (bot.exited()) throw new Error(`The launcher exited while waiting for ${what}`);
+    if (Date.now() > end) throw new Error(`Timed out after ${timeout / 1000}s waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
 export default {
-  async run({ user, sandbox, log }) {
+  // The runner starts the test bot as the one bot in CONFIG/instances.json,
+  // under dist/launcher.js, and removes the file when it stops.
+  launcher: true,
+
+  async run({ user, bot, sandbox, log }) {
     const testToken = readFileSync(path.join(SESSION, 'bot-token'), 'utf8').trim();
     const manager = await botApi(testToken, 'getMe');
     // getMe lagged hours behind the switch (2026-12-06), so the bot no longer
     // asks it first; the run tells the two apart by whether the button comes.
     log(`getMe can_manage_bots: ${manager.can_manage_bots}`);
-    // The launcher's file, which a bot started on its own doesn't have. It
-    // lists the bot itself, as the launcher's always does.
-    writeFileSync(INSTANCES, JSON.stringify({ instances: [{ name: 'TeleCoder Test', token: testToken }] }, null, 2) + '\n', { mode: 0o600 });
 
     let created;
+    let newChat;
     let passed = false;
     try {
       const asked = await user.send(`/newbot ${path.basename(sandbox)}`);
@@ -102,6 +119,8 @@ export default {
       });
       created.username ??= username;
       log(`created @${created.username} (${created.id})`);
+      // The runner kills the launcher for any bot but the test bot; this one it may run.
+      bot.allow(created.username);
       await user.client.call({
         _: 'messages.sendBotRequestedPeer',
         peer: await user.client.resolvePeer(manager.id),
@@ -135,10 +154,34 @@ export default {
       const photos = await botApi(testToken, 'getUserProfilePhotos', { user_id: created.id, limit: 1 });
       if (!photos.total_count) throw new Error('The new bot has no profile photo');
       log('token, access lock and icon check out');
+
+      // The launcher sees the new entry and starts the bot, polling with the
+      // token it was given and the sandbox as its project.
+      await waitForLog(bot, new RegExp(`Bot started as @${created.username}\\r?\\n`), `the launcher to start @${created.username}`);
+      log(`the launcher started @${created.username}`);
+
+      // The first message anyone sends it: the one a new bot has dropped
+      // before. No /dir, no /start: it should already be in the sandbox.
+      newChat = await connectUser({ bot: created.username, log: (line) => log(`[@${created.username}] ${line}`) });
+      newChat.autoTap(/^Yes, I trust this folder$/);
+      const first = await newChat.send('Run pwd and reply with only its output.');
+      await newChat.waitFor((m) => /Threads are off for this bot/.test(m.text) && m.text.includes(`@${created.username}`),
+        { after: first.id, what: 'the steps to turn threads on', timeout: 60_000 });
+      const reply = await newChat.waitFor((m) => m.text.includes(sandbox),
+        { after: first.id, what: `a reply naming ${sandbox}`, timeout: 180_000 });
+      log(`@${created.username} answered from ${sandbox}: ${reply.text.replace(/\s+/g, ' ').slice(0, 120)}`);
       passed = true;
     } finally {
-      if (existsSync(INSTANCES)) rmSync(INSTANCES);
+      await newChat?.close();
+      // Stop the launcher before the bot it runs is deleted under it. The
+      // runner's own stop() after this finds it gone.
+      await bot.stop();
       if (created) {
+        // Its state files, by bot id, as the runner does for the test bot.
+        const dir = path.join(os.homedir(), '.telecoder');
+        for (const f of readdirSync(dir)) {
+          if (f.endsWith(`-${created.id}.json`)) rmSync(path.join(dir, f), { force: true });
+        }
         try {
           await deleteViaBotFather(user.client, created.username, log);
         } catch (err) {

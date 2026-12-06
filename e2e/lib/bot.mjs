@@ -97,12 +97,21 @@ function writeConfig(extra = {}) {
     Object.entries(env).map(([k, v]) => `${k}=${v}`).join('\n') + '\n', { mode: 0o600 });
 }
 
+const INSTANCES = path.join(CONFIG, 'instances.json');
+
 /**
  * Start the built bot and wait until it polls. Returns { stop, logPath, logText }.
  * `model` is the Claude model for its sessions (Haiku unless a scenario needs more).
+ *
+ * With `launcher`, it runs as the one entry of an instances.json under the
+ * multi-bot launcher (dist/launcher.js), which starts and stops bots as that
+ * file changes. The launcher may only ever run the test bot and the bots a
+ * scenario names with `allow(username)`: any other is killed with the
+ * launcher, and `refused()` says why.
  */
-export async function startBot({ logPath, model = 'claude-haiku-5-5', extraEnv = {}, timeout = 90_000 } = {}) {
+export async function startBot({ logPath, model = 'claude-haiku-5-5', extraEnv = {}, timeout = 90_000, launcher = false } = {}) {
   writeConfig(extraEnv);
+  rmSync(INSTANCES, { force: true });
   const expected = readFileSync(path.join(SESSION, 'bot-username'), 'utf8').trim();
   // Before anything starts: the token the bot will read is the test bot's.
   const token = readFileSync(path.join(CONFIG, '.env'), 'utf8').match(/^TELEGRAM_BOT_TOKEN=(.*)$/m)?.[1];
@@ -121,10 +130,34 @@ export async function startBot({ logPath, model = 'claude-haiku-5-5', extraEnv =
   const KEEP = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'SSH_AUTH_SOCK'];
   const env = Object.fromEntries(KEEP.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]));
   Object.assign(env, { TELECODER_HOME: CONFIG, ANTHROPIC_MODEL: model, DISABLE_AUTOUPDATER: '1', NODE_ENV: 'test' });
+  if (launcher) {
+    writeFileSync(INSTANCES, JSON.stringify({ instances: [{ name: 'TeleCoder Test', token }] }, null, 2) + '\n', { mode: 0o600 });
+  }
   const out = createWriteStream(logPath);
-  const child = spawn('node', [path.join(BUILD, 'dist/index.js')], { cwd: BUILD, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const entry = path.join(BUILD, launcher ? 'dist/launcher.js' : 'dist/index.js');
+  const child = spawn('node', [entry], { cwd: BUILD, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  // Bots allowed to start, and the reason the run was stopped, if it was.
+  const allowed = new Set([expected]);
+  let refusal = null;
   let text = '';
-  const onData = (d) => { text += d; out.write(d); };
+  const refuse = (why) => {
+    refusal ??= new Error(`Refusing to run: ${why}`);
+    child.kill('SIGKILL');
+  };
+  // Checked on every chunk of output, for as long as the bot runs: any other
+  // bot than the allowed ones is killed before it polls a second time, and
+  // every bot must let in the test account only. Whole lines only: a name
+  // split across two chunks is checked once the rest arrives.
+  const onData = (d) => {
+    text += d;
+    out.write(d);
+    for (const [, name] of text.matchAll(/Bot started as @(\w+)\r?\n/g)) {
+      if (!allowed.has(name)) refuse(`a bot started as @${name}, not the test bot @${expected}${allowed.size > 1 ? ` or ${[...allowed].slice(1).map((u) => '@' + u).join(', ')}` : ''}`);
+    }
+    for (const [, ids] of text.matchAll(/Allowed users: (.*?)\r?\n/g)) {
+      if (ids !== String(USER_ID)) refuse(`a bot's allowed users are not the test account: ${ids}`);
+    }
+  };
   child.stdout.on('data', onData);
   child.stderr.on('data', onData);
   let exited = null;
@@ -132,30 +165,30 @@ export async function startBot({ logPath, model = 'claude-haiku-5-5', extraEnv =
 
   const end = Date.now() + timeout;
   for (;;) {
-    // Any other bot than the test bot: kill it before it polls a second time.
-    const startedAs = text.match(/Bot started as @(\w+)/)?.[1];
-    if (startedAs && startedAs !== expected) {
-      child.kill('SIGKILL');
-      throw new Error(`Refusing to run: the bot started as @${startedAs}, not the test bot @${expected}`);
-    }
-    if (startedAs) break;
-    // The token check comes before "Bot started", in the same output.
-    if (/Allowed users: /.test(text) && !text.includes(`Allowed users: ${USER_ID}`)) {
-      child.kill('SIGKILL');
-      throw new Error(`Refusing to run: the bot's allowed users are not the test account:\n${text.slice(-1500)}`);
-    }
+    if (refusal) throw refusal;
+    if (new RegExp(`Bot started as @${expected}\\r?\\n`).test(text)) break;
     if (exited) throw new Error(`The bot exited (${exited.code ?? exited.signal}) before it started:\n${text.slice(-3000)}`);
     if (Date.now() > end) { child.kill('SIGTERM'); throw new Error(`The bot didn't start within ${timeout / 1000}s:\n${text.slice(-3000)}`); }
     await new Promise((r) => setTimeout(r, 300));
   }
 
   const stop = async () => {
-    if (exited) return;
-    child.kill('SIGTERM');
-    for (let i = 0; i < 50 && !exited; i++) await new Promise((r) => setTimeout(r, 200));
-    if (!exited) child.kill('SIGKILL');
-    killStragglers();
-    out.end();
+    if (!exited) {
+      // The launcher asks its workers to stop and ends them itself after 5 s.
+      child.kill('SIGTERM');
+      for (let i = 0; i < 50 && !exited; i++) await new Promise((r) => setTimeout(r, 200));
+      if (!exited) child.kill('SIGKILL');
+      killStragglers();
+      out.end();
+    }
+    // After the launcher is gone, which would otherwise take it as an edit.
+    rmSync(INSTANCES, { force: true });
   };
-  return { stop, logPath, logText: () => text, exited: () => exited };
+  return {
+    stop, logPath, logText: () => text, exited: () => exited,
+    /** Let the launcher run this bot too (one a scenario made). */
+    allow: (username) => allowed.add(username),
+    /** Why the run was stopped for a bot it shouldn't run, or null. */
+    refused: () => refusal,
+  };
 }

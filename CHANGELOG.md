@@ -53,7 +53,14 @@ reasoning — the commit bodies are the long form, this is the index.
   BotFather, while Telegram already accepted the button. `/newbot` (and
   asking Claude for a bot) now sends the button straight away, and says to
   turn Bot Management Mode on only when Telegram refuses it. The whole flow is
-  now covered by an end-to-end test.
+  now covered by an end-to-end test, up to the launcher starting the new bot
+  and it answering its first message from its project.
+
+- **The launcher no longer reports its own shutdown as crashes.** Stopping
+  it (Ctrl-C, or the service manager) logged every bot as *exited
+  unexpectedly — respawning*, though none was respawned, and the launcher
+  then waited out its 5-second fallback before exiting. It now exits as soon
+  as the last bot has stopped, without the false alarm.
 
 - **📄 Output and 🔎 Ask claude in `/tasks` work on Claude Code 2.1.332.**
   Its `/tasks` overlay titles a task's detail with the task's own description
