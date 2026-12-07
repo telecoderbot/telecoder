@@ -288,6 +288,14 @@ const envSchema = z.object({
     .string()
     .default('1500')
     .transform((val) => parseInt(val, 10)),
+  // Forwarding with a comment sends the comment first, as a message of its own,
+  // and the forwards a moment later. How long a plain text message waits for
+  // forwards behind it before going to Claude, in ms. 0 = it never waits, and
+  // a comment goes to Claude apart from what was forwarded with it.
+  FORWARD_COMMENT_WAIT_MS: z
+    .string()
+    .default('700')
+    .transform((val) => parseInt(val, 10)),
   // Absolute wall-clock cap for a single PTY turn (ms). The turn is killed
   // with a "turn exceeded" error if it runs longer. Default 2 h — long
   // enough for genuinely intensive multi-step work; raise it if you regularly

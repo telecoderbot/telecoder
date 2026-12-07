@@ -12,7 +12,7 @@
 import { TelegramClient, MemoryStorage, InputMedia, networkMiddlewares } from '@mtcute/node';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { SESSION } from './paths.mjs';
+import { SESSION, USER_ID } from './paths.mjs';
 
 const POLL_MS = 1200;
 /** The memory guard's button that waits until a Claude fits. */
@@ -155,6 +155,42 @@ export async function connectUser({ bot, log = () => {} }) {
       const make = kind === 'photo' ? InputMedia.photo : InputMedia.document;
       const media = files.map((f, i) => make(`file:${f}`, i === 0 && caption ? { caption } : {}));
       const sent = await client.sendMediaGroup(peer, media, thread ? { threadId: thread } : {});
+      await refresh();
+      return sent.map((m) => seen.get(m.id) ?? view(m));
+    },
+
+    /**
+     * Forward messages to the bot, as the apps' Forward does. `texts` are
+     * posted into the chat by the bot, through the Bot API, to forward from,
+     * and taken down again after: Telegram leaves the forward header off the
+     * account's own messages, so they wouldn't arrive as forwards. `comment`,
+     * if given, goes just ahead of the forwards, the way the apps send what's
+     * typed in the forward box. Returns the views of the forwards as they
+     * arrived in the bot's chat.
+     */
+    async forward(texts, { comment, thread } = {}) {
+      const token = readFileSync(path.join(SESSION, 'bot-token'), 'utf8').trim();
+      const botApi = (method, body) => fetch(`https://api.telegram.org/bot${token}/${method}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      }).then((r) => r.json());
+      const posted = [];
+      for (const t of texts) {
+        const r = await botApi('sendMessage', { chat_id: USER_ID, text: t, disable_notification: true, ...(thread ? { message_thread_id: thread } : {}) });
+        if (!r.ok) throw new Error(`The bot couldn't post a message to forward: ${r.description}`);
+        posted.push(r.result.message_id);
+      }
+      // Each side of a private chat numbers its messages itself: find the account's copies by their text.
+      const history = await client.getHistory(peer, { limit: 20 });
+      const originals = texts.map((t) => {
+        const m = history.find((h) => !h.isOutgoing && h.text === t);
+        if (!m) throw new Error(`The message to forward didn't arrive: ${t}`);
+        return m.id;
+      });
+      if (comment) await client.sendText(peer, comment, thread ? { threadId: thread } : {});
+      const sent = await client.forwardMessagesById({
+        fromChatId: peer, messages: originals, toChatId: peer, ...(thread ? { toThreadId: thread } : {}),
+      });
+      await botApi('deleteMessages', { chat_id: USER_ID, message_ids: posted }).catch(() => {});
       await refresh();
       return sent.map((m) => seen.get(m.id) ?? view(m));
     },

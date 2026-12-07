@@ -345,6 +345,8 @@ export const captureSecretMessages: MiddlewareFn<Context> = async (ctx, next) =>
   const message = ctx.message;
   const text = message?.text;
   if (!message || text === undefined || text.startsWith('/')) return next();
+  // Leading other messages (forwarded with it, or collected): not a secret typed in.
+  if ((message as { bundle?: unknown }).bundle) return next();
 
   const keyInfo = getSessionKeyFromCtx(ctx);
   const entry = keyInfo ? pending.get(keyInfo.sessionKey) : undefined;

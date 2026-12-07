@@ -29,6 +29,9 @@ const UPLOAD_CHIPS = /^(?:\[(?:Image|Pasted text) #\d+(?: \+\d+ lines)?\]\s*)+/;
 const IMAGE_NOTE = /^User (?:sent an image\.|uploaded an image to the project\.)$/;
 const FILE_NOTE = /^User (?:sent|uploaded) a file: (.+)$/;
 const ALBUM_NOTE = /^User sent (\d+) files together\.$/;
+// bundle.handler's note for messages forwarded together or collected with /collect.
+const BUNDLE_NOTE = /^User (?:sent (\d+) messages together\b.*|forwarded a message\.|sent a message\.)$/;
+const BUNDLE_ITEM = /^\d+\. (?:From the user|Forwarded from .*):$/;
 // The line each handler puts directly after the caption — the caption itself
 // is a user-supplied string that may run over several lines.
 const AFTER_CAPTION = /^(?:The images? (?:is|are) attached as (?:a )?vision input|Use the Read tool to read (?:its|their) contents)/;
@@ -54,6 +57,13 @@ export function summarizeUserPrompt(text: string): string {
   const lines = text.replace(UPLOAD_CHIPS, '').split('\n');
   const first = lines[0]?.trim() ?? '';
 
+  const bundle = BUNDLE_NOTE.exec(first);
+  if (bundle) {
+    const label = bundle[1] ? `📨 ${bundle[1]} messages` : first.includes('forwarded') ? '📨 Forwarded message' : '📨 Message';
+    const own = bundleOwnWords(lines);
+    return own ? `${label} — ${own}` : label;
+  }
+
   let label: string | undefined;
   if (IMAGE_NOTE.test(first)) {
     label = '📷 Image';
@@ -67,6 +77,18 @@ export function summarizeUserPrompt(text: string): string {
 
   const caption = uploadCaption(lines);
   return caption ? `${label} — ${caption}` : label;
+}
+
+/** The user's own words in a bundle note: the text under each "From the user:" item. */
+function bundleOwnWords(lines: string[]): string | undefined {
+  const own: string[] = [];
+  let mine = false;
+  for (const line of lines) {
+    if (BUNDLE_ITEM.test(line)) mine = line.endsWith('From the user:');
+    else if (!line.startsWith('   ')) mine = false;
+    else if (mine && !/^ {3}\[/.test(line)) own.push(line.trim());
+  }
+  return own.join(' ').trim() || undefined;
 }
 
 /**

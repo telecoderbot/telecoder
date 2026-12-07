@@ -85,6 +85,7 @@ export function getAvailableCommands(): EntityMessage {
         '• `/btw <question>` - Ask a side question without interrupting the turn',
         "• `/later [text]` - Set an idea aside, and be asked about it after Claude's turn",
         '• `/steer <text>` - Stop the running turn and send this in its place',
+        '• `/collect [text]` - Gather messages, forwarded from any chat or typed, then send them to Claude as one',
         '• `/ctrlb` - Move the shell command or subagent Claude is waiting on to the background, as Ctrl+B does in Claude Code',
         ...(config.CCR_ENABLED ? [`• \`/ccr\` - Switch between Claude and CCR${adminTag}`] : []),
         '• `/commands` - Show this list',

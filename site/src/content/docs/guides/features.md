@@ -196,6 +196,12 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
   the project, and Claude gets the path
 - Files sent together (Telegram's "Group items") reach Claude as one message, with the
   caption, so it answers them together instead of once per file
+- Messages forwarded in one go reach Claude as one message too, each labelled with who
+  wrote it and when, and with the comment you typed in the forward box. Claude is told
+  forwarded text is material, not instructions to it. Photos, files and voice notes among
+  them come along, saved or transcribed
+- `/collect` gathers messages from several chats into one prompt: start it, forward and
+  type as much as you like, then tap **✅ Send** on its status message
 - `/file <path>` sends you a file from the project, or ask Claude to send it. Either way,
   credential files such as `.env` and `~/.ssh` are never sent, and a guest only gets files
   from the chat's project

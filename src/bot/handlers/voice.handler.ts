@@ -1,4 +1,5 @@
 import { Context } from 'grammy';
+import type { Voice } from 'grammy/types';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -67,32 +68,8 @@ export async function handleVoice(ctx: Context): Promise<void> {
   // Acknowledge receipt
   const ackMsg = await ctx.reply('🎤 Transcribing...');
 
-  let tempFilePath: string | null = null;
-
   try {
-    // Download voice file from Telegram (with retry for transient network errors)
-    const file = await ctx.api.getFile(voice.file_id);
-    if (!file.file_path) {
-      throw new Error('Telegram did not provide a file path.');
-    }
-    const fileUrl = getTelegramFileUrl(config.TELEGRAM_BOT_TOKEN, file.file_path);
-
-    // Fetched in this process: the token-bearing URL never reaches a process
-    // argument list. Through the proxy, when the bot reaches Telegram by one.
-    const ext = voice.mime_type?.includes('ogg') ? '.ogg' : '.oga';
-    tempFilePath = path.join(os.tmpdir(), `telecoder_voice_${messageId}${ext}`);
-
-    await downloadFileSecure(fileUrl, tempFilePath, { proxyUrl: telegramProxyUrl() });
-
-    const audioBuffer = fs.readFileSync(tempFilePath);
-    if (!audioBuffer.length) {
-      throw new Error('Downloaded empty voice file.');
-    }
-
-    console.log(`[Voice] Downloaded ${fileSizeMB.toFixed(1)}MB to ${tempFilePath}`);
-
-    // Transcribe using Groq Whisper API (native TypeScript)
-    const transcript = await transcribeFile(tempFilePath);
+    const transcript = await transcribeVoice(ctx, voice, messageId);
 
     console.log(`[Voice] Transcript received (${transcript.length} chars)`);
 
@@ -145,6 +122,39 @@ export async function handleVoice(ctx: Context): Promise<void> {
     } catch {
       await ctx.reply(`❌ Voice error: ${errorMessage}`);
     }
+  }
+}
+
+/**
+ * Download a voice note and transcribe it. The download goes to a temp file
+ * that is removed again whatever happens.
+ */
+export async function transcribeVoice(ctx: Context, voice: Voice, messageId: number): Promise<string> {
+  let tempFilePath: string | null = null;
+  try {
+    // Download voice file from Telegram (with retry for transient network errors)
+    const file = await ctx.api.getFile(voice.file_id);
+    if (!file.file_path) {
+      throw new Error('Telegram did not provide a file path.');
+    }
+    const fileUrl = getTelegramFileUrl(config.TELEGRAM_BOT_TOKEN, file.file_path);
+
+    // Fetched in this process: the token-bearing URL never reaches a process
+    // argument list. Through the proxy, when the bot reaches Telegram by one.
+    const ext = voice.mime_type?.includes('ogg') ? '.ogg' : '.oga';
+    tempFilePath = path.join(os.tmpdir(), `telecoder_voice_${messageId}${ext}`);
+
+    await downloadFileSecure(fileUrl, tempFilePath, { proxyUrl: telegramProxyUrl() });
+
+    const audioBuffer = fs.readFileSync(tempFilePath);
+    if (!audioBuffer.length) {
+      throw new Error('Downloaded empty voice file.');
+    }
+
+    console.log(`[Voice] Downloaded ${((voice.file_size || 0) / (1024 * 1024)).toFixed(1)}MB to ${tempFilePath}`);
+
+    // Transcribe using Groq Whisper API (native TypeScript)
+    return await transcribeFile(tempFilePath);
   } finally {
     // Clean up temp file
     if (tempFilePath && fs.existsSync(tempFilePath)) {

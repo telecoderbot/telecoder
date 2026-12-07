@@ -50,7 +50,8 @@ export function createBatchMiddleware(): MiddlewareFn<Context> {
     const timeoutMs = config.MESSAGE_BATCH_TIMEOUT_MS;
 
     // Skip batching if disabled or not a text message
-    if (timeoutMs <= 0 || !ctx.message?.text) {
+    // A message leading others (middleware/forward-collector.ts) goes as it is.
+    if (timeoutMs <= 0 || !ctx.message?.text || (ctx.message as { bundle?: unknown }).bundle) {
       return next();
     }
 

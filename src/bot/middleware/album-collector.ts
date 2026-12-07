@@ -49,7 +49,8 @@ export function createAlbumMiddleware(): MiddlewareFn<Context> {
   return async (ctx, next) => {
     const message = ctx.message;
     const groupId = message?.media_group_id;
-    if (!message || !groupId || albumParts(message) || !ctx.chat) return next();
+    // A bundle carries its album's parts already, each on its own.
+    if (!message || !groupId || albumParts(message) || (message as { bundle?: unknown }).bundle || !ctx.chat) return next();
 
     const key = `${ctx.chat.id}:${groupId}`;
     const existing = albums.get(key);

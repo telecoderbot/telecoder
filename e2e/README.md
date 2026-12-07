@@ -61,7 +61,8 @@ export default {
 ```
 
 `user` (lib/user.mjs) has `send` (into a thread, or as a reply, with
-`{ thread, replyTo }`), `sendFile`, `sendAlbum`, `createThread`, `waitFor(test)`,
+`{ thread, replyTo }`), `sendFile`, `sendAlbum`, `forward` (texts the bot posts, forwarded back to it, with an optional
+`comment` sent ahead as the apps do), `createThread`, `waitFor(test)`,
 `waitForButton`, `waitForReply` (the 🌱 Branch button marks a finished turn;
 `{ thread }` limits it to one), `waitForQuiet`, `tap` (by text, or by a function
 of `{ text, data }`), `latest` and `download`. Each message it hands back has

@@ -44,7 +44,7 @@ function tooLarge(bytes: number | undefined, limitMB: number): string | undefine
  * Save one part of an album the way it would be saved sent alone. A part that
  * can't be read comes back as skipped rather than failing the rest.
  */
-async function saveAlbumPart(ctx: Context, uploadsDir: string, part: Message, stamp: string): Promise<AlbumFile> {
+export async function saveAlbumPart(ctx: Context, uploadsDir: string, part: Message, stamp: string): Promise<AlbumFile> {
   const caption = part.caption?.trim() || undefined;
   const doc = part.document;
   const name = part.photo ? 'Photo'

@@ -813,6 +813,8 @@ function sendParked(message: ParkedMessage): void {
 function midTurnText(entry: QueuedMessage): string | null {
   if (!entry.forClaude || entry.takenBack || entry.parked || entry.diverting || entry.steering) return null;
   const msg = entry.update.message;
+  // A forward, or a message leading others, goes to the bundle handler, which labels it.
+  if (msg.forward_origin || (msg as { bundle?: unknown }).bundle) return null;
   const text = msg.text?.trim();
   if (!text || /^[/!]/.test(text)) return null;
   const replyTo = msg.reply_to_message;

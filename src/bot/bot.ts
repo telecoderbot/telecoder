@@ -96,6 +96,9 @@ import {
   handleUnsupportedMediaDocument,
 } from './handlers/media-fallback.js';
 import { createBatchMiddleware } from './middleware/message-batcher.js';
+import { bundleParts, createForwardMiddleware } from './middleware/forward-collector.js';
+import { handleBundle } from './handlers/bundle.handler.js';
+import { collectMessages, handleCollect, handleCollectCallback, initCollections } from './handlers/collect.handler.js';
 import { albumParts, createAlbumMiddleware } from './middleware/album-collector.js';
 import { handleAlbum } from './handlers/album.handler.js';
 import { countUpdatesInFlight } from '../restart-when-idle.js';
@@ -311,6 +314,16 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // can turn on: tell them how, with the first message they send it.
   initThreadsSetup(bot);
 
+  // While /collect is open, everything its owner sends goes into it, so ahead
+  // of everything below that would gather, hold or answer a message.
+  initCollections();
+  bot.use(collectMessages);
+
+  // Messages forwarded together, and the comment sent just ahead of them: gather
+  // them into one. Ahead of the mention gate, which reads the comment, and of
+  // the album collector, so a forwarded album's parts are labelled one by one.
+  bot.use(createForwardMiddleware());
+
   // Files sent together arrive one message each: gather them into one. Ahead of
   // the mention gate, which reads the caption only one of them carries.
   bot.use(createAlbumMiddleware());
@@ -390,6 +403,10 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // Compacts around a task, then sends it. It only rewrites itself, and what it
   // sends waits behind the turn like any message, so it needn't wait in here.
   cmd('refocus', handleRefocus);
+  // Starts collecting messages to send as one, and its Send and Discard
+  // buttons. Neither touches the session: what Send puts through waits its turn.
+  cmd('collect', handleCollect);
+  bot.callbackQuery(/^collect:/, handleCollectCallback);
   // Read-only, with nothing a running turn could be disturbed by, so they answer
   // mid-turn rather than after it: a fixed list, a look at the bot process, a
   // re-read of the transcript, and one that asks a probe of its own rather
@@ -639,6 +656,10 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // The bot a /newbot button created. The handler checks for an admin itself,
   // and quietly: anyone with a t.me/newbot link can create one.
   bot.on('message:managed_bot_created', handleManagedBotCreated);
+
+  // Messages sent as one, forwarded together or collected with /collect,
+  // whatever kind the first is: ahead of the handlers that would take it alone.
+  bot.filter((ctx) => bundleParts(ctx.message) !== undefined, handleBundle);
 
   // Files sent together, gathered by the album collector, whatever kind its
   // first part is: ahead of the handlers that would take that part alone.

@@ -7,6 +7,16 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Added
 
+- **Forwarded messages go to Claude as one.** Forwarding several messages
+  sent each as a prompt of its own, with nothing saying they were forwarded
+  or by whom, and the comment typed in the forward box went first, alone.
+  Messages forwarded in one go now reach Claude as one prompt with the
+  comment, each labelled with who wrote it and when, and photos, files and
+  voice notes among them saved or transcribed. A plain text message waits
+  `FORWARD_COMMENT_WAIT_MS` (700 ms) for forwards behind it to catch the
+  comment; `0` turns that off. For messages from several chats, `/collect`
+  gathers everything sent until **✅ Send** is tapped on its status message.
+
 - **Claude Code's own question dialog.** `AskUserQuestion` was switched off
   in the bot's sessions, from when a dialog had nobody to answer it, and
   Claude was pointed at the bot's `telecoder_ask_user` in its place. Dialogs

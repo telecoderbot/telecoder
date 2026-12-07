@@ -85,7 +85,7 @@ function entitiesFor(text: string) {
   ];
 }
 
-function send(text: string, chatId = CHAT): number {
+function send(text: string, chatId = CHAT, extra: Record<string, unknown> = {}): number {
   const messageId = nextMessageId++;
   pending.push(bot.handleUpdate({
     update_id: nextUpdateId++,
@@ -96,6 +96,7 @@ function send(text: string, chatId = CHAT): number {
       from: { id: CHAT, is_bot: false, first_name: 'u' },
       text,
       entities: entitiesFor(text),
+      ...extra,
     },
   } as never));
   return messageId;
@@ -122,7 +123,9 @@ const ackFor = (messageId: number) => callsTo('sendMessage').find((c) =>
 const reminderFor = (messageId: number) => callsTo('sendMessage').find((c) => c.payload.text === REMINDER
   && (c.payload.reply_parameters as { message_id?: number } | undefined)?.message_id === messageId);
 
-function tapButton(data: string, chatId = CHAT): Promise<void> {
+const FORWARDED = { forward_origin: { type: 'hidden_user', date: 0, sender_user_name: 'Ada' } };
+
+function tapButton(data: string, chatId = CHAT, onMessage = 4000): Promise<void> {
   return bot.handleUpdate({
     update_id: nextUpdateId++,
     callback_query: {
@@ -131,7 +134,7 @@ function tapButton(data: string, chatId = CHAT): Promise<void> {
       chat_instance: 'x',
       data,
       message: {
-        message_id: 4000,
+        message_id: onMessage,
         date: 0,
         chat: chatFor(chatId),
         from: { id: 123456789, is_bot: true, first_name: 'probe' },
@@ -149,6 +152,8 @@ beforeAll(async () => {
   // createBot sets the command menu before there's a chance to stub the API.
   vi.spyOn(Api.prototype, 'setMyCommands').mockResolvedValue(true);
   bot = await createBot();
+  // Every plain message would wait for forwards behind it; the forwards' own tests turn it back on.
+  config.FORWARD_COMMENT_WAIT_MS = 0;
   bot.botInfo = {
     id: 123456789,
     is_bot: true,
@@ -412,6 +417,49 @@ describe('the bot as assembled', () => {
       fx.finish.get('first')!();
 
       await vi.waitFor(() => expect(fx.prompts).toEqual(['first', `${PART_ONE}\npart two`]), WAIT);
+    });
+  });
+
+  describe('with messages sent as one', () => {
+    beforeEach(() => { config.FORWARD_COMMENT_WAIT_MS = 200; });
+    afterEach(() => { config.FORWARD_COMMENT_WAIT_MS = 0; });
+
+    it('sends a comment and the forwards behind it as one prompt', async () => {
+      send('which of these is right?');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      send('it is 4', CHAT, FORWARDED);
+      send('it is 5', CHAT, FORWARDED);
+
+      await vi.waitFor(() => expect(fx.prompts).toHaveLength(1), WAIT);
+      expect(fx.prompts[0]).toMatch(/^User sent 3 messages together, 2 of them forwarded\./);
+      expect(fx.prompts[0]).toContain('1. From the user:\n   which of these is right?\n2. Forwarded from Ada, ');
+      expect(fx.prompts[0]).toContain('   it is 5');
+    });
+
+    it('lets the mention on the comment take the forwards past the group gate', async () => {
+      send('@probe_bot compare these', GROUP);
+      send('it is 4', GROUP, FORWARDED);
+
+      await vi.waitFor(() => expect(fx.prompts).toHaveLength(1), WAIT);
+      expect(fx.prompts[0]).toContain('compare these');
+      expect(fx.prompts[0]).toContain('Forwarded from Ada');
+    });
+
+    it('sends what /collect gathered as one prompt, once Send is tapped', async () => {
+      send('/collect check these');
+      await vi.waitFor(() => expect(callsTo('sendMessage').some((c) => String(c.payload.text).startsWith('📥'))).toBe(true), WAIT);
+      send('it is 4', CHAT, FORWARDED);
+      send('and this one');
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(fx.prompts).toEqual([]);
+
+      const status = callsTo('sendMessage').filter((c) => String(c.payload.text).startsWith('📥')).at(-1)!;
+      await tapButton('collect:send', CHAT, status.sentId);
+
+      await vi.waitFor(() => expect(fx.prompts).toHaveLength(1), WAIT);
+      expect(fx.prompts[0]).toMatch(/^User sent 3 messages together, 1 of them forwarded\./);
+      expect(fx.prompts[0]).toContain('   check these');
+      expect(fx.prompts[0]).toContain('   and this one');
     });
   });
 });

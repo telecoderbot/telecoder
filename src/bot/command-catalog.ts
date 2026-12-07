@@ -74,6 +74,7 @@ export function buildCommandMenu(): CommandMenuEntry[] {
     { command: 'btw', description: '💬 Side question without interrupting' },
     { command: 'later', description: '🔔 Set an idea aside for after the turn' },
     { command: 'steer', description: '⚡ Stop the turn and send this instead' },
+    { command: 'collect', description: '📥 Gather messages, forwarded or typed, and send them as one' },
     { command: 'tasks', description: '🔄 List active background tasks' },
     { command: 'ctrlb', description: "⏬ Move the command Claude is waiting on to the background (Claude Code's Ctrl+B)" },
     { command: 'shells', description: '🔍 List & kill background shells' },

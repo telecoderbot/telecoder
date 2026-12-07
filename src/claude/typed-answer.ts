@@ -113,6 +113,8 @@ export const captureTypedAnswers: MiddlewareFn<Context> = async (ctx, next) => {
   const message = ctx.message;
   const text = message?.text;
   if (!message || text === undefined || text.startsWith('/') || repliedForceReplyFlow(ctx)) return next();
+  // Forwarded, or leading others: material for Claude, not an answer typed at the question.
+  if (message.forward_origin || (message as { bundle?: unknown }).bundle) return next();
 
   const keyInfo = getSessionKeyFromCtx(ctx);
   const taker = keyInfo ? pickTaker(keyInfo.sessionKey, message.reply_to_message?.message_id) : undefined;
