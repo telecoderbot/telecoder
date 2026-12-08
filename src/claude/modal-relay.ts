@@ -364,7 +364,7 @@ export function openDialogError(dialog: OpenDialog, stage: RelayStage): string {
  */
 export function dialogLeftOpen(dialog: OpenDialog, stage: RelayStage): DialogLeftOpen {
   const unanswered = dialog.kind === 'timeout';
-  return new DialogLeftOpen(openDialogError(dialog, stage), unanswered, unanswered && dialog.told);
+  return new DialogLeftOpen(openDialogError(dialog, stage), unanswered, unanswered && dialog.told, stage === 'before-prompt');
 }
 
 /**

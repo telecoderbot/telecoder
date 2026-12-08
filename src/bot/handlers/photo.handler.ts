@@ -8,7 +8,9 @@ import { messageSender } from '../../telegram/message-sender.js';
 import { closeTurn, relayCatchUpIfMissed } from './message/turn-notify.js';
 import { isDuplicate, markProcessed } from '../../telegram/deduplication.js';
 import { isStaleMessage } from '../middleware/stale-filter.js';
-import { queueRequest } from '../../claude/request-queue.js';
+import { runQueuedTurn } from './message/shared.js';
+import { guardTurn } from './message/turn-runner.js';
+import type { Resendable } from './resend.js';
 import { downloadFileSecure, getTelegramFileUrl } from '../../utils/download.js';
 import { telegramProxyUrl } from '../../telegram/client-options.js';
 import { sanitizeError } from '../../utils/sanitize.js';
@@ -91,14 +93,21 @@ export function imageAttachment(savedPath: string): ImageAttachment {
   return { data, mediaType: getMediaType(savedPath), path: savedPath };
 }
 
-/** Send the note an upload became to Claude as a turn, behind any turn already running. */
+/**
+ * Send the note an upload became to Claude as a turn, behind any turn already
+ * running. The memory guard and the error replies are the typed path's, so a
+ * dropped or undelivered upload gets ↩️ Send it again with its images.
+ */
 export async function runUploadTurn(
   ctx: Context,
   sessionKey: string,
   agentPrompt: string,
   images?: ImageAttachment[],
 ): Promise<void> {
-  await queueRequest(sessionKey, agentPrompt, async () => {
+  const imagePaths = images?.flatMap((image) => (image.path ? [image.path] : []));
+  const resend: Resendable = { prompt: agentPrompt, upload: true, ...(imagePaths?.length ? { imagePaths } : {}) };
+  await runQueuedTurn(ctx, sessionKey, agentPrompt, 'Upload', async () => {
+    if (!await guardTurn(ctx, sessionKey, resend)) return;
     const startTime = Date.now();
 
     await withStreamingTurn(ctx, sessionKey, agentPrompt, async (abortController) => {
@@ -114,7 +123,7 @@ export async function runUploadTurn(
       await messageSender.sendCompletionNotification(ctx, Date.now() - startTime);
       await closeTurn(ctx, sessionKey, response, agentPrompt);
     });
-  });
+  }, resend);
 }
 
 /** Drop a download that turned out not to be an image, and say so. */

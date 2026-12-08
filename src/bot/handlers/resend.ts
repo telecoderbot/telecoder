@@ -1,13 +1,19 @@
 /**
- * "↩️ Send it again" under a message the memory guard dropped.
+ * "↩️ Send it again" under a message that never reached Claude.
  *
- * When memory is tight and the chat drops the message, or nobody answers the
- * guard's question in time, the message never reached Claude. Retyping it
- * from a phone is the chore this button saves: the text is kept here, the
- * button carries a short id (callback_data holds 64 bytes), and a tap sends
- * the text down the same path a typed message takes. That includes the guard,
- * so a machine still short of memory asks again, now with someone there to
- * answer.
+ * Two things leave a message undelivered with nothing wrong with the message
+ * itself: the memory guard dropped it (memory was tight, and the chat said
+ * drop or nobody answered in time), or the turn failed before the prompt went
+ * in (claude's input box didn't take it, never appeared, or an earlier turn
+ * was still running; see claude/undelivered.ts). Retyping it from a phone is
+ * the chore this button saves: what went to Claude is kept here, the button
+ * carries a short id (callback_data holds 64 bytes), and a tap sends it down
+ * the path it came by. That includes the guard, so a machine still short of
+ * memory asks again, now with someone there to answer.
+ *
+ * An upload is kept as the note it became plus the paths of its images, which
+ * stay in the project's uploads folder: a tap re-reads them rather than this
+ * holding their bytes for a day.
  *
  * Kept a day, in memory: a chat nobody answered for ten minutes may be back
  * hours later, and a restart forgets it, which the tap says.
@@ -17,21 +23,33 @@ import type { Context } from 'grammy';
 import { randomBytes } from 'crypto';
 import { getAdminIds } from '../../utils/admins.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
+import type { ImageAttachment } from '../../providers/types.js';
 
 const PREFIX = 'rsd:';
 const TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 64;
 export const RESEND_LABEL = '↩️ Send it again';
 
-interface Dropped {
-  text: string;
+/** What a resend sends, and down which path. */
+export interface Resendable {
+  /** The text that goes to Claude: a typed message, a transcript, or the note an upload became. */
+  prompt: string;
+  /** An upload's turn: the note goes with its images, without the typed path's extras. */
+  upload?: boolean;
+  /** Where an upload's images were saved, attached again on a resend. */
+  imagePaths?: string[];
+}
+
+interface Kept extends Resendable {
   sessionKey: string;
   /** Who sent it. In a group, a bystander's tap shouldn't send someone else's message. */
   senderId?: number;
   createdAt: number;
 }
 
-const store = new Map<string, Dropped>();
+export type ResendKeyboard = { inline_keyboard: { text: string; callback_data: string }[][] };
+
+const store = new Map<string, Kept>();
 
 function prune(): void {
   const cutoff = Date.now() - TTL_MS;
@@ -43,16 +61,16 @@ function prune(): void {
   }
 }
 
-/** Keep `text` for a resend and return the keyboard that offers it. */
-export function resendKeyboard(sessionKey: string, text: string, senderId?: number): { inline_keyboard: { text: string; callback_data: string }[][] } {
+/** Keep `item` for a resend and return the keyboard that offers it. */
+export function resendKeyboard(sessionKey: string, item: Resendable, senderId?: number): ResendKeyboard {
   prune();
   const id = randomBytes(6).toString('base64url');
-  store.set(id, { text, sessionKey, senderId, createdAt: Date.now() });
+  store.set(id, { ...item, sessionKey, senderId, createdAt: Date.now() });
   return { inline_keyboard: [[{ text: RESEND_LABEL, callback_data: `${PREFIX}${id}` }]] };
 }
 
 /** Forget every kept message. For tests. */
-export function clearDroppedMessages(): void {
+export function clearKeptMessages(): void {
   store.clear();
 }
 
@@ -79,7 +97,7 @@ export async function handleResendCallback(ctx: Context): Promise<void> {
     return;
   }
   store.delete(id);
-  const { sessionKey, text } = entry;
+  const { sessionKey, prompt } = entry;
 
   await ctx.answerCallbackQuery({ text: 'Sending…' }).catch(() => {});
   const notice = ctx.callbackQuery?.message && 'text' in ctx.callbackQuery.message ? ctx.callbackQuery.message.text : undefined;
@@ -91,9 +109,22 @@ export async function handleResendCallback(ctx: Context): Promise<void> {
     await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
   }
 
-  // Lazy: the turn runner imports this file.
+  // Lazy: the turn runner and the upload path import this file.
   const { requireSession, runQueuedTurn } = await import('./message/shared.js');
-  const { runTurn } = await import('./message/turn-runner.js');
   if (!await requireSession(ctx, sessionKey)) return;
-  await runQueuedTurn(ctx, sessionKey, text, 'Resend', () => runTurn(ctx, sessionKey, text));
+
+  if (entry.upload) {
+    const { imageAttachment, runUploadTurn } = await import('./photo.handler.js');
+    let images: ImageAttachment[] | undefined;
+    try {
+      images = entry.imagePaths?.map(imageAttachment);
+    } catch {
+      await ctx.reply('❌ The files that message carried are gone from the uploads folder, so it can\'t be sent again. Send them again by hand.');
+      return;
+    }
+    await runUploadTurn(ctx, sessionKey, prompt, images?.length ? images : undefined);
+    return;
+  }
+  const { runTurn } = await import('./message/turn-runner.js');
+  await runQueuedTurn(ctx, sessionKey, prompt, 'Resend', () => runTurn(ctx, sessionKey, prompt));
 }

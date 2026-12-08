@@ -21,6 +21,8 @@ import { getSessionTopic, setSessionTopic } from '../command.handler.js';
 import { getMsSinceTopicSet } from '../command/topic-store.js';
 import { turnErrorReply } from '../../../claude/claude-auth.js';
 import { unansweredDialogNotice } from '../../../claude/dialog-left-open.js';
+import { isUndelivered } from '../../../claude/undelivered.js';
+import { resendKeyboard, type Resendable } from '../resend.js';
 
 export { requireSession } from '../session-guard.js';
 
@@ -85,6 +87,10 @@ export function fireAutoTopic(ctx: Context, sessionKey: string, userMessage: str
  * three of the four call sites this replaces only replied to the chat, which
  * left failures in the suggestion-tap and throttle-retry paths
  * invisible from the server side.
+ *
+ * A failure that left the prompt undelivered (claude/undelivered.ts) gets
+ * ↩️ Send it again under its reply, which sends `resend`: the message itself
+ * unless the turn is an upload's.
  */
 export async function runQueuedTurn(
   ctx: Context,
@@ -92,7 +98,11 @@ export async function runQueuedTurn(
   message: string,
   label: string,
   run: () => Promise<void>,
+  resend: Resendable = { prompt: message },
 ): Promise<void> {
+  const offer = (error: unknown) => isUndelivered(error)
+    ? { reply_markup: resendKeyboard(sessionKey, resend, ctx.from?.id) }
+    : undefined;
   try {
     await queueRequest(sessionKey, message, run);
   } catch (error) {
@@ -102,12 +112,12 @@ export async function runQueuedTurn(
     const unanswered = unansweredDialogNotice(error);
     if (unanswered) {
       console.warn(`[${label}] ${sessionKey}: stopped waiting on a dialog nobody answered`);
-      if (unanswered.reply) await ctx.reply(unanswered.reply);
+      if (unanswered.reply) await ctx.reply(unanswered.reply, offer(error));
       return;
     }
     console.error(`[${label}] Turn failed:`, error);
     // An auth failure gets a reply saying how to sign in rather than the
     // CLI's own "Please run /login", which nobody can do from a phone.
-    await ctx.reply(turnErrorReply(error));
+    await ctx.reply(turnErrorReply(error), offer(error));
   }
 }

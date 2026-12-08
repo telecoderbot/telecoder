@@ -2262,13 +2262,13 @@
             <h3>No claude the machine can't hold</h3>
             <p>Every terminal-mode chat keeps its own <code>claude</code>, a few hundred MB each,
             and on a box already in swap the one that starts next is the one that takes it down.
-            So a message that would start a new one first checks the memory the kernel says is
-            available. When it's short, claudes idle more than a few minutes are ended first,
+            So a message that would start a new one, photos, files and voice notes included, first
+            checks the memory the kernel says is available. When it's short, claudes idle more than a few minutes are ended first,
             which costs their chats a few seconds of resume and nothing else. Only when that
             isn't enough does the chat get asked: start anyway, end the longest-idle one first,
             check again, wait for room, or drop the message. Waiting checks every 30 s and starts
             Claude the moment it fits. A dropped message comes back with ↩️ Send it again, so
-            nobody retypes it. A claude let through a moment ago counts as spent until the kernel's
+            nobody retypes it, as does one Claude Code's input box didn't take. A claude let through a moment ago counts as spent until the kernel's
             figure shows it, so two threads started together can't both slip past. A message to a
             running claude never asks, and <code>/botstatus</code> shows the machine's memory and the
             claudes running.</p>

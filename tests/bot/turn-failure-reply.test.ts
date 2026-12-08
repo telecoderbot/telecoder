@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DialogLeftOpen } from '../../src/claude/dialog-left-open.js';
+import { UndeliveredError } from '../../src/claude/undelivered.js';
 
 vi.mock('../../src/claude/session-manager.js', () => ({ sessionManager: { getSession: () => undefined } }));
 vi.mock('../../src/bot/handlers/command.handler.js', () => ({
@@ -49,5 +50,24 @@ describe('runQueuedTurn', () => {
   it('still reports any other failure as an error', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     expect(await failWith(new Error('boom'), '42:4')).toEqual(['❌ Error: boom']);
+  });
+
+  /** The reply's keyboard, by the labels on it. */
+  async function buttonsFor(error: Error, key: string): Promise<string[]> {
+    const markups: { inline_keyboard: { text: string }[][] }[] = [];
+    const ctx = { reply: async (_text: string, opts?: { reply_markup?: (typeof markups)[number] }) => { if (opts?.reply_markup) markups.push(opts.reply_markup); } } as never;
+    await runQueuedTurn(ctx, key, 'hello', 'Message', async () => { throw error; });
+    return markups.flatMap((m) => m.inline_keyboard.flat().map((b) => b.text));
+  }
+
+  it('offers to send a message again when it never reached Claude, and only then', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await buttonsFor(new UndeliveredError("Claude Code's input box never appeared."), '42:5')).toEqual(['↩️ Send it again']);
+    // A dialog up before the prompt went in, nobody answering, and nothing on its own message to say so.
+    expect(await buttonsFor(new DialogLeftOpen('Nobody answered, so your message wasn\'t delivered.', true, false, true), '42:6')).toEqual(['↩️ Send it again']);
+    // Mid-turn the message was delivered long before.
+    expect(await buttonsFor(new DialogLeftOpen('Nobody answered, so I stopped waiting.', true, false, false), '42:7')).toEqual([]);
+    expect(await buttonsFor(new Error('boom'), '42:8')).toEqual([]);
   });
 });

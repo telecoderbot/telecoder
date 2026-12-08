@@ -89,6 +89,21 @@ reasoning — the commit bodies are the long form, this is the index.
   now with someone there. Only the sender or an admin can tap it, and it is
   kept for a day.
 
+- **A message that never reached Claude can be sent again with a tap too.**
+  When Claude Code's input box didn't take the prompt or never appeared, or
+  an earlier turn was still running, the error said *please send it again*;
+  it now has the same ↩️ button. So does a dialog that was up before the
+  prompt went in. Left out: a bot shutting down, since the restart forgets
+  what the button would send.
+
+- **Photos, files, albums, forwards and voice notes go past the memory guard
+  no longer.** Only typed messages were checked, so a photo could start a new
+  `claude` however little memory was left. They are checked like text now,
+  and a dropped upload's ↩️ button sends it again with its files. A voice note
+  now runs as its transcript does as text, so its turn also gets the tool-call
+  lines and the completion notice it was missing, and the upload paths stopped
+  answering a superseded message with *❌ Image error: Queue cleared*.
+
 - **A mistyped command in a new thread gets "did you mean" too.** The check
   that answers `/comands` with the commands it probably meant only ran in a
   conversation already under way, so the first message of a new thread, or

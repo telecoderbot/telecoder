@@ -4,20 +4,18 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { config } from '../../config.js';
-import { sendToAgent } from '../../providers/provider-router.js';
 import { messageSender } from '../../telegram/message-sender.js';
-import { closeTurn, relayCatchUpIfMissed } from './message/turn-notify.js';
 import { isDuplicate, markProcessed } from '../../telegram/deduplication.js';
 import { isStaleMessage } from '../middleware/stale-filter.js';
-import { queueRequest } from '../../claude/request-queue.js';
 import { transcribeFile } from '../../audio/transcribe.js';
 import { downloadFileSecure, getTelegramFileUrl } from '../../utils/download.js';
 import { telegramProxyUrl } from '../../telegram/client-options.js';
 import { sanitizeError, sanitizePath } from '../../utils/sanitize.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
 import { requireSession } from './session-guard.js';
+import { runQueuedTurn } from './message/shared.js';
+import { runTurn } from './message/turn-runner.js';
 import { replyFeatureDisabled, replyVoiceNotSetUp } from './command/shared.js';
-import { progressCallbacks, withStreamingTurn } from '../../telegram/streaming-turn.js';
 
 export async function handleVoice(ctx: Context): Promise<void> {
   const keyInfo = getSessionKeyFromCtx(ctx);
@@ -96,23 +94,11 @@ export async function handleVoice(ctx: Context): Promise<void> {
       }
     }
 
-    // Feed transcript into agent
-    await queueRequest(sessionKey, transcript, async () => {
-      await withStreamingTurn(ctx, sessionKey, transcript, async (abortController) => {
-        const response = await sendToAgent(sessionKey, transcript, {
-          ...progressCallbacks(ctx),
-          abortController,
-          telegramCtx: ctx,
-        });
-
-        await messageSender.finishStreaming(ctx, response.text);
-        await relayCatchUpIfMissed(ctx, sessionKey, response);
-        await closeTurn(ctx, sessionKey, response, transcript);
-      });
-    });
+    // The transcript goes to Claude as a typed message would: the memory
+    // guard, the turn and the error replies are the text path's, and a resend
+    // sends the transcript without transcribing again.
+    await runQueuedTurn(ctx, sessionKey, transcript, 'Voice', () => runTurn(ctx, sessionKey, transcript));
   } catch (error) {
-    if ((error as Error).message === 'Queue cleared') return;
-
     const errorMessage = sanitizeError(error);
     console.error('[Voice] Error:', errorMessage);
 

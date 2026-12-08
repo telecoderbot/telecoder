@@ -15,6 +15,8 @@ export class DialogLeftOpen extends Error {
     readonly unanswered: boolean,
     /** The dialog's message in the chat already says what happened and what to do. */
     readonly told: boolean,
+    /** It was up before the prompt went in, so the prompt never reached Claude (undelivered.ts). */
+    readonly undelivered = false,
   ) {
     super(message);
     this.name = 'DialogLeftOpen';

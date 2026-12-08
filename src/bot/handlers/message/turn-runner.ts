@@ -13,7 +13,7 @@ import { progressCallbacks, toolCallbacks, withStreamingTurn } from '../../../te
 import { fireAutoTopic } from './shared.js';
 import { closeTurn, relayCatchUpIfMissed } from './turn-notify.js';
 import { guardSpawn } from '../../../claude/memory-guard.js';
-import { resendKeyboard } from '../resend-dropped.js';
+import { resendKeyboard, type Resendable } from '../resend.js';
 
 
 /**
@@ -22,16 +22,23 @@ import { resendKeyboard } from '../resend-dropped.js';
  * streaming-vs-wait decision lives in exactly one place.
  */
 export async function runTurn(ctx: Context, sessionKey: string, message: string): Promise<void> {
-  // A message that would start a new claude on a machine short of memory is
-  // held until the chat says so (see memory-guard.ts). One to a running
-  // claude passes straight through. A message it drops gets a button that
-  // sends it again, so nobody has to retype it.
-  const guard = await guardSpawn(ctx, sessionKey);
-  if (!guard.proceed) {
-    await ctx.reply(guard.message, { reply_markup: resendKeyboard(sessionKey, message, ctx.from?.id) });
-    return;
-  }
+  if (!await guardTurn(ctx, sessionKey, { prompt: message })) return;
   await streamTurn(ctx, sessionKey, message);
+}
+
+/**
+ * Whether the turn may go ahead. A message that would start a new claude on a
+ * machine short of memory is held until the chat says so (see
+ * memory-guard.ts); one to a running claude passes straight through. A
+ * message the guard drops gets a button that sends `resend` again, so nobody
+ * has to retype it. Every path that starts a turn from a message calls this
+ * first: typed text, voice, uploads.
+ */
+export async function guardTurn(ctx: Context, sessionKey: string, resend: Resendable): Promise<boolean> {
+  const guard = await guardSpawn(ctx, sessionKey);
+  if (guard.proceed) return true;
+  await ctx.reply(guard.message, { reply_markup: resendKeyboard(sessionKey, resend, ctx.from?.id) });
+  return false;
 }
 
 /**

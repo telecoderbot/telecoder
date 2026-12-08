@@ -142,14 +142,17 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
 
 - A turn that runs longer than two hours is ended with a "turn exceeded" error
   (`CLAUDE_PTY_HARD_TIMEOUT_MS`), and `/cancel` stops a turn at any point
-- A memory guard: a message that would start a new `claude` on a machine short of memory
-  ends the idle claudes first, and asks before starting when that isn't enough: start
+- A memory guard: a message, photo, file or voice note that would start a new `claude` on
+  a machine short of memory ends the idle claudes first, and asks before starting when that isn't enough: start
   anyway, end the longest-idle claude, check again, wait for room, or drop the message.
   Waiting checks every 30 s and starts Claude the moment it fits. A dropped message,
   or one nobody answered for, gets ↩️ Send it again, which sends it without retyping. A claude let through a
   moment ago counts as spent until it shows up in the kernel's figure, so two threads
   started together can't both slip past; `/botstatus` shows the machine's available memory
   and the claudes running
+- A message that never reached Claude, because Claude Code's input box didn't take it or
+  never appeared, or an earlier turn was still running, gets ↩️ Send it again under the
+  error. An upload goes again with its files; a voice note goes as its transcript
 - `/resend` resends a reply Telegram missed
 - A bot that crashes comes back on a backoff, and one that can't start at all is given up
   on after five tries. A bot that exits because Telegram isn't answering (a 502, a timeout,

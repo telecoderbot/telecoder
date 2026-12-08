@@ -87,7 +87,7 @@ import {
 } from './handlers/command/access.js';
 import { handleAutoApprove } from './handlers/command/auto-approve.js';
 import { handleSuggestionTapCallback } from './handlers/suggestion.handler.js';
-import { handleResendCallback, isResendCallback } from './handlers/resend-dropped.js';
+import { handleResendCallback, isResendCallback } from './handlers/resend.js';
 import { handleVoice } from './handlers/voice.handler.js';
 import { handlePhoto, handleImageDocument, handleTextDocument } from './handlers/photo.handler.js';
 import {

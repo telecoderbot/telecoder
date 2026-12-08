@@ -96,6 +96,7 @@ import { resolvePtyClaudeBin } from '../utils/resolve-claude-bin.js';
 import { withPendingCarryOver } from './carry-over.js';
 import { onSessionMove } from './session-move.js';
 import { onSessionSwitch, type SwitchSource } from './session-switch.js';
+import { UndeliveredError } from './undelivered.js';
 import type { Context } from 'grammy';
 import { type AgentOptions, type AgentResponse, type Provider, type ProviderName, type ModelInfo, type AgentUsage, type EditDiffEvent, type ToolResultEvent } from '../providers/types.js';
 
@@ -894,7 +895,7 @@ export class PtyProvider implements Provider {
           "Claude Code isn't saving this session's transcript, so the bot can't read its replies. It inherited a parent Claude session's environment — restart the bot from a shell that isn't inside a Claude Code session.",
         );
       }
-      throw new Error(
+      throw new UndeliveredError(
         "Claude never received your message — the TUI was still busy (this happens on the first message after a restart, while a long session is replayed). Please send it again.",
       );
     }
@@ -924,7 +925,7 @@ export class PtyProvider implements Provider {
     // clear error so the user sees a retry-worthy failure instead of
     // "Done — full response below ↓" followed by `Welcome back Rik!`.
     if (!fromJsonl && looksLikeWelcomeBanner(finalScreenText)) {
-      throw new Error(
+      throw new UndeliveredError(
         "Claude TUI was still on the welcome screen at end-of-turn — your message wasn't received. Please send it again.",
       );
     }
@@ -1338,7 +1339,7 @@ export class PtyProvider implements Provider {
         // land would otherwise sit in the box and ride along with whatever
         // the user sends next.
         await this._clearInputBox(session, prompt);
-        throw new Error(
+        throw new UndeliveredError(
           "Claude Code's input box didn't take your message, so nothing was sent. "
           + 'Please send it again.',
         );
@@ -2041,7 +2042,7 @@ export class PtyProvider implements Provider {
         return 'ready';
       }
       if (verdict === 'aborted') return 'aborted';
-      if (verdict === 'busy') throw new Error(stillWorkingError());
+      if (verdict === 'busy') throw new UndeliveredError(stillWorkingError());
       // A CLI that was never set up or signed in opens its first-run screens
       // instead of the input box. The theme picker and the login menu would
       // parse as dialogs, but relaying them only leads to a sign-in link and a
@@ -2059,7 +2060,7 @@ export class PtyProvider implements Provider {
       }
       // Leave awaitingResumeReplay set on failure: the replay is still the
       // thing we're waiting out, so the retry deserves the same patience.
-      throw new Error(resuming
+      throw new UndeliveredError(resuming
         ? "Claude Code is still replaying this session's transcript and hasn't opened its input box, so your message wasn't delivered. That normally means the machine is under heavy load — please send it again in a minute."
         : "Claude Code's input box never appeared, so your message wasn't delivered. Please send it again.");
     }
