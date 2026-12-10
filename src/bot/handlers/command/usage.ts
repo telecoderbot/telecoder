@@ -41,7 +41,7 @@ import { scrapeCostSession, type CostSession } from '../../../claude/cost-overla
 import { getPtyProvider } from '../../../providers/claude-provider.js';
 import { messageSender } from '../../../telegram/message-sender.js';
 import { getProgressBar } from '../../../utils/format.js';
-import { resolvePtyClaudeBin } from '../../../utils/resolve-claude-bin.js';
+import { resolveClaudeBin } from '../../../utils/resolve-claude-bin.js';
 import { sanitizeError } from '../../../utils/sanitize.js';
 import { getSessionKeyFromCtx } from '../../../utils/session-key.js';
 import { getWorkspaceRoot } from '../../../utils/workspace-guard.js';
@@ -223,7 +223,7 @@ export function parseCostOutput(
  * moves on from a candidate that could not be started.
  */
 function costExecutables(): string[] {
-  return [resolvePtyClaudeBin()];
+  return [resolveClaudeBin()];
 }
 
 /** A CLI that never started, as opposed to one that ran and failed. */

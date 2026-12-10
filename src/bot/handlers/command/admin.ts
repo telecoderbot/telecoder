@@ -12,6 +12,7 @@ import * as path from 'path';
 import { execFile } from 'child_process';
 import { isMainThread } from 'worker_threads';
 import { config, getReloadMarkerPath } from '../../../config.js';
+import { resolveClaudeBin } from '../../../utils/resolve-claude-bin.js';
 import { getModel } from '../../../providers/provider-router.js';
 import { getPtyProvider } from '../../../providers/claude-provider.js';
 import { readMemory } from '../../../utils/memory-pressure.js';
@@ -90,7 +91,7 @@ export async function sendRestoreButtons(ctx: Context): Promise<void> {
 async function getClaudeVersion(): Promise<string | null> {
   return new Promise((resolve) => {
     execFile(
-      config.CLAUDE_EXECUTABLE_PATH,
+      resolveClaudeBin(),
       ['--version'],
       { timeout: 10_000, maxBuffer: 64 * 1024, env: process.env },
       (error, stdout, stderr) => {
@@ -109,7 +110,7 @@ async function getClaudeVersion(): Promise<string | null> {
 async function runClaudeUpdate(): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
-      config.CLAUDE_EXECUTABLE_PATH,
+      resolveClaudeBin(),
       ['update'],
       {
         // `claude update` may download and install a new binary — give it room.
@@ -190,7 +191,7 @@ export async function handleBotUpdateCallback(ctx: Context): Promise<void> {
         .add('The ')
         .code('claude')
         .add(' executable could not be found on PATH. Check ')
-        .code('CLAUDE_EXECUTABLE_PATH')
+        .code('CLAUDE_BIN')
         .add('.');
     } else if (/npm|installed via/i.test(message)) {
       b.newline(2).add('This install may be managed by npm — update it there instead.');

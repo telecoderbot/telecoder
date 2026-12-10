@@ -35,7 +35,7 @@ import { spawn, type IPty } from 'node-pty';
 import headless from '@xterm/headless';
 import * as os from 'os';
 import { envWithoutParentSession } from '../utils/claude-env.js';
-import { resolveBin } from '../utils/resolve-bin.js';
+import { resolveClaudeBin } from '../utils/resolve-claude-bin.js';
 
 const { Terminal } = headless;
 type HeadlessTerminal = InstanceType<typeof Terminal>;
@@ -127,16 +127,13 @@ export type CodeOutcome =
   | { kind: 'failed'; reason: string };
 
 export interface SetupTokenOptions {
-  /** The claude binary. Defaults to CLAUDE_BIN, or `claude` found on PATH. */
+  /** The claude binary. Defaults to the bot's own (resolveClaudeBin). */
   bin?: string;
   /** Arguments; `['setup-token']` unless a test stands in for the CLI. */
   args?: string[];
   env?: NodeJS.ProcessEnv;
 }
 
-function defaultBin(): string {
-  return process.env.CLAUDE_BIN || resolveBin('claude');
-}
 
 /** The environment `claude setup-token` runs in. */
 export function setupTokenEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -163,7 +160,7 @@ export class SetupTokenRun {
   private closed = false;
 
   constructor(options: SetupTokenOptions = {}) {
-    this.term = spawn(options.bin ?? defaultBin(), options.args ?? ['setup-token'], {
+    this.term = spawn(options.bin ?? resolveClaudeBin(), options.args ?? ['setup-token'], {
       name: 'xterm-256color',
       cols: COLS,
       rows: ROWS,

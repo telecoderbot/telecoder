@@ -19,7 +19,7 @@ vi.mock('../../src/claude/available-commands.js', () => ({
   getAvailableCommands: vi.fn(),
 }));
 vi.mock('../../src/claude/project-commands.js', () => ({ getProjectCommands: () => [] }));
-vi.mock('../../src/utils/resolve-claude-bin.js', () => ({ resolvePtyClaudeBin: () => 'claude' }));
+vi.mock('../../src/utils/resolve-claude-bin.js', () => ({ resolveClaudeBin: () => 'claude' }));
 vi.mock('../../src/bot/middleware/group-mention.middleware.js', () => ({ markAlreadyAddressed: vi.fn() }));
 
 const sent: Array<{ text: string; opts: { reply_markup: { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> } } }> = [];

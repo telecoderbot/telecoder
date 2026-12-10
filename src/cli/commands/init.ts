@@ -80,7 +80,7 @@ export async function run(args: string[], io: CliIo): Promise<CommandResult> {
     return 2;
   }
 
-  const claudeBin = process.env.CLAUDE_EXECUTABLE_PATH || 'claude';
+  const claudeBin = process.env.CLAUDE_BIN || process.env.CLAUDE_EXECUTABLE_PATH || 'claude';
   const envPath = legacyEnv('ENV_PATH') || configFile('.env');
   // Test-only: point the wizard at a fake Telegram. See init/telegram.ts.
   const apiRoot = process.env.TELECODER_TELEGRAM_API_ROOT || DEFAULT_API_ROOT;

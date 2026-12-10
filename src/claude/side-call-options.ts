@@ -17,20 +17,11 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { Options, SettingSource } from '@anthropic-ai/claude-agent-sdk';
-import { config } from '../config.js';
-import { resolveBundledClaudeBin } from '../utils/resolve-claude-bin.js';
+import { resolveClaudeBin } from '../utils/resolve-claude-bin.js';
 
 export const HAIKU_MODEL = 'claude-haiku-4-5-20251001';
 
 const EMPTY_CWD = path.join(os.tmpdir(), 'telecoder-side-call');
-
-function executableOption(): Pick<Options, 'pathToClaudeCodeExecutable'> {
-  if (!config.CLAUDE_USE_BUNDLED_EXECUTABLE) {
-    return { pathToClaudeCodeExecutable: config.CLAUDE_EXECUTABLE_PATH };
-  }
-  const bundled = resolveBundledClaudeBin();
-  return bundled ? { pathToClaudeCodeExecutable: bundled } : {};
-}
 
 export function sideCallOptions(systemPrompt: string, abortController: AbortController): Options {
   fs.mkdirSync(EMPTY_CWD, { recursive: true });
@@ -45,6 +36,7 @@ export function sideCallOptions(systemPrompt: string, abortController: AbortCont
     persistSession: false,
     abortController,
     includePartialMessages: false,
-    ...executableOption(),
+    // The chats' own claude, not the copy bundled with the agent SDK.
+    pathToClaudeCodeExecutable: resolveClaudeBin(),
   };
 }

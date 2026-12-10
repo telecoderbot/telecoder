@@ -40,8 +40,7 @@ export function isAtLeast(
   return version.patch >= patch;
 }
 
-// Keyed by binary path — the ptys spawn CLAUDE_BIN while the Haiku side calls
-// run the agent SDK's bundled binary, and the two are often different releases.
+// Keyed by binary path.
 const cache = new Map<string, Promise<ClaudeVersion | undefined>>();
 
 export async function getClaudeVersion(bin: string): Promise<ClaudeVersion | undefined> {

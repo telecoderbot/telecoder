@@ -65,6 +65,14 @@ reasoning — the commit bodies are the long form, this is the index.
   tools, so the bot now types it into the chat's claude, as at a terminal,
   and takes the whole answer, in Markdown, from Claude Code's copy of it.
 
+- **One `claude` for everything.** The quick Haiku calls (topic names, the
+  charter judge, `/threadcleanup`'s check) ran the copy of Claude Code
+  bundled with the Agent SDK, often an older release than your chats', and
+  `/update` updated the `claude` named by `CLAUDE_EXECUTABLE_PATH`, which
+  could be neither. All of them now run `CLAUDE_BIN`, else the `claude` on
+  PATH, as the chats do. `CLAUDE_EXECUTABLE_PATH` still works as the old name
+  of `CLAUDE_BIN`, and `CLAUDE_USE_BUNDLED_EXECUTABLE` is gone.
+
 - **`/newbot` right after Bot Management Mode is turned on.** The bot asked
   Telegram's `getMe` whether it may create bots before offering the button,
   and `getMe` went on saying no for hours after the switch was on in

@@ -187,7 +187,7 @@ export async function checkClaude(executable: string, env: NodeJS.ProcessEnv = p
   const version = await exec(bin, ['--version'], 15_000, env);
   if (version.code !== 0) {
     return [fail(`Claude Code CLI not found (${executable})`,
-      'Install it: curl -fsSL https://claude.ai/install.sh | bash — or set CLAUDE_EXECUTABLE_PATH.')];
+      'Install it: curl -fsSL https://claude.ai/install.sh | bash — or set CLAUDE_BIN to where it is.')];
   }
   const results = [ok(`Claude Code ${version.stdout.trim().split('\n')[0]}`)];
 
@@ -326,7 +326,8 @@ export async function runChecks(args: string[]): Promise<CheckResult[]> {
     results.push(checkAllowedUsers(value('ALLOWED_USER_IDS')));
   }
 
-  const claudeBin = value('CLAUDE_EXECUTABLE_PATH') || 'claude';
+  // The bot's own setting (resolveClaudeBin), read from the .env it will run with.
+  const claudeBin = value('CLAUDE_BIN') || value('CLAUDE_EXECUTABLE_PATH') || 'claude';
   const claude = await checkClaude(claudeBin, claudeAuthEnv(value));
   results.push(...claude);
   if (claude[1]?.status === 'ok') {

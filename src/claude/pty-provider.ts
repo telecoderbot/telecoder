@@ -93,7 +93,7 @@ import { restoredPromptNeedle, restoresConversation, rewindFailure, rewindIn, re
 import { claudeSetupScreen, ClaudeNotLoggedInError } from './claude-auth.js';
 import { dialogResumeState, turnHold } from './turn-end.js';
 import { isSuggestionsEnabled } from '../telegram/suggestions-settings.js';
-import { resolvePtyClaudeBin } from '../utils/resolve-claude-bin.js';
+import { resolveClaudeBin } from '../utils/resolve-claude-bin.js';
 import { withPendingCarryOver } from './carry-over.js';
 import { onSessionMove } from './session-move.js';
 import { onSessionSwitch, type SwitchSource } from './session-switch.js';
@@ -107,10 +107,10 @@ const { Terminal } = headless;
 
 /**
  * Resolved, not left bare, so the exec finds it in a service's PATH too; see
- * resolvePtyClaudeBin. CCR's wrapper script takes its place for a chat on CCR
+ * resolveClaudeBin. CCR's wrapper script takes its place for a chat on CCR
  * (AgentOptions.executableOverride).
  */
-const CLAUDE_BIN = resolvePtyClaudeBin();
+const CLAUDE_BIN = resolveClaudeBin();
 
 // dist/claude/pty-provider.js → sibling dist/bin/mcp-server.js
 

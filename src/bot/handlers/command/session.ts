@@ -10,7 +10,6 @@
 
 import { Context } from 'grammy';
 import * as path from 'path';
-import { config } from '../../../config.js';
 import { sessionManager } from '../../../claude/session-manager.js';
 import { sessionHistory } from '../../../claude/session-history.js';
 import { clearConversation, getCachedUsage } from '../../../providers/provider-router.js';
@@ -334,7 +333,8 @@ export async function handleTerminal(ctx: Context): Promise<void> {
   }
 
   const projectName = path.basename(session.workingDirectory);
-  const claudeBin = config.CLAUDE_EXECUTABLE_PATH ?? 'claude';
+  // Bare unless set: the terminal finds its own `claude` on PATH.
+  const claudeBin = process.env.CLAUDE_BIN || process.env.CLAUDE_EXECUTABLE_PATH || 'claude';
   // --fork-session: the chat's own claude still has this session open, and a
   // plain --resume would have two processes appending to one log. The fork
   // starts with the whole conversation under an id of its own.

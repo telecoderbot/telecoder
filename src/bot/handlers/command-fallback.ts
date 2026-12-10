@@ -22,7 +22,7 @@ import type { Update } from 'grammy/types';
 import { getBotCommandNames, getForwardedCommandNames } from '../../claude/command-parser.js';
 import { getAvailableCommands, getCachedAvailableCommands } from '../../claude/available-commands.js';
 import { getProjectCommands } from '../../claude/project-commands.js';
-import { resolvePtyClaudeBin } from '../../utils/resolve-claude-bin.js';
+import { resolveClaudeBin } from '../../utils/resolve-claude-bin.js';
 import { CLAUDE_CODE_COMMAND_NAMES } from '../../claude/native-commands.js';
 import { sanitizeError } from '../../utils/sanitize.js';
 import { projectFor } from './session-guard.js';
@@ -119,7 +119,7 @@ export async function offerCommandFix(ctx: Context, sessionKey: string, text: st
   // A project command added since the last probe isn't in the snapshot yet.
   if (getProjectCommands(workingDirectory).some((c) => c.name === fix.token)) return false;
 
-  const executable = resolvePtyClaudeBin();
+  const executable = resolveClaudeBin();
   let snapshot = getCachedAvailableCommands(workingDirectory, executable);
   if (!snapshot) {
     // A cold cache means a probe — a fresh headless process — so show typing

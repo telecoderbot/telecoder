@@ -169,14 +169,8 @@ const envSchema = z.object({
   // named without the project in front, since the bot's name already says it.
   // Absolute, or relative to WORKSPACE_DIR.
   HOME_PROJECT: z.string().optional(),
-  // The `claude` the Haiku side calls (topic names, the charter judge) run
-  // through: the copy bundled with the agent SDK, or CLAUDE_EXECUTABLE_PATH
-  // when the flag is false. The ptys spawn CLAUDE_BIN, else the one on PATH.
-  CLAUDE_EXECUTABLE_PATH: z.string().default('claude'),
-  CLAUDE_USE_BUNDLED_EXECUTABLE: z
-    .string()
-    .default('true')
-    .transform((val) => val.toLowerCase() === 'true'),
+  // The `claude` the bot runs (CLAUDE_BIN) is read by resolveClaudeBin in
+  // src/utils/resolve-claude-bin.ts, straight from the environment.
   // Whether the pty gets the Claude Code setup of the account the bot runs as:
   // ~/.claude (CLAUDE.md, skills, commands, agents, settings.json), its MCP
   // servers, its plugins' servers and its claude.ai connectors. 'auto' brings
@@ -423,6 +417,8 @@ function failConfig(problems: ConfigProblem[]): never {
  */
 export const RENAMED_SETTINGS: Readonly<Record<string, string>> = {
   TERMINAL_UI_VERBOSE: 'FULL_TOOL_INPUTS',
+  // resolveClaudeBin reads the old name itself: CLAUDE_BIN isn't in the schema.
+  CLAUDE_EXECUTABLE_PATH: 'CLAUDE_BIN',
 };
 
 /** `env` with each renamed setting's old value under its new name, unless the new one is set. */

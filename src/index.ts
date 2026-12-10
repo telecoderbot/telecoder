@@ -97,6 +97,7 @@ const REMOVED_SETTINGS: Array<{ name: string; stale: (value: string) => boolean;
   { name: 'CLAUDE_REASONING_SUMMARY', stale: () => true, note: 'the summary was something the SDK transport asked for in its own prompt; Claude Code in the pty writes none.' },
   // .env.example set this one uncommented, so only a changed value was asked for.
   { name: 'CANCEL_ON_NEW_MESSAGE', stale: isOn, note: 'it was removed: a new message waits for the turn, as in Claude Code, and /steer or ⚡ Interrupt & send replaces the turn with one.' },
+  { name: 'CLAUDE_USE_BUNDLED_EXECUTABLE', stale: () => true, note: 'the quick Haiku calls (topic names, the charter judge) run the same `claude` as your chats now: CLAUDE_BIN, else the one on PATH.' },
   { name: 'STREAMING_DEBOUNCE_MS', stale: (v) => v !== '500', note: 'nothing has read it since February: the live reply paces its own edits.' },
 ];
 for (const { name, stale, note } of REMOVED_SETTINGS) {

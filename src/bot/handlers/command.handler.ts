@@ -12,7 +12,7 @@ import { replyFormatted, replyParts } from '../../telegram/send.js';
 import { fmtTokens } from '../../utils/format.js';
 import * as path from 'path';
 import { resolveShareableFile } from '../file-access.js';
-import { resolvePtyClaudeBin } from '../../utils/resolve-claude-bin.js';
+import { resolveClaudeBin } from '../../utils/resolve-claude-bin.js';
 import { contextTokens } from '../../providers/types.js';
 import { stopTurn } from '../middleware/queued-messages.js';
 import { groupAvailableCommands, type AvailableCommands } from '../../claude/available-commands.js';
@@ -372,7 +372,7 @@ export async function handleProjectCommands(ctx: Context): Promise<void> {
   // Ask the binary the chat's turns actually run through: command sets differ
   // between releases, and another install's list would name commands that
   // don't exist here.
-  const executable = resolvePtyClaudeBin();
+  const executable = resolveClaudeBin();
   // A cold cache means a probe — a fresh headless process — so show a typing
   // indicator rather than leaving the chat silent for a second or two.
   const typing = ctx.replyWithChatAction?.('typing');

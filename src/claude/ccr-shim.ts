@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { config } from '../config.js';
-import { resolvePtyClaudeBin } from '../utils/resolve-claude-bin.js';
+import { resolveClaudeBin } from '../utils/resolve-claude-bin.js';
 import { ensureStateDir, getStateDir } from '../utils/json-store.js';
 
 const SHIM_DIR = getStateDir();
@@ -24,7 +24,7 @@ export function getCcrShimPath(): string {
     throw new Error('CCR is not enabled (set CCR_ENABLED=true)');
   }
 
-  const realClaude = resolvePtyClaudeBin();
+  const realClaude = resolveClaudeBin();
   const baseUrl = shellSingleQuote(config.CCR_BASE_URL);
   const authToken = shellSingleQuote(config.CCR_AUTH_TOKEN);
   const target = shellSingleQuote(realClaude);
