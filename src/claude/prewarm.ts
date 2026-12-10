@@ -26,6 +26,22 @@ import { allowPrewarm } from './memory-guard.js';
 import { isProcessing } from './request-queue.js';
 import { sessionManager } from './session-manager.js';
 import { sanitizeError } from '../utils/sanitize.js';
+import type { ProviderName } from '../providers/types.js';
+
+/**
+ * What a claude for `sessionKey` is started with: the backend its chat runs
+ * on, and for CCR the wrapper around claude, once CCR is up. Null when CCR
+ * won't come up.
+ */
+export async function ptyStartOptions(
+  sessionKey: string,
+): Promise<{ providerName: ProviderName; executableOverride?: string } | null> {
+  const providerName = getActiveProviderName(sessionKey);
+  if (providerName !== 'ccr') return { providerName };
+  const ccr = await ensureCcrRunning();
+  if (ccr.status !== 'ok' && ccr.status !== 'started') return null;
+  return { providerName, executableOverride: getCcrShimPath() };
+}
 
 /**
  * Start `sessionKey`'s claude in the background if it has a project and no
@@ -42,12 +58,12 @@ export async function prewarmClaude(ctx: Context | undefined, sessionKey: string
     if (pty.hasLiveSession(sessionKey) || isProcessing(sessionKey)) return false;
 
     // The backend the first message will run on, or that message respawns it.
+    // Only CCR has anything to wait for; on Claude the start is synchronous.
     const providerName = getActiveProviderName(sessionKey);
-    let executableOverride: string | undefined;
+    let start: Awaited<ReturnType<typeof ptyStartOptions>> = { providerName };
     if (providerName === 'ccr') {
-      const ccr = await ensureCcrRunning();
-      if (ccr.status !== 'ok' && ccr.status !== 'started') return false;
-      executableOverride = getCcrShimPath();
+      start = await ptyStartOptions(sessionKey);
+      if (!start) return false;
       // That took a moment; a message may have got there first.
       if (pty.hasLiveSession(sessionKey) || isProcessing(sessionKey)) return false;
     }
@@ -57,8 +73,7 @@ export async function prewarmClaude(ctx: Context | undefined, sessionKey: string
       return false;
     }
     return pty.prewarm(sessionKey, {
-      providerName,
-      ...(executableOverride ? { executableOverride } : {}),
+      ...start,
       ...(ctx ? { telegramCtx: ctx } : {}),
     });
   } catch (err) {

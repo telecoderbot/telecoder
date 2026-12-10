@@ -2576,7 +2576,7 @@
             <div class="feature-icon"><svg><use href="#i-sidechat"/></svg></div>
             <h3>Ask without interrupting</h3>
             <p><code>/btw</code> answers a question about the running task without pausing it,
-            forking a read-only copy of the transcript.</p>
+            through Claude Code's own <code>/btw</code>: from the conversation, with no tools.</p>
           </div>
           <div class="feature-card" data-category="sessions">
             <div class="feature-icon"><svg><use href="#i-back"/></svg></div>
@@ -3246,7 +3246,7 @@ CCR_AUTOSTART=true</pre>
             </div>
             <div class="command-row">
               <code class="command-code">/btw &lt;question&gt;</code>
-              <span class="command-desc">Ask a side question without interrupting the current task. It answers from a read-only, non-persisted fork of the running session, so the transcript is never touched and the turn keeps going.</span>
+              <span class="command-desc">Ask a side question without interrupting the current task: Claude Code's own /btw, answered from the conversation with no tools. Nothing of it goes into the conversation, and the turn keeps going.</span>
             </div>
             <div class="command-row">
               <code class="command-code">/steer &lt;text&gt;</code>

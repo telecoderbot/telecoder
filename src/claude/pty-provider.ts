@@ -87,6 +87,7 @@ import {
   type PermissionModeId,
 } from './permission-mode.js';
 import { parseModal } from './tui-modal.js';
+import { btwCommand, readOsc52, scrapeBtwPanel } from './btw-panel.js';
 import { screenMarks } from './screen-marks.js';
 import { restoredPromptNeedle, restoresConversation, rewindFailure, rewindIn, rewindReport, type Rewind } from './rewind.js';
 import { claudeSetupScreen, ClaudeNotLoggedInError } from './claude-auth.js';
@@ -297,6 +298,19 @@ const OVERLAY_MAX_MS = 8_000;
  */
 const OVERLAY_KEY_SETTLE_MS = 400;
 
+/** How often a `/btw` looks at its panel. */
+const BTW_POLL_MS = 200;
+/** How long the panel has to open after Enter before the command counts as not taken. */
+const BTW_OPEN_MS = 8_000;
+/** How long a `/btw` waits for a turn to finish typing its prompt. */
+const BTW_TYPING_WAIT_MS = 60_000;
+/** How long an answer may take: three minutes, as when /btw ran on a fork of the session. */
+const BTW_ANSWER_MS = 180_000;
+/** How long the OSC 52 copy of the answer may take after `c`. */
+const BTW_COPY_MS = 2_000;
+/** How long one Esc may take to close the panel. */
+const BTW_CLOSE_MS = 1_500;
+
 /**
  * How long moveToBackground watches for Claude Code's hint to leave the screen
  * after the key press. The task row is redrawn within a few hundred ms.
@@ -323,6 +337,14 @@ export type MoveToBackgroundResult =
 export type OverlayResult =
   | { ok: true; screen: string }
   | { ok: false; reason: 'no-session' | 'turn-active' | 'not-ready' };
+
+/**
+ * What Claude Code's own `/btw` answered. `complete` is false when only the
+ * part the panel showed could be read, the top of an answer taller than it.
+ */
+export type BtwResult =
+  | { ok: true; answer: string; complete: boolean }
+  | { ok: false; reason: 'no-session' | 'busy' | 'dialog-open' | 'not-opened' | 'closed' | 'timeout' };
 
 /**
  * The slice of a prompt we look for on the rendered screen: leading
@@ -601,6 +623,18 @@ interface PtySession {
   appliedMode: AppliedMode | null;
   /** A turn is being run on this pty, from before its prompt is typed until it has settled. */
   inTurn: boolean;
+  /**
+   * The turn is at the keyboard: from the end of its readiness wait until its
+   * prompt is in. A `/btw` waits for it, and it waits for a `/btw`
+   * (keyboardLocks).
+   */
+  typing: boolean;
+  /**
+   * Claude Code's `/btw` panel is up, or about to be (btw-panel.ts). It sits
+   * between the transcript and the input box while the turn goes on, so the
+   * live prose doesn't read the screen and the end-of-turn check waits.
+   */
+  btwOpen: boolean;
 }
 
 function transcriptSavingDisabled(screenText: string): boolean {
@@ -631,6 +665,14 @@ export class PtyProvider implements Provider {
    * type it at, and the session it was meant for. See renameSession.
    */
   private heldRenames = new Map<string, { command: string; claudeSessionId: string | undefined }>();
+  /**
+   * Who has a chat's keyboard outside a turn: a `/btw` until its panel is
+   * closed again, an overlay command (`/tasks`, `/cost`) or a rename until it
+   * is done. Nothing else types there meanwhile: the `/btw` panel takes `c`,
+   * `f` and `x` as its own keys, and a prompt pasted at it would fork the
+   * conversation. A turn waits for it before typing its prompt (`typing`).
+   */
+  private keyboardLocks = new Map<string, Promise<void>>();
 
   constructor() {
     // Claude Code's /cd moved a live pty's session: it runs in the new
@@ -781,6 +823,7 @@ export class PtyProvider implements Provider {
    * PostToolUse hook picks up for /tasks.
    */
   async moveToBackground(sessionKey: string): Promise<MoveToBackgroundResult> {
+    await this._keyboardFree(sessionKey);
     const session = this.sessions.get(sessionKey);
     if (!session) return { ok: false, reason: 'no-session' };
     const key = scrapeBackgroundHint(session.xterm);
@@ -1227,6 +1270,12 @@ export class PtyProvider implements Provider {
       if (await this._awaitReady(session, sessionKey, options, abortSignal) === 'aborted') {
         return this._getScreenText(session);
       }
+      // A /btw has the keyboard until its panel is closed, an overlay command
+      // until it is done. Taking it over is synchronous with the last look at
+      // the lock, so a /btw that starts after this sees `typing` and waits.
+      for (let lock = this.keyboardLocks.get(sessionKey); lock; lock = this.keyboardLocks.get(sessionKey)) await lock;
+      if (abortSignal?.aborted) return this._getScreenText(session);
+      session.typing = true;
       this._maybeRelayUpdateBanner(session, sessionKey);
       await this._typeHeldRename(session, sessionKey, prompt);
       await this._applyPermissionMode(session, sessionKey);
@@ -1348,6 +1397,8 @@ export class PtyProvider implements Provider {
       session.term.write('\r');
       this._startStream(session, sessionKey);
       await this._confirmSubmitted(session, sessionKey, prompt, abortSignal);
+      // The prompt is in; a /btw may type alongside the turn from here.
+      session.typing = false;
 
       // From here until the turn ends, a dialog can open with nobody holding
       // these arguments — the end-of-turn timer is all that's watching.
@@ -1355,6 +1406,7 @@ export class PtyProvider implements Provider {
       return await this._awaitEndOfTurn(session);
     } finally {
       session.inTurn = false;
+      session.typing = false;
       this._stopStream(session);
       session.turnRelay = null;
       if (abortKillTimer) clearTimeout(abortKillTimer);
@@ -1605,6 +1657,8 @@ export class PtyProvider implements Provider {
       rewound: null,
       appliedMode: null,
       inTurn: false,
+      typing: false,
+      btwOpen: false,
     };
 
     term.onData((chunk: string) => this._onData(session, chunk));
@@ -1678,6 +1732,13 @@ export class PtyProvider implements Provider {
     const sinceLast = Date.now() - session.lastChunkAt;
     const isIdle = sinceLast >= idleMs;
 
+    // A /btw panel can cover the input box and read as a dialog, and it hides
+    // the interrupt hint the idle path goes by. Its keys are the /btw's to
+    // press, and the turn is still running under it.
+    if (session.btwOpen) {
+      session.idleTimer = setTimeout(() => this._checkEndOfTurn(session), idleMs);
+      return;
+    }
     // Ahead of the in-flight guard below, deliberately: claude asks for
     // permission *inside* a tool call, so inflightTools is >0 for exactly the
     // dialogs this catches, and checking after it would never see one.
@@ -1842,7 +1903,7 @@ export class PtyProvider implements Provider {
       if (current !== signature) {
         signature = current;
         stillSince = Date.now();
-      } else if (Date.now() - stillSince >= IDLE_MS && !session.relayingModal
+      } else if (Date.now() - stillSince >= IDLE_MS && !session.relayingModal && !session.btwOpen
         && blockingModal(screenText, screenMarks(session.xterm))) {
         this._relayMidTurn(session);
       }
@@ -1944,6 +2005,14 @@ export class PtyProvider implements Provider {
           + `${Math.round((BUSY_READY_CEILING_MS + ceilingMs) / 60_000)}m — not submitting into it`,
         );
         return sawGenerating ? 'busy' : 'unready';
+      }
+      // A /btw panel can cover the input box and read as a dialog, but it is
+      // the /btw's to close, in a moment. The prompt waits for it here, and
+      // for its lock before it types.
+      if (session.btwOpen) {
+        stillSince = Date.now();
+        await new Promise((r) => setTimeout(r, READY_POLL_MS));
+        continue;
       }
       const screenText = this._getScreenText(session);
       const current = screenSignature(screenText);
@@ -2427,7 +2496,7 @@ export class PtyProvider implements Provider {
     const command = renameCommand(name);
     if (!command) return 'no-name';
     const session = this.sessions.get(sessionKey);
-    const idle = session && !session.inTurn && !session.endOfTurnResolver
+    const idle = session && !session.inTurn && !session.endOfTurnResolver && !this.keyboardLocks.has(sessionKey)
       && this._hasInputBox(session) && !isGenerating(this._getScreenText(session));
     if (!session || !idle) {
       this.heldRenames.set(sessionKey, {
@@ -2437,11 +2506,13 @@ export class PtyProvider implements Provider {
       return 'held';
     }
     this.heldRenames.delete(sessionKey);
+    const release = this._takeKeyboard(sessionKey);
     session.inTurn = true;
     try {
       await this._typeRename(session, command);
     } finally {
       session.inTurn = false;
+      release();
     }
     return 'renamed';
   }
@@ -2495,9 +2566,23 @@ export class PtyProvider implements Provider {
     command: string,
     steer?: (screen: string) => string[] | undefined,
   ): Promise<OverlayResult> {
+    for (let lock = this.keyboardLocks.get(sessionKey); lock; lock = this.keyboardLocks.get(sessionKey)) await lock;
+    const release = this._takeKeyboard(sessionKey);
+    try {
+      return await this._runOverlayCommand(sessionKey, command, steer);
+    } finally {
+      release();
+    }
+  }
+
+  private async _runOverlayCommand(
+    sessionKey: string,
+    command: string,
+    steer?: (screen: string) => string[] | undefined,
+  ): Promise<OverlayResult> {
     const session = this.sessions.get(sessionKey);
     if (!session) return { ok: false, reason: 'no-session' };
-    if (session.endOfTurnResolver) return { ok: false, reason: 'turn-active' };
+    if (session.endOfTurnResolver || session.typing) return { ok: false, reason: 'turn-active' };
     if (!this._hasInputBox(session)) return { ok: false, reason: 'not-ready' };
 
     try {
@@ -2524,6 +2609,160 @@ export class PtyProvider implements Provider {
       // prompt, so this has to run even if the settle threw.
       try { session.term.write('\x1b'); } catch { /* pty already gone */ }
     }
+  }
+
+  /**
+   * Ask Claude Code's own `/btw` in this chat's claude, as a terminal user
+   * would: type it, read the panel's answer, close the panel. It works while a
+   * turn runs, which goes on undisturbed (btw-panel.ts).
+   *
+   * The keyboard is shared with the turn, so the two take turns at it: a
+   * `/btw` waits while a turn types its prompt, and a turn, an overlay
+   * command or a Ctrl+B waits while a `/btw` panel is up. Two `/btw`s in one
+   * chat go one after the other. With no claude running for the chat, one is
+   * started on its conversation first, as a message would.
+   *
+   * The answer comes from `c`, which has Claude Code copy it: the terminal
+   * gets the whole of it, in Markdown, as an OSC 52 write. On a machine where
+   * Claude Code puts it on the system clipboard as well, that is where it
+   * lands too. Without the write, the answer is what the panel shows.
+   */
+  async askBtw(sessionKey: string, question: string, options?: AgentOptions): Promise<BtwResult> {
+    // No await between the last look and the take: two of these at once, or
+    // this and a turn's same loop, must not both find the keyboard free.
+    for (let lock = this.keyboardLocks.get(sessionKey); lock; lock = this.keyboardLocks.get(sessionKey)) await lock;
+    const release = this._takeKeyboard(sessionKey);
+    try {
+      return await this._askBtw(sessionKey, question, options);
+    } finally {
+      release();
+    }
+  }
+
+  /** Until nobody holds this chat's keyboard. For a caller that presses one key after. */
+  private async _keyboardFree(sessionKey: string): Promise<void> {
+    for (let lock = this.keyboardLocks.get(sessionKey); lock; lock = this.keyboardLocks.get(sessionKey)) {
+      await lock;
+    }
+  }
+
+  /**
+   * Take this chat's keyboard, which the caller has just seen free with no
+   * await since. Returns the release.
+   */
+  private _takeKeyboard(sessionKey: string): () => void {
+    let release!: () => void;
+    this.keyboardLocks.set(sessionKey, new Promise<void>((r) => { release = r; }));
+    return () => {
+      this.keyboardLocks.delete(sessionKey);
+      release();
+    };
+  }
+
+  private async _askBtw(sessionKey: string, question: string, options?: AgentOptions): Promise<BtwResult> {
+    let session = this.sessions.get(sessionKey);
+    const fresh = !session;
+    if (!session) {
+      if (this.closing) return { ok: false, reason: 'no-session' };
+      session = this._getOrCreateSession(sessionKey, options);
+      if (options?.telegramCtx) registerSessionChat(session.startedAs, sessionKey, options.telegramCtx);
+    }
+
+    // A turn typing its prompt has the keyboard until the prompt is in.
+    const typingDeadline = Date.now() + BTW_TYPING_WAIT_MS;
+    while (session.typing) {
+      if (Date.now() > typingDeadline) return { ok: false, reason: 'busy' };
+      await new Promise((r) => setTimeout(r, BTW_POLL_MS));
+    }
+    if (this.sessions.get(sessionKey) !== session) return { ok: false, reason: 'no-session' };
+    // A claude just started, or still replaying its transcript, opens its
+    // input box in its own time; a turn would wait for it the same way.
+    if ((fresh || session.awaitingResumeReplay) && !session.inTurn) {
+      await this._awaitReady(session, sessionKey, options);
+    }
+    if (session.relayingModal || session.btwOpen) return { ok: false, reason: 'dialog-open' };
+    const screen = this._getScreenText(session);
+    if (!hasInputBox(screen)) {
+      return { ok: false, reason: parseModal(screen, screenMarks(session.xterm)) ? 'dialog-open' : 'busy' };
+    }
+
+    const command = btwCommand(question);
+    session.btwOpen = true;
+    try {
+      await this._clearAfterEsc(session);
+      session.term.write(`\x1b[200~${command}\x1b[201~`);
+      await new Promise((r) => setTimeout(r, OVERLAY_PASTE_SETTLE_MS));
+      session.term.write('\r');
+
+      const startedAt = Date.now();
+      let seen = false;
+      let panel: ReturnType<typeof scrapeBtwPanel> = null;
+      for (;;) {
+        await new Promise((r) => setTimeout(r, BTW_POLL_MS));
+        if (this.sessions.get(sessionKey) !== session) return { ok: false, reason: 'no-session' };
+        const now = this._getScreenText(session);
+        panel = scrapeBtwPanel(now);
+        if (panel) {
+          seen = true;
+          if (panel.canCopy) break;
+          if (Date.now() - startedAt > BTW_ANSWER_MS) break;
+          continue;
+        }
+        // A dialog over everything: its keys are not ours to press. Only a
+        // dialog, though: the box also goes for a moment while Enter redraws
+        // the screen at an idle claude, and the panel opens after that.
+        if (blockingModal(now, screenMarks(session.xterm))) return { ok: false, reason: 'dialog-open' };
+        const box = hasInputBox(now);
+        if (seen && box) return { ok: false, reason: 'closed' };
+        if (Date.now() - startedAt > (seen ? BTW_ANSWER_MS : BTW_OPEN_MS)) {
+          // Never ran: whatever of the command is still in the box goes.
+          if (box) await this._clearInputBox(session, command);
+          return { ok: false, reason: seen ? 'closed' : 'not-opened' };
+        }
+      }
+
+      if (panel.answering) return { ok: false, reason: 'timeout' };
+      let copied: string | null = null;
+      if (panel.canCopy) {
+        let output = '';
+        const listener = session.term.onData((chunk) => { output += chunk; });
+        try {
+          session.term.write('c');
+          const deadline = Date.now() + BTW_COPY_MS;
+          while ((copied = readOsc52(output)) === null && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 100));
+          }
+        } finally {
+          listener.dispose();
+        }
+      }
+      const answer = (copied ?? panel.text).trim();
+      if (copied === null) {
+        console.warn(`[PtyProvider] ${sessionKey}: /btw copy gave no OSC 52; reading the panel instead`);
+      }
+      return { ok: true, answer, complete: copied !== null || !panel.scrolls };
+    } finally {
+      await this._closeBtwPanel(session);
+      session.btwOpen = false;
+    }
+  }
+
+  /**
+   * Esc, one at a time, while the panel is up. Mid-turn, an Esc with no panel
+   * to close would interrupt the turn, and a dialog would take it as its
+   * answer, so each is pressed only on seeing the panel's own footer.
+   */
+  private async _closeBtwPanel(session: PtySession): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (!scrapeBtwPanel(this._getScreenText(session))) return;
+      try { session.term.write('\x1b'); } catch { return; /* pty already gone */ }
+      const deadline = Date.now() + BTW_CLOSE_MS;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, BTW_POLL_MS));
+        if (!scrapeBtwPanel(this._getScreenText(session))) return;
+      }
+    }
+    console.warn('[PtyProvider] the /btw panel would not close');
   }
 
   /**
@@ -2748,7 +2987,7 @@ export class PtyProvider implements Provider {
       try {
         // Text only streams while the turn runs and nothing is asked of the
         // user; the log still has records to bring in either way.
-        const screenMayStream = !session.stopReceived && !session.relayingModal;
+        const screenMayStream = !session.stopReceived && !session.relayingModal && !session.btwOpen;
         prose.tick(screenMayStream ? this._getScreenText(session) : undefined, session.xterm.cols);
       } catch (err) {
         console.warn('[PtyProvider] live prose tick failed:', err instanceof Error ? err.message : err);

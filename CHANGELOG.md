@@ -57,6 +57,14 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Fixed
 
+- **`/btw` is Claude Code's own.** It ran the question on a fork of the
+  session, `claude -p` with permissions bypassed and only the file-editing
+  tools blocked, so a side question could run any shell command, outside
+  the permission gate, from anyone allowed to use the bot. Claude Code's
+  `/btw` runs alongside a turn without interrupting it and answers with no
+  tools, so the bot now types it into the chat's claude, as at a terminal,
+  and takes the whole answer, in Markdown, from Claude Code's copy of it.
+
 - **`/newbot` right after Bot Management Mode is turned on.** The bot asked
   Telegram's `getMe` whether it may create bots before offering the button,
   and `getMe` went on saying no for hours after the switch was on in

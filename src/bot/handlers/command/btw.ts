@@ -1,17 +1,19 @@
 /**
- * /btw — ask a side question without disturbing the main conversation.
+ * /btw — Claude Code's own side question, from the chat.
  *
- * Runs the question against a fork of the current session, streaming a
- * progress line while it works, so the answer lands without the main turn
- * losing its place.
+ * Typed into the chat's claude as at a terminal: it answers from the
+ * conversation without tools and without interrupting a running turn, and
+ * nothing of it goes into the conversation (btw-panel.ts).
  */
 
 import { Context } from 'grammy';
 import { sessionManager } from '../../../claude/session-manager.js';
-import { askForkedSideQuestion, type SideQuestionProgress } from '../../../claude/side-question.js';
+import { guardSpawn } from '../../../claude/memory-guard.js';
+import { ptyStartOptions } from '../../../claude/prewarm.js';
+import type { BtwResult } from '../../../claude/pty-provider.js';
+import { getPtyProvider } from '../../../providers/claude-provider.js';
+import type { AgentOptions } from '../../../providers/types.js';
 import { messageSender } from '../../../telegram/message-sender.js';
-import { getActiveProviderName } from '../../../providers/provider-router.js';
-import { getCcrShimPath } from '../../../claude/ccr-shim.js';
 import { sanitizeError } from '../../../utils/sanitize.js';
 import { getSessionKeyFromCtx } from '../../../utils/session-key.js';
 
@@ -23,7 +25,7 @@ export async function handleBtw(ctx: Context): Promise<void> {
   const { sessionKey } = keyInfo;
 
   const text = ctx.message?.text || '';
-  const question = text.replace(/^\/btw\s*/i, '').trim();
+  const question = text.replace(/^\/btw(?:@\w+)?\s*/i, '').trim();
 
   if (!question) {
     await ctx.reply('Usage: /btw <your question>\n\nAsk a side question without interrupting the current task.');
@@ -47,37 +49,80 @@ export async function askBtw(ctx: Context, sessionKey: string, question: string)
     return;
   }
 
-  const chatId = ctx.chat!.id;
-  const headline = `💬 /btw — ${btwLabel(question)}`;
-
-  // Labelled ack: this sits alongside the main turn's live status message, so
-  // it has to be obvious which one belongs to the side question. It then
-  // doubles as the progress line, and finally as a one-line receipt.
-  const ack = await ctx.reply(`${headline}\nasking on the side… (main task keeps running)`);
-
-  const progress = new BtwProgressLine(ctx, chatId, ack.message_id, headline);
-
-  try {
-    const result = await askForkedSideQuestion({
-      question,
-      sessionId: session.claudeSessionId,
-      cwd: session.workingDirectory,
-      // A CCR session's thinking blocks only replay through CCR.
-      executable: getActiveProviderName(sessionKey) === 'ccr' ? getCcrShimPath() : undefined,
-      onProgress: (p) => progress.update(p),
-    });
-    await progress.finish(result.toolCount ?? 0, result.elapsedMs ?? 0);
-
-    if (!result.response) {
-      await ctx.reply("I don't have enough context to answer that.");
+  // With no claude running for the chat, /btw starts one on its conversation,
+  // under the same memory check and on the same backend as a message would.
+  const pty = getPtyProvider();
+  let options: AgentOptions = { telegramCtx: ctx };
+  if (!pty.hasLiveSession(sessionKey)) {
+    const guard = await guardSpawn(ctx, sessionKey);
+    if (!guard.proceed) {
+      await ctx.reply(guard.message);
       return;
     }
-    await messageSender.sendMessage(ctx, formatSideAnswer(question, result.response));
+    const start = await ptyStartOptions(sessionKey);
+    if (!start) {
+      await ctx.reply("CCR isn't running, so there's no Claude Code to ask. /ccr switches this chat back to Claude.");
+      return;
+    }
+    options = { ...start, telegramCtx: ctx };
+  }
+
+  const chatId = ctx.chat!.id;
+  const headline = `💬 /btw — ${btwLabel(question)}`;
+  // Labelled ack: this sits alongside the main turn's live status message, so
+  // it has to be obvious which one belongs to the side question. It ends as a
+  // one-line receipt.
+  const ack = await ctx.reply(`${headline}\nasking on the side… (main task keeps running)`);
+  const receipt = async (detail: string) => {
+    try {
+      await ctx.api.editMessageText(chatId, ack.message_id, `${headline} · ${detail}`);
+    } catch (err) {
+      console.debug('[btw] receipt edit failed:', err instanceof Error ? err.message : err);
+    }
+  };
+
+  const startedAt = Date.now();
+  let result: BtwResult;
+  try {
+    result = await pty.askBtw(sessionKey, question, options);
   } catch (error) {
-    const msg = error instanceof Error ? error.message : 'Unknown error';
-    console.error('[btw] Fork error:', sanitizeError(error));
-    await progress.fail();
-    await ctx.reply(`Failed to answer side question: ${msg}`);
+    // Starting a claude for it can fail the way a message's start does.
+    console.error('[btw] failed:', sanitizeError(error));
+    await receipt('failed');
+    await ctx.reply(`Failed to answer side question: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    return;
+  }
+  if (!result.ok) {
+    await receipt('not asked');
+    await ctx.reply(btwFailure(result.reason));
+    return;
+  }
+  await receipt(formatBtwElapsed(Date.now() - startedAt));
+  if (!result.answer) {
+    await ctx.reply("Claude Code's /btw came back without an answer.");
+    return;
+  }
+  const answer = result.complete
+    ? result.answer
+    : `${result.answer}\n\n_(The top of a longer answer: Claude Code's panel showed only this much.)_`;
+  await messageSender.sendMessage(ctx, formatSideAnswer(question, answer));
+}
+
+/** Why a /btw went unanswered, for the chat. */
+export function btwFailure(reason: Extract<BtwResult, { ok: false }>['reason']): string {
+  switch (reason) {
+    case 'dialog-open':
+      return 'Claude Code is waiting on a dialog, so the side question wasn\'t asked. Answer the dialog, then ask again.';
+    case 'busy':
+      return 'Claude Code\'s input box isn\'t open right now, so the side question wasn\'t asked. Try again in a moment.';
+    case 'not-opened':
+      return 'Claude Code didn\'t open its /btw panel, so the side question wasn\'t asked. Try again.';
+    case 'closed':
+      return 'Claude Code\'s /btw panel closed before it answered.';
+    case 'timeout':
+      return 'No answer from /btw within 3 minutes, so it was closed.';
+    case 'no-session':
+      return 'This chat\'s Claude Code stopped before /btw answered.';
   }
 }
 
@@ -101,90 +146,6 @@ export function btwLabel(question: string): string {
  */
 export function formatSideAnswer(question: string, response: string): string {
   return `💬 **/btw** — _${btwLabel(question)}_\n\n${response}`;
-}
-
-/** Minimum gap between /btw progress edits — Telegram rate-limits edits hard. */
-const BTW_EDIT_INTERVAL_MS = 2000;
-/** How often the elapsed counter ticks while a single slow tool runs. */
-const BTW_TICK_MS = 5000;
-
-/**
- * Owns the single `/btw` message across its three lives: ack → live progress →
- * one-line receipt. Keeping it as one message is the point — a side question
- * shouldn't add a second log competing with the running turn's own output.
- */
-class BtwProgressLine {
-  private latest: SideQuestionProgress | null = null;
-  private lastRendered = '';
-  private lastEditAt = 0;
-  private ticker: NodeJS.Timeout | null;
-  private done = false;
-
-  constructor(
-    private readonly ctx: Context,
-    private readonly chatId: number,
-    private readonly messageId: number,
-    private readonly headline: string,
-  ) {
-    // Repaint on a timer too, so elapsed keeps moving during a long tool call.
-    this.ticker = setInterval(() => { void this.render(); }, BTW_TICK_MS);
-  }
-
-  update(p: SideQuestionProgress): void {
-    this.latest = p;
-    void this.render();
-  }
-
-  /** Collapse to a receipt: what the side question did, in one line. */
-  async finish(toolCount: number, elapsedMs: number): Promise<void> {
-    this.stop();
-    const detail = toolCount > 0
-      ? `${toolCount} ${toolCount === 1 ? 'tool' : 'tools'} · ${formatBtwElapsed(elapsedMs)}`
-      : formatBtwElapsed(elapsedMs);
-    await this.edit(`${this.headline} · ${detail}`);
-  }
-
-  async fail(): Promise<void> {
-    this.stop();
-    await this.edit(`${this.headline} · failed`);
-  }
-
-  private stop(): void {
-    this.done = true;
-    if (this.ticker) {
-      clearInterval(this.ticker);
-      this.ticker = null;
-    }
-  }
-
-  private async render(): Promise<void> {
-    if (this.done) return;
-    const now = Date.now();
-    if (now - this.lastEditAt < BTW_EDIT_INTERVAL_MS) return;
-
-    const p = this.latest;
-    const elapsed = formatBtwElapsed(p ? p.elapsedMs : 0);
-    const activity = p?.currentTool
-      ? `🔧 ${p.currentTool}${p.currentHint ? `: ${btwLabel(p.currentHint)}` : ''}`
-      : 'thinking…';
-    const counter = p && p.toolCount > 0
-      ? ` · ${p.toolCount} ${p.toolCount === 1 ? 'tool' : 'tools'} · ${elapsed}`
-      : ` · ${elapsed}`;
-
-    await this.edit(`${this.headline}\n${activity}${counter}`);
-  }
-
-  private async edit(text: string): Promise<void> {
-    // Telegram rejects an edit that changes nothing, so skip those outright.
-    if (text === this.lastRendered) return;
-    this.lastEditAt = Date.now();
-    this.lastRendered = text;
-    try {
-      await this.ctx.api.editMessageText(this.chatId, this.messageId, text);
-    } catch (err) {
-      console.debug('[btw] progress edit failed:', err instanceof Error ? err.message : err);
-    }
-  }
 }
 
 function formatBtwElapsed(ms: number): string {

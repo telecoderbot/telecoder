@@ -39,7 +39,7 @@ Every command TeleCoder registers. `/commands` lists them in Telegram, and Teleg
 |---------|-------------|
 | `/model` | Switch Fable / Opus / Sonnet / Haiku for this thread; add `new` (new threads too), `chat` (every thread here) or `all` (every chat on every bot). [How far it reaches](../guides/threads-and-branches.md#model-and-effort) |
 | `/effort` | Set reasoning effort (low / medium / high / xhigh / max / auto), with the same `new`, `chat` and `all` as `/model` |
-| `/btw` | Ask a side question without interrupting the running task. It answers only, without changing files |
+| `/btw` | Claude Code's own `/btw`: ask a side question without interrupting the running task. It answers from the conversation, with no tools, and nothing of it goes into the conversation |
 | `/steer <text>` | Stop the running turn and send the text in its place, as a correction; `⚡ Interrupt & send` on a queued message does the same |
 | `/later [text]` | Set an idea aside without sending it; once Claude is done, the bot asks whether to send it, with Send and Drop. To send it sooner, its notice has `⚡ Interrupt & send` mid-turn and `📤 Send now` otherwise. Alone, lists what's set aside |
 | `/collect [text]` | Gather messages to send to Claude as one prompt: forward from as many chats as you like and type in between, then tap **✅ Send** (or **🗑 Discard**) on the status message, which stays at the bottom and counts what's in. Each forward is labelled with who wrote it and when; files and voice notes come along. Nothing goes by itself, and a restart keeps it. Messages forwarded in one go don't need it ([Files and uploads](../guides/features.md#files-and-uploads)) |

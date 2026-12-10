@@ -13,9 +13,11 @@ Claude often works for minutes at a time. You don't have to wait for it.
 /btw which file has the retry logic?
 ```
 
-`/btw` answers a question alongside the running task, without interrupting it. It sees the
-conversation so far but can't change files, so it only answers. It works whenever the
-thread has a conversation, whether or not a turn is running.
+`/btw` is Claude Code's own `/btw`: it answers a question alongside the running task, without
+interrupting it. It answers from the conversation so far, with no tools, so it reads no
+files and changes none, and the question and answer don't become part of the conversation.
+It works whenever the thread has a conversation, whether or not a turn is running. The
+answer arrives whole, in Markdown, however long it is.
 
 ## Correct the turn: `/steer`
 
