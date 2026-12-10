@@ -21,24 +21,11 @@
 
 import { config } from '../config.js';
 import { getPtyProvider } from '../providers/claude-provider.js';
-import { taskTracker } from '../telegram/task-tracker.js';
-import { describeProcess, getDirectChildren } from '../utils/proc-children.js';
 import { isProcessing } from './request-queue.js';
-import { closeStaleSelfTurns, hasSelfStartedTurn } from './monitor-relay.js';
-import { hasPendingWakeup } from './session-wakeups.js';
+import { closeStaleSelfTurns } from './monitor-relay.js';
+import { hasBackgroundWork, hasBashToolShell } from './background-work.js';
 
 const SWEEP_MS = 5 * 60_000;
-
-/**
- * Claude's Bash tool runs every command, a background one too, in a shell
- * that sources its snapshot of the user's shell first. Its MCP servers are
- * children of claude as well, and must not count.
- */
-const BASH_TOOL_SHELL_MARKER = '/shell-snapshots/snapshot-';
-
-function hasBashToolShell(claudePid: number): boolean {
-  return getDirectChildren(claudePid).some((pid) => describeProcess(pid)?.cmd.includes(BASH_TOOL_SHELL_MARKER));
-}
 
 /**
  * How many live claudes have a shell command running in the background. For
@@ -50,12 +37,7 @@ export function sessionsWithBackgroundShell(): number {
 
 /** Whether ending this session's claude now would cut something off. */
 export function sessionHasWork(sessionKey: string, claudePid: number): boolean {
-  return isProcessing(sessionKey)
-    || hasSelfStartedTurn(sessionKey)
-    || taskTracker.getBackgroundedCount(sessionKey) > 0
-    || taskTracker.hasActiveMonitor(sessionKey)
-    || hasPendingWakeup(sessionKey)
-    || hasBashToolShell(claudePid);
+  return isProcessing(sessionKey) || hasBackgroundWork(sessionKey, claudePid);
 }
 
 /** One sweep: end the idle claudes and say which. */

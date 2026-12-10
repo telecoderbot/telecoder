@@ -125,4 +125,24 @@ describe('/mode', () => {
     expect(text.endsWith("_Takes effect on your next message. Modes that ask will put Claude Code's own prompts in the chat as buttons._")).toBe(true);
     expect(opts?.reply_markup).toBeDefined();
   });
+
+  it('says a move into bypass restarts Claude Code, and the conversation carries on', async () => {
+    const { ctx, reply } = command('/mode bypass');
+    await handlePermissionMode(ctx);
+
+    expect(onlyReply(reply).text).toBe(
+      '✅ Permission mode set to *Bypass*\n\n'
+      + '_never ask; switching in or out restarts Claude Code_\n\n'
+      + 'Claude Code restarts for this at your next message, and the conversation carries on.',
+    );
+  });
+
+  it('says nothing of a restart for a move that keeps the same kind of claude', async () => {
+    const { ctx, reply } = command('/mode plan');
+    await handlePermissionMode(ctx);
+
+    expect(onlyReply(reply).text).toBe(
+      '✅ Permission mode set to *Plan*\n\n_research and propose, never touch files_',
+    );
+  });
 });

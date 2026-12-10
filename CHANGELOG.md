@@ -69,6 +69,18 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Fixed
 
+- **Plan mode stops edits, as in a terminal.** Every chat's `claude` was
+  started with `--dangerously-skip-permissions`, so that `/mode bypass` was a
+  keypress away. A session started that way keeps bypass's rules in plan
+  mode: Claude Code says so itself, and a Write Claude was pushed into went
+  through unasked. Only a chat in bypass gets the flag now. In any other mode
+  plan mode asks before an edit, and the question comes to the chat as
+  buttons. A chat that moves into bypass or out of it gets a new `claude` at
+  its next message, which resumes the conversation, and `/mode` says so. A
+  `claude` with background work running is kept until that work is done.
+  `--allow-dangerously-skip-permissions`, which only adds bypass to the
+  cycle, counts as started with bypass too.
+
 - **`/btw` is Claude Code's own.** It ran the question on a fork of the
   session, `claude -p` with permissions bypassed and only the file-editing
   tools blocked, so a side question could run any shell command, outside

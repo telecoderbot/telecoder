@@ -101,8 +101,9 @@ export function userSetupIsolationArgs(loads: boolean = loadsUserSetup()): strin
 /**
  * Whether this account has accepted Claude Code's bypass-permissions warning.
  *
- * The pty needs --dangerously-skip-permissions (see _applyPermissionMode), which
- * opens that warning unless the answer is already on record, and accepting it
+ * A chat in bypass gets a pty launched with --dangerously-skip-permissions
+ * (launchesBypassed in permission-mode.ts), which opens that warning unless
+ * the answer is already on record, and accepting it
  * records the answer in ~/.claude/settings.json. Since 2.1.314 claude doesn't
  * read that file on a launch that leaves user settings out, as ours does while
  * the user setup stays out, so the warning opened on every new pty and "Yes, I

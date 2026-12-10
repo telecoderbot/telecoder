@@ -57,6 +57,11 @@ for (const file of files) {
     user = await connectUser({ bot: botUsername, log });
     // Claude Code asks once per folder; the sandbox's path never changes.
     user.autoTap(/^Yes, I trust this folder$/);
+    // Claude Code's "Teach auto mode about your environment?" nudge, which
+    // comes once the account has had five auto-mode denials. It is the
+    // account's (~/.claude.json, shared with the live bots), so a run only
+    // puts it off and never answers it for good.
+    user.autoTap(/^\d\. Not now$/);
     await scenario.run({ user, bot, sandbox: SANDBOX, log, runDir, name });
   } catch (err) {
     error = err;

@@ -8,6 +8,7 @@ import {
   parsePermissionModeArg,
   permissionModeInfo,
   defaultPermissionMode,
+  launchesBypassed,
   type ModePty,
   type PermissionModeId,
 } from '../../src/claude/permission-mode.js';
@@ -188,10 +189,9 @@ describe('defaultPermissionMode', () => {
   });
 
   it('keeps bypass reachable as a choice, not a default', () => {
-    // The pty is still spawned with --dangerously-skip-permissions: measured
-    // live, the shift+tab cycle has five stops with the flag and four without,
-    // and the missing one is bypass. Launching without it would strand anyone
-    // who wants it.
+    // Bypass is out of the shift+tab cycle of a claude launched without
+    // --dangerously-skip-permissions, so a chat in bypass gets a claude
+    // launched with it (launchesBypassed).
     expect(parsePermissionModeArg('bypass')).toBe('bypassPermissions');
     expect(PERMISSION_MODES.some((m) => m.id === 'bypassPermissions')).toBe(true);
   });
@@ -306,5 +306,13 @@ describe('approvesPlan', () => {
     const dialog = parseModal(PLAN_DIALOG)!;
     expect(approvesPlan([{ dialog, label: 'Esc — cancel' }])).toBe(false);
     expect(approvesPlan([])).toBe(false);
+  });
+});
+
+describe('launchesBypassed', () => {
+  it('launches only a chat in bypass with the flag, so plan mode elsewhere stops edits', () => {
+    for (const { id } of PERMISSION_MODES) {
+      expect(launchesBypassed(id)).toBe(id === 'bypassPermissions');
+    }
   });
 });

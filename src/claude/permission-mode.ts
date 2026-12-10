@@ -7,9 +7,8 @@
  * bypass.
  *
  * The five modes below are claude's own, described in its own words from the
- * shift+tab lesson text. Only the first four are offered as choices a person
- * cycles through; bypass is here because it is what the pty has always
- * launched in, and a chat that leaves it needs a way back.
+ * shift+tab lesson text. Bypass is the one a pty has to be launched for (see
+ * launchesBypassed); the other four are reached by cycling.
  *
  * `cli` is the word `--permission-mode` takes for a mode. Anything handed to
  * the pty goes through it, never through the id.
@@ -64,7 +63,7 @@ export const PERMISSION_MODES: readonly PermissionModeInfo[] = [
   {
     id: 'bypassPermissions',
     label: 'Bypass',
-    description: 'never ask — what the pty ran in before auto',
+    description: 'never ask; switching in or out restarts Claude Code',
     tuiPhrase: 'bypass permissions',
   },
 ];
@@ -106,6 +105,27 @@ export function parsePermissionModeArg(arg: string): PermissionModeId | null {
     norm === m.id.toLowerCase()
     || norm === m.label.toLowerCase().replace(/[\s_-]+/g, ''));
   return hit?.id ?? null;
+}
+
+/**
+ * Whether a claude for a chat in `mode` is launched with
+ * `--dangerously-skip-permissions`: only when the mode is bypass.
+ *
+ * That flag does more than start the session in bypass. It is what puts bypass
+ * in the shift+tab cycle, and a session launched with it keeps bypass's rules
+ * in plan mode: Claude Code says "Session was started with bypass permissions,
+ * so plan mode won't ask before most edits or commands", and a Write it was
+ * pushed into went through unasked. `--allow-dangerously-skip-permissions`,
+ * which only adds bypass to the cycle, counts as started with bypass all the
+ * same. Measured against 2.1.332. Launched without either, plan mode opens a
+ * permission dialog before an edit, as in a terminal.
+ *
+ * Every pty used to launch with the flag, so that `/mode bypass` was a keypress
+ * away. Now a chat that moves into bypass or out of it gets a new claude at its
+ * next message, which resumes the conversation (see _getOrCreateSession).
+ */
+export function launchesBypassed(mode: PermissionModeId): boolean {
+  return mode === 'bypassPermissions';
 }
 
 /** Rows from the bottom holding the mode indicator, which sits under the input box. */
@@ -169,13 +189,13 @@ export function modeClaudeChose(
  *
  * Each of those rows names the mode the session goes on in. In a terminal one
  * of them is the mode the session had before plan mode ("Yes, and use auto
- * mode"). A session started with `--dangerously-skip-permissions`, as every
- * one of this bot's is, gets "Yes, and switch to BYPASS PERMISSIONS" in its
- * place, next to "Yes, manually approve edits". So a chat that was in auto
- * mode cannot approve a plan and stay there, and taking the row's mode over as
- * the chat's own would leave it in bypass for good on one tap of the only
- * plain Yes. The row's mode holds for the rest of the turn that carries the
- * plan out, and the chat goes back to the mode it had before plan mode.
+ * mode"). A session started with `--dangerously-skip-permissions`, as a bypass
+ * chat's is, gets "Yes, and switch to BYPASS PERMISSIONS" in its place, next
+ * to "Yes, manually approve edits". Every pty was once launched that way, and
+ * taking the row's mode over as the chat's own would have left an auto chat in
+ * bypass for good on one tap of the only plain Yes. The row's mode holds for
+ * the rest of the turn that carries the plan out, and the chat goes back to
+ * the mode it had before plan mode.
  *
  * "Tell Claude what to change" approves nothing, and plan mode stays on.
  * Measured against Claude Code 2.1.330.

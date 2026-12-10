@@ -83,6 +83,7 @@ import {
   parsePermissionMode,
   permissionModeInfo,
   defaultPermissionMode,
+  launchesBypassed,
   type AppliedMode,
   type ModePty,
   type PermissionModeId,
@@ -95,6 +96,7 @@ import { claudeSetupScreen, ClaudeNotLoggedInError } from './claude-auth.js';
 import { dialogResumeState, turnHold } from './turn-end.js';
 import { isSuggestionsEnabled } from '../telegram/suggestions-settings.js';
 import { resolveClaudeBin } from '../utils/resolve-claude-bin.js';
+import { hasBackgroundWork } from './background-work.js';
 import { withPendingCarryOver } from './carry-over.js';
 import { onSessionMove } from './session-move.js';
 import { onSessionSwitch, type SwitchSource } from './session-switch.js';
@@ -428,6 +430,12 @@ interface PtySession {
    * than left holding the owner's connectors.
    */
   userSetup: boolean;
+  /**
+   * Whether this pty was launched with `--dangerously-skip-permissions`, which
+   * only a chat in bypass gets (launchesBypassed). A chat that has moved into
+   * bypass or out of it since gets a new claude at its next turn.
+   */
+  bypassLaunch: boolean;
   /**
    * The session this claude is in. It starts as `startedAs`, and Claude Code's
    * own /clear, /resume and /branch move it on (session-switch.ts): the log to
@@ -1426,9 +1434,14 @@ export class PtyProvider implements Provider {
     const requiredCwd = resolveCwd(sessionKey);
     const executable = options?.executableOverride ?? CLAUDE_BIN;
     const existing = this.sessions.get(sessionKey);
+    // A mode Claude Code moved to by itself (/plan, its own tool) is the
+    // chat's, and decides which launch the chat needs as much as /mode does.
+    if (existing) this._adoptPermissionMode(existing, sessionKey);
+    const bypassLaunch = launchesBypassed(this._targetPermissionMode(sessionKey));
     if (existing) {
       if (existing.cwd === requiredCwd && existing.executable === executable
-        && existing.userSetup === loadsUserSetup()) {
+        && existing.userSetup === loadsUserSetup()
+        && this._keepsLaunch(existing, sessionKey, bypassLaunch)) {
         // Reuse the live pty so claude keeps prior turns in context.
         existing.lastUsedAt = Date.now();
         existing.onProgress = options?.onProgress;
@@ -1440,8 +1453,9 @@ export class PtyProvider implements Provider {
         }
         return existing;
       }
-      // Workspace or backend changed under us, or the bot gained its first
-      // guest (or lost its last) since this pty started — restart cleanly.
+      // Workspace or backend changed under us, the bot gained its first guest
+      // (or lost its last), or the chat moved into bypass or out of it since
+      // this pty started — restart cleanly. The new claude resumes the session.
       this._cleanupSession(sessionKey);
     }
 
@@ -1507,7 +1521,10 @@ export class PtyProvider implements Provider {
     const userSetup = loadsUserSetup();
 
     const args = [
-      '--dangerously-skip-permissions',
+      // Only for a chat in bypass: the flag keeps bypass's rules in plan mode
+      // too. Any other mode is reached by cycling from claude's own launch
+      // mode (see launchesBypassed and _applyPermissionMode).
+      ...(bypassLaunch ? ['--dangerously-skip-permissions'] : []),
       ...(resuming ? ['--resume', claudeSessionId] : ['--session-id', claudeSessionId]),
       ...(effort ? ['--effort', effort] : []),
       ...(model ? ['--model', model] : []),
@@ -1620,6 +1637,7 @@ export class PtyProvider implements Provider {
       cwd: requiredCwd,
       executable,
       userSetup,
+      bypassLaunch,
       claudeSessionId,
       startedAs: claudeSessionId,
       lastChunkAt: Date.now(),
@@ -2164,7 +2182,7 @@ export class PtyProvider implements Provider {
    */
   private _adoptPermissionMode(session: PtySession, sessionKey: string): PermissionModeId | null {
     if (hasGuestUsers()) return null;
-    const target = userPreferences.getPermissionMode(sessionKey) ?? defaultPermissionMode();
+    const target = this._targetPermissionMode(sessionKey);
     const moved = modeClaudeChose(
       session.appliedMode,
       parsePermissionMode(this._getScreenText(session)),
@@ -2177,16 +2195,45 @@ export class PtyProvider implements Provider {
     return moved;
   }
 
+  /** The mode this chat's turns run in: its /mode choice, or the default. */
+  private _targetPermissionMode(sessionKey: string): PermissionModeId {
+    return userPreferences.getPermissionMode(sessionKey) ?? defaultPermissionMode();
+  }
+
+  /**
+   * Whether a live pty's launch still fits the chat's mode, or may stand
+   * anyway. A chat that moved into bypass or out of it needs a claude launched
+   * the other way (launchesBypassed), and a new one resumes the conversation.
+   *
+   * Not over background work. A task, Monitor, wake-up or shell of this
+   * claude's would die with it, and a mode change is no reason to cut one
+   * off. The old claude stays: leaving bypass, the turn still runs in the
+   * mode chosen, as every turn did before, with plan mode not stopping edits;
+   * entering it, bypass is not in that claude's cycle and the turn says so
+   * (_applyPermissionMode). The next turn after the work is done switches.
+   */
+  private _keepsLaunch(session: PtySession, sessionKey: string, bypassLaunch: boolean): boolean {
+    if (session.bypassLaunch === bypassLaunch) return true;
+    if (hasBackgroundWork(sessionKey, session.term.pid)) {
+      console.log(
+        `[PtyProvider] ${sessionKey}: the chat's mode wants a claude launched `
+        + `${bypassLaunch ? 'with' : 'without'} bypass, but this one has background work — keeping it`,
+      );
+      return true;
+    }
+    console.log(
+      `[PtyProvider] ${sessionKey}: the chat's mode wants a claude launched `
+      + `${bypassLaunch ? 'with' : 'without'} bypass — starting a new one`,
+    );
+    return false;
+  }
+
   /**
    * Put the session in this chat's mode, before anything is submitted.
    *
-   * The pty is spawned with `--dangerously-skip-permissions` and cycled from
-   * there, rather than launched in the mode we want. That looks backwards and
-   * isn't: measured against a live pty, the shift+tab cycle has five stops
-   * when the flag is present and four when it isn't, and the missing one is
-   * bypass. Launching without it would make `/mode bypass` unreachable for
-   * good, so the flag buys the full cycle and the first turn spends one
-   * keypress leaving it.
+   * Only bypass is a launch flag (see launchesBypassed). Every other mode is
+   * reached by pressing shift+tab from the mode claude launched in, and read
+   * back from the indicator after each press.
    *
    * A chosen mode and the default fail differently, which is the whole reason
    * the two are tracked separately here. A choice is a constraint: every mode
@@ -2201,7 +2248,16 @@ export class PtyProvider implements Provider {
     // mode from here on, not one to undo.
     this._adoptPermissionMode(session, sessionKey);
     const chosen = userPreferences.getPermissionMode(sessionKey);
-    const target = chosen ?? defaultPermissionMode();
+    const target = this._targetPermissionMode(sessionKey);
+    // Bypass is not in this claude's cycle, and _keepsLaunch kept it for its
+    // background work. Cycling would only leave it in some other mode.
+    if (launchesBypassed(target) && !session.bypassLaunch) {
+      throw new Error(
+        'Bypass needs Claude Code restarted, and it still has background work running, '
+        + "which a restart would stop. So your message wasn't sent. Send it again once "
+        + 'that work is done, or pick another mode with /mode.',
+      );
+    }
 
     const pty: ModePty = {
       write: (data) => session.term.write(data),

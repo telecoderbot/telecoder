@@ -41,6 +41,7 @@ import {
   parsePermissionModeArg,
   permissionModeInfo,
   defaultPermissionMode,
+  launchesBypassed,
   type PermissionModeId,
 } from '../../../claude/permission-mode.js';
 import {
@@ -695,21 +696,38 @@ function buildPermissionModeMenu(scope: SettingsScope): {
   return { text: text.build(), keyboard };
 }
 
+/** The mode a chat's turns run in: its choice, or the default. */
+function effectivePermissionMode(scope: SettingsScope): PermissionModeId {
+  return userPreferences.getPermissionMode(scope) ?? defaultPermissionMode();
+}
+
+/**
+ * The line that says a change needs a new claude: one into bypass or out of
+ * it (launchesBypassed). Empty when it doesn't.
+ */
+function restartNote(was: PermissionModeId, now: PermissionModeId): string {
+  return launchesBypassed(was) === launchesBypassed(now)
+    ? ''
+    : '\n\nClaude Code restarts for this at your next message, and the conversation carries on.';
+}
+
 /** Confirmation text shared by the command and its buttons. */
-function permissionModeSetText(id: PermissionModeId): EntityMessage {
+function permissionModeSetText(id: PermissionModeId, was: PermissionModeId): EntityMessage {
   const info = permissionModeInfo(id);
   return new EntityText()
     .add('✅ Permission mode set to ').bold(info.label).newline(2)
     .italic(info.description)
+    .add(restartNote(was, id))
     .build();
 }
 
 /** Same, for the reset — which names the mode it reset *to*, not just "default". */
-function permissionModeResetText(scope: SettingsScope): EntityMessage {
+function permissionModeResetText(scope: SettingsScope, was: PermissionModeId): EntityMessage {
   const { label, why } = describeTransportDefault();
   return new EntityText()
     .add('✅ Permission mode reset to the transport default: ').bold(label).newline(2)
     .italic(why)
+    .add(restartNote(was, effectivePermissionMode(scope)))
     .build();
 }
 
@@ -733,10 +751,11 @@ export async function handlePermissionMode(ctx: Context): Promise<void> {
     return;
   }
 
+  const was = effectivePermissionMode(sessionKey);
   const lower = arg.toLowerCase();
   if (lower === 'default' || lower === 'reset') {
     userPreferences.clearPermissionMode(sessionKey);
-    await replyFormatted(ctx, permissionModeResetText(sessionKey));
+    await replyFormatted(ctx, permissionModeResetText(sessionKey, was));
     return;
   }
 
@@ -749,7 +768,7 @@ export async function handlePermissionMode(ctx: Context): Promise<void> {
   }
 
   userPreferences.setPermissionMode(sessionKey, parsed);
-  await replyFormatted(ctx, permissionModeSetText(parsed));
+  await replyFormatted(ctx, permissionModeSetText(parsed, was));
 }
 
 export async function handlePermissionModeCallback(ctx: Context): Promise<void> {
@@ -763,17 +782,18 @@ export async function handlePermissionModeCallback(ctx: Context): Promise<void> 
   // As in the command: a move of Claude Code's own since the menu went up is
   // taken over first, so the tap is what stands.
   getPtyProvider().adoptPermissionMode(sessionKey);
+  const was = effectivePermissionMode(sessionKey);
 
   if (choice === 'default') {
     userPreferences.clearPermissionMode(sessionKey);
     const { label } = describeTransportDefault();
     await ctx.answerCallbackQuery({ text: `Default: ${label}` });
-    await editCallbackMessage(ctx, permissionModeResetText(sessionKey));
+    await editCallbackMessage(ctx, permissionModeResetText(sessionKey, was));
     return;
   }
 
   if (!isPermissionModeId(choice)) return;
   userPreferences.setPermissionMode(sessionKey, choice);
   await ctx.answerCallbackQuery({ text: `Mode: ${permissionModeInfo(choice).label}` });
-  await editCallbackMessage(ctx, permissionModeSetText(choice));
+  await editCallbackMessage(ctx, permissionModeSetText(choice, was));
 }

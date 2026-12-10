@@ -2212,7 +2212,9 @@
             accept edits, plan or auto. PTY sessions default to auto, so Claude checks in before
             the riskier steps instead of never asking; <code>/mode bypass</code> is one tap back.
             The bot puts the session in the mode before your message goes in, and refuses the turn
-            rather than run it in a looser mode than you chose.</p>
+            rather than run it in a looser mode than you chose. Plan mode asks before an edit, as
+            in a terminal: Claude Code restarts when a chat moves into bypass or out of it, and
+            the conversation carries on.</p>
           </div>
           <div class="feature-card" data-category="reliability">
             <div class="feature-icon"><svg><use href="#i-dialog"/></svg></div>
@@ -3274,7 +3276,7 @@ CCR_AUTOSTART=true</pre>
             </div>
             <div class="command-row">
               <code class="command-code">/mode &lt;manual|acceptEdits|plan|auto|bypass&gt;</code>
-              <span class="command-desc">How much Claude asks before acting, per chat or thread. Same modes the desktop cycles with shift+tab; buttons if you pass no argument. The default is auto, Claude Code's own, and the menu says so. Plan mode Claude Code turns on itself (<code>/plan</code>) stays, as in a terminal, and approving a plan puts the chat back in the mode it had before; on a bot with guests the mode stays the one an admin set. Admin-only.</span>
+              <span class="command-desc">How much Claude asks before acting, per chat or thread. Same modes the desktop cycles with shift+tab; buttons if you pass no argument. The default is auto, Claude Code's own, and the menu says so. Plan mode Claude Code turns on itself (<code>/plan</code>) stays, as in a terminal, and approving a plan puts the chat back in the mode it had before. Moving into bypass or out of it restarts the chat's Claude Code at the next message; the conversation carries on. On a bot with guests the mode stays the one an admin set. Admin-only.</span>
             </div>
             <div class="command-row">
               <code class="command-code">/footer</code>
