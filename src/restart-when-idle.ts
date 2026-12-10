@@ -20,6 +20,8 @@
  *  - background tasks still running, whose results would start one of those;
  *  - a shell command claude left running in the background, which dies with
  *    its claude — the same check the PTY idle reaper makes;
+ *  - a wake-up still to fire (Claude Code's self-paced /loop), which dies
+ *    with its claude too;
  *  - the Haiku side-call naming a turn's topic, and a thread rename held for
  *    its cooldown or on its way to Telegram: fire-and-forget after the reply,
  *    so nothing above counts them, and a restart over one loses the name.
@@ -30,6 +32,7 @@ import type { Api, MiddlewareFn } from 'grammy';
 import { busySessionCount } from './claude/request-queue.js';
 import { hasSelfStartedTurn, whenRepliesSent } from './claude/monitor-relay.js';
 import { sessionsWithBackgroundShell } from './claude/pty-idle-reaper.js';
+import { sessionsWithPendingWakeup } from './claude/session-wakeups.js';
 import { topicCallsInFlight } from './claude/auto-topic-haiku.js';
 import { taskTracker } from './telegram/task-tracker.js';
 import { renamesOutstanding } from './telegram/thread-titles.js';
@@ -60,6 +63,8 @@ export interface WorkSnapshot {
   backgroundTasks: number;
   /** Live claudes with a shell command running in the background. */
   backgroundShells: number;
+  /** Live claudes with a wake-up still to fire (a self-paced /loop). */
+  pendingWakeups: number;
   /** Haiku side-calls still naming a topic. */
   topicCalls: number;
   /** Thread renames held for the cooldown or on their way to Telegram. */
@@ -80,6 +85,7 @@ export function describeWork(work: WorkSnapshot): string | null {
   if (work.selfStartedTurn) parts.push('answering a background task');
   if (work.backgroundTasks > 0) parts.push(plural(work.backgroundTasks, 'background task', 'background tasks'));
   if (work.backgroundShells > 0) parts.push(plural(work.backgroundShells, 'background shell command', 'background shell commands'));
+  if (work.pendingWakeups > 0) parts.push(plural(work.pendingWakeups, '/loop waiting to run again', '/loops waiting to run again'));
   if (work.topicCalls > 0) parts.push(work.topicCalls === 1 ? 'naming the topic' : `naming ${work.topicCalls} topics`);
   if (work.threadRenames > 0) parts.push(work.threadRenames === 1 ? 'renaming a thread' : `renaming ${work.threadRenames} threads`);
   return parts.length > 0 ? parts.join(', ') : null;
@@ -92,6 +98,7 @@ function currentWork(): WorkSnapshot {
     selfStartedTurn: hasSelfStartedTurn(),
     backgroundTasks: taskTracker.getBackgroundedTotal(),
     backgroundShells: sessionsWithBackgroundShell(),
+    pendingWakeups: sessionsWithPendingWakeup(),
     topicCalls: topicCallsInFlight(),
     threadRenames: renamesOutstanding(),
   };

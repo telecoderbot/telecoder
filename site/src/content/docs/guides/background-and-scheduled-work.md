@@ -43,9 +43,13 @@ interval runs it once straight away, as Claude Code does; a time of day waits un
 - **When**: `<N>m` or `every <N>m` (or `s`, `h`, `d`) first, `every 20m` or
   `every 5 minutes` last, or `daily`, `weekdays`, `weekends` or days like `mon,wed,fri`
   followed by a time, or a five-field cron expression. Times are the machine's local time.
-- **No interval**: Claude Code's `/loop` then lets Claude pick when to run again, with a
-  tool that fires inside `claude` itself and so never reaches the chat. The bot asks for an
-  interval instead.
+- **No interval**: `/loop check the deploy` goes to Claude Code's own `/loop`, which
+  runs the prompt and lets Claude pick when to run it again: soon while something is
+  moving, later when it's quiet, and not at all once it's done. Each run comes to the
+  chat as a reply headed *⏰ Claude resuming /loop wakeup*; a run with nothing to say
+  posts nothing. The wake-up lives in this thread's `claude`, so the bot keeps that
+  running until it fires, but a restart of the bot ends the loop. Such a loop isn't in
+  `/loops`: tell Claude to stop it.
 - **Options**: `--max-runs N` (default 50, at most 500) and `--label "..."`.
 - **Limits**: at least a minute apart, and 10 per thread. A schedule turns itself off
   after three failures in a row.

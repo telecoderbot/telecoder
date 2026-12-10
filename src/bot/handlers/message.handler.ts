@@ -67,6 +67,15 @@ export async function handleNativeCommand(ctx: Context): Promise<void> {
 }
 
 /**
+ * `text`, a Claude Code command, to Claude Code as the sender's own message:
+ * for a bot command that hands some of its input on, as /loop does what only
+ * Claude Code's /loop can.
+ */
+export async function deliverToClaudeCode(ctx: Context, text: string): Promise<void> {
+  await deliver(ctx, text, true);
+}
+
+/**
  * Take `text` through to the agent. `native` marks text that is a Claude Code
  * command by the sender's own word (`/cc`), so it is neither checked for a
  * typo of a bot command nor read as one.

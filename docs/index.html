@@ -2677,7 +2677,7 @@
             <div class="feature-icon"><svg><use href="#i-clock"/></svg></div>
             <h3>Scheduled tasks</h3>
             <p><code>/loop</code> runs a prompt on a cadence, as in Claude Code — <code>5m</code>,
-            <code>every 1h</code>, <code>weekdays 14:00</code>. Claude can set its own up too, with hard caps on spend.
+            <code>every 1h</code>, <code>weekdays 14:00</code> — or, with no interval, lets Claude pick when to run again. Claude can set its own up too, with hard caps on spend.
             <code>/schedule</code>, Claude Code's tasks that run in Anthropic's cloud, works as in the CLI.</p>
           </div>
           <div class="feature-card" data-category="background">
@@ -3205,7 +3205,7 @@ CCR_AUTOSTART=true</pre>
             </div>
             <div class="command-row">
               <code class="command-code">/loop &lt;interval&gt; &lt;prompt&gt;, /proactive</code>
-              <span class="command-desc">Run a prompt now and then on an interval, as Claude Code's <code>/loop</code> does — <code>/loop 5m …</code> or <code>/loop … every 20m</code> — or at <code>daily 9am</code>, <code>weekdays 14:00</code>, <code>mon,wed,fri 10:30</code> or a raw 5-field cron, which wait until due. Options: <code>--max-runs N</code>, <code>--label "..."</code>. Each run posts a "🔔 Scheduled" header and runs through the current session.</span>
+              <span class="command-desc">Run a prompt now and then on an interval, as Claude Code's <code>/loop</code> does — <code>/loop 5m …</code> or <code>/loop … every 20m</code> — or at <code>daily 9am</code>, <code>weekdays 14:00</code>, <code>mon,wed,fri 10:30</code> or a raw 5-field cron, which wait until due. Options: <code>--max-runs N</code>, <code>--label "..."</code>. Each run posts a "🔔 Scheduled" header and runs through the current session. Without an interval it is Claude Code's own self-paced <code>/loop</code>: Claude picks when to run again.</span>
             </div>
             <div class="command-row">
               <code class="command-code">/loops</code>

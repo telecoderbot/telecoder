@@ -91,6 +91,13 @@ interface MonitorState {
    * render its completion.
    */
   armedTasks: Map<string, ArmedTask>;
+  /**
+   * The line Claude Code shows above a turn a wake-up started ("Claude
+   * resuming /loop wakeup (Dec 10 12:06pm)"), held until the turn writes
+   * something. A pass with nothing to say posts nothing, as Claude Code folds
+   * such a pass away.
+   */
+  wakeHeader?: string;
 }
 
 interface ArmedTask {
@@ -262,6 +269,54 @@ export function movedToBackground(
 }
 
 /**
+ * The session's relay state, made and its log watched if it has none yet.
+ * `inTurn` is for a new state: whether a turn is running that the turn
+ * pipeline streams, which every caller is inside of but a turn claude started
+ * itself.
+ */
+function watchedState(sessionKey: string, cwd: string, claudeSessionId: string, inTurn: boolean): MonitorState {
+  let state = states.get(sessionKey);
+  if (!state) {
+    state = {
+      sessionKey,
+      cwd,
+      claudeSessionId,
+      jsonlPosition: 0,
+      watcher: null,
+      lookingForLog: null,
+      inTurn,
+      selfTurnOpen: false,
+      pendingRead: null,
+      reply: [],
+      replySent: Promise.resolve(),
+      postedInTurn: false,
+      armedTasks: new Map(),
+    };
+    states.set(sessionKey, state);
+    startWatching(state);
+  }
+  // claudeSessionId can change if the session was reset between turns;
+  // refresh so the watcher tracks the correct log on the next arm.
+  if (state.claudeSessionId !== claudeSessionId) {
+    state.claudeSessionId = claudeSessionId;
+    stopWatcher(state);
+    startWatching(state);
+  }
+  return state;
+}
+
+/**
+ * Claude set a wake-up (ScheduleWakeup, Claude Code's self-paced /loop). It
+ * fires inside claude as a prompt of its own, a turn claude starts itself
+ * like the one a finished task starts, so the log is watched from now on to
+ * bring that turn to the chat. Nothing is tracked as a task: the wake-up is
+ * not running, and session-wakeups.ts keeps the claude alive for it.
+ */
+export function watchForWakeup(sessionKey: string, cwd: string, claudeSessionId: string, inOurTurn: boolean): void {
+  watchedState(sessionKey, cwd, claudeSessionId, inOurTurn);
+}
+
+/**
  * Register that an async tool was invoked (see classifyAsyncTool). Arms the
  * JSONL watcher on first call per session so future task-notifications and
  * their assistant responses get relayed to Telegram, and records the task
@@ -282,33 +337,7 @@ export function onAsyncToolArmed(
   startedAt = Date.now(),
   command?: string,
 ): void {
-  let state = states.get(sessionKey);
-  if (!state) {
-    state = {
-      sessionKey,
-      cwd,
-      claudeSessionId,
-      jsonlPosition: 0,
-      watcher: null,
-      lookingForLog: null,
-      inTurn: true,
-      selfTurnOpen: false,
-      pendingRead: null,
-      reply: [],
-      replySent: Promise.resolve(),
-      postedInTurn: false,
-      armedTasks: new Map(),
-    };
-    states.set(sessionKey, state);
-    startWatching(state);
-  }
-  // claudeSessionId can change if the session was reset between turns;
-  // refresh so the watcher tracks the correct log on the next arm.
-  if (state.claudeSessionId !== claudeSessionId) {
-    state.claudeSessionId = claudeSessionId;
-    stopWatcher(state);
-    startWatching(state);
-  }
+  const state = watchedState(sessionKey, cwd, claudeSessionId, true);
   // Register before the Telegram round-trip, not after it. These entries are
   // what /tasks and the footer counters read, so a failed sendMessage must
   // not render a live background task invisible.
@@ -385,6 +414,7 @@ export function markTurnStart(sessionKey: string): void {
     state.postedInTurn = false;
     state.inTurn = true;
     state.selfTurnOpen = false;
+    state.wakeHeader = undefined;
   }
   // The user's own message has just buried any card left over from the
   // previous quiet window; start a fresh one rather than going on editing
@@ -676,6 +706,7 @@ function handleChange(state: MonitorState, closes = true): void {
       origin?: { kind?: string };
       message?: { content?: unknown; role?: string };
       attachment?: QueuedCommandAttachment;
+      content?: unknown;
     };
 
     if (typed.type === 'user') {
@@ -725,12 +756,23 @@ function handleChange(state: MonitorState, closes = true): void {
       // Assistant text during an active turn belongs to the turn pipeline.
       if (state.inTurn) continue;
       const text = extractAssistantText(typed.message?.content);
-      if (text) state.reply.push(text);
+      if (text) {
+        if (state.wakeHeader) state.reply.push(state.wakeHeader);
+        state.wakeHeader = undefined;
+        state.reply.push(text);
+      }
+    } else if (typed.type === 'system' && typed.subtype === 'scheduled_task_fire') {
+      // A wake-up fired (ScheduleWakeup, the self-paced /loop): the turn it
+      // starts follows as a user record. Claude Code heads it with this line.
+      if (!state.inTurn && typeof typed.content === 'string' && typed.content.trim()) {
+        state.wakeHeader = `⏰ _${typed.content.trim().replace(/[_*`\[\]]/g, '')}_`;
+      }
     } else if (typed.type === 'system' && typed.subtype === 'turn_duration') {
       // Claude Code closes every turn with this record — the ones it starts
       // itself too, and one cut short by an API error as well.
       if (!state.inTurn) {
         state.selfTurnOpen = false;
+        state.wakeHeader = undefined;
         void sendReply(state, closes);
       }
     }

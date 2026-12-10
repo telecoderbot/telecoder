@@ -13,9 +13,12 @@
  *
  * and, like it, runs the prompt once at once rather than waiting out the
  * first interval. On top of those it takes times of day and raw cron
- * (`/loop daily 9am …`), which run only when due. What it can't do is
- * Claude Code's rule 3, a /loop without an interval, where Claude picks when
- * to run again with ScheduleWakeup: that answers with how to give one.
+ * (`/loop daily 9am …`), which run only when due.
+ *
+ * Claude Code's rule 3, a /loop without an interval, is Claude Code's own:
+ * Claude runs the prompt and picks when to run it again with ScheduleWakeup.
+ * That goes to Claude Code as typed. The wake-up fires inside claude, and
+ * the monitor relay brings the turn it starts to the chat (watchForWakeup).
  */
 import type { Context } from 'grammy';
 import { Cron } from 'croner';
@@ -24,6 +27,7 @@ import { scheduler, HARD_LIMITS, type ScheduleSpec, type Schedule } from '../../
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
 import { EntityText, joinMessages, type EntityMessage } from '../../telegram/entities.js';
 import { replyFormatted, editCallbackMessage } from '../../telegram/send.js';
+import { deliverToClaudeCode } from './message.handler.js';
 
 /** Text with `inline code` spans and nothing else — the parser errors below are written that way. */
 function withCode(text: string): EntityMessage {
@@ -46,6 +50,7 @@ const USAGE: EntityMessage = (() => {
   for (const example of EXAMPLES) b.code(example).newline();
   b.code('/loop 0 9 * * * morning summary').add(' (raw cron)').newline(2);
   b.add('An interval runs the prompt once now, then every interval; a time of day waits for it.').newline(2);
+  b.code('/loop <prompt>').add(' with no interval is Claude Code\'s own: Claude runs it and picks when to run it again.').newline(2);
   b.bold('Options').add(' (append at the end):').newline();
   b.code('--max-runs N').add(' cap total runs (default 50, max 500)').newline();
   b.code('--label "..."').add(' short title shown in the run header').newline(2);
@@ -54,12 +59,6 @@ const USAGE: EntityMessage = (() => {
     + `${HARD_LIMITS.DEFAULT_MAX_RUNS} runs by default.`);
   return b.build();
 })();
-
-/** What /loop without an interval says: Claude Code's self-paced mode, which the chat can't have yet. */
-const NO_INTERVAL: EntityMessage = withCode(
-  'ℹ️ Without an interval, Claude Code\'s /loop lets Claude pick when to run again, which can\'t reach the chat yet. '
-  + 'Give one: `/loop 10m <prompt>` or `/loop <prompt> every 10m`.',
-);
 
 type ParsedWhen =
   | { kind: 'interval'; intervalMs: number; humanDescription: string }
@@ -329,7 +328,8 @@ export async function handleLoop(ctx: Context): Promise<void> {
   const { prompt: input, maxRuns, label } = extractOptions(stripped);
   const result = parseLoop(input);
   if ('noInterval' in result) {
-    await replyFormatted(ctx, NO_INTERVAL);
+    // Claude Code's self-paced /loop: Claude picks when to run it again.
+    await deliverToClaudeCode(ctx, `/loop ${stripped}`);
     return;
   }
   if ('error' in result) {

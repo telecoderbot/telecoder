@@ -36,7 +36,8 @@ import {
 // Side-effect import: registers /mcp/* IPC handlers that bridge the standalone
 // MCP subprocess back to bot-side state (Telegram API, session topic, …).
 import './mcp-bridge.js';
-import { onAsyncToolArmed, markTurnStart, markTurnEnd, markSelfTurnInterrupted, teardown as teardownMonitorRelay, relayPushNotification, classifyAsyncTool, movedToBackground, noteClaudeTaskId, onTaskStopped, type AsyncToolKind } from './monitor-relay.js';
+import { noteSessionCrons, forgetWakeups } from './session-wakeups.js';
+import { onAsyncToolArmed, watchForWakeup, markTurnStart, markTurnEnd, markSelfTurnInterrupted, teardown as teardownMonitorRelay, relayPushNotification, classifyAsyncTool, movedToBackground, noteClaudeTaskId, onTaskStopped, type AsyncToolKind } from './monitor-relay.js';
 import { relayUpdateBanner, scrapeUpdateBanner } from './update-banner-relay.js';
 import { gateToolCall, isPermissionGateEnabled, ALLOW_MARKER, DENY_MARKER_START, DENY_MARKER_END } from './permission-gate.js';
 import { sanitizeError } from '../utils/sanitize.js';
@@ -1532,11 +1533,11 @@ export class PtyProvider implements Provider {
       // the chat through the relay like any other (modal-relay.ts), tabs,
       // checkboxes and typed answers included.
       //
-      // CronCreate and ScheduleWakeup are blocked: their fires land inside
-      // claude's own process, as a prompt nobody sent, and never reach the
-      // Telegram chat. telecoder_loop / telecoder_schedule replace them and
-      // route fires through the bot. Set TELECODER_ALLOW_NATIVE_SCHEDULING=1
-      // to keep the built-ins enabled if you want to experiment.
+      // CronCreate is blocked: /loop with an interval, telecoder_loop and
+      // telecoder_schedule run on the bot's own scheduler, which outlives a
+      // restart. ScheduleWakeup, the self-paced /loop, is left on; see
+      // NATIVE_SCHEDULING_BLOCKED. TELECODER_ALLOW_NATIVE_SCHEDULING=1 keeps
+      // CronCreate on as well.
       //
       // RemoteTrigger is not on this list any more. It manages scheduled
       // tasks that run in Anthropic's cloud, which is all Claude Code's
@@ -1684,6 +1685,7 @@ export class PtyProvider implements Provider {
         // can't match to what it armed: left in place they'd count as running
         // for good.
         teardownMonitorRelay(sessionKey);
+        forgetWakeups(sessionKey);
       }
     });
 
@@ -3047,6 +3049,8 @@ export class PtyProvider implements Provider {
     // Stop any monitor relay tied to this session — the JSONL it was watching
     // belongs to a now-dead claudeSessionId; the next session gets a new one.
     teardownMonitorRelay(sessionKey);
+    // Its wake-ups died with it.
+    forgetWakeups(sessionKey);
   }
 
   /**
@@ -3426,6 +3430,14 @@ registerIpcHandler('/hook/postToolUse', (turn, body) => {
       noteClaudeTaskId(turn.sessionKey, toolUseId, claudeTaskId);
     }
   }
+  // Claude set a wake-up: the turn it starts comes to the chat like a turn a
+  // finished task starts (watchForWakeup).
+  if (toolName === 'ScheduleWakeup') {
+    const session = sessionManager.getSession(turn.sessionKey);
+    if (session?.claudeSessionId) {
+      watchForWakeup(turn.sessionKey, session.workingDirectory, session.claudeSessionId, !turn.selfStarted);
+    }
+  }
   // Claude stopped a task: no task-notification follows, so retire it here.
   if (toolName === 'TaskStop') {
     const claudeTaskId = String(toolInput.task_id ?? '');
@@ -3487,7 +3499,10 @@ registerIpcHandler('/hook/postToolUseFailure', (turn, body) => {
 // Stop fires when claude finishes responding. PtyProvider's onClaudeStop sets
 // stopReceived on the live pty session so end-of-turn detection switches to
 // the short settle window and stops requiring the input prompt to be visible.
-registerIpcHandler('/hook/stop', (turn) => {
+// Between our turns too, for the wake-ups still pending at the end of a turn
+// claude started itself (session-wakeups.ts); such a turn has no onClaudeStop.
+registerIpcHandler('/hook/stop', (turn, body) => {
+  noteSessionCrons(turn.sessionKey, body.session_crons);
   turn.onClaudeStop?.();
   return { ok: true };
-});
+}, { betweenTurns: true, quietWithoutTurn: true });

@@ -136,4 +136,12 @@ describe('sessionHasWork', () => {
     taskTracker.start(KEY, { taskId: 't1', description: 'watch logs', taskType: 'local_bash' });
     expect(sessionHasWork(KEY, 4242)).toBe(true);
   });
+  it('is true while a wake-up is still to fire, so a self-paced /loop goes on', async () => {
+    const { noteSessionCrons, forgetWakeups } = await import('../../src/claude/session-wakeups.js');
+    fake.children = [];
+    expect(sessionHasWork(KEY, 4242)).toBe(false);
+    noteSessionCrons(KEY, [{ id: 'f45aeabf', schedule: '4 12 * * *', recurring: false, prompt: '/loop check' }]);
+    expect(sessionHasWork(KEY, 4242)).toBe(true);
+    forgetWakeups(KEY);
+  });
 });

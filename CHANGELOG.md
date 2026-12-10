@@ -7,6 +7,18 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Added
 
+- **`/loop` without an interval.** In Claude Code, `/loop check the deploy`
+  lets Claude pick when to run the prompt again, with its `ScheduleWakeup`
+  tool. The bot blocked that tool, since a wake-up fires inside `claude` and
+  nothing brought the turn it starts to the chat, so `/loop` asked for an
+  interval instead. It now goes to Claude Code's own `/loop`. Each run comes
+  to the chat as a reply headed *⏰ Claude resuming /loop wakeup*, and a run
+  with nothing to say posts nothing. The idle reaper, the memory guard and
+  `/botrebuild`'s "when idle" leave a `claude` with a wake-up pending alone;
+  a restart of the bot still ends the loop. `CronCreate` stays blocked:
+  `/loop` with an interval runs on the bot's scheduler, which outlives a
+  restart.
+
 - **Forwarded messages go to Claude as one.** Forwarding several messages
   sent each as a prompt of its own, with nothing saying they were forwarded
   or by whom, and the comment typed in the forward box went first, alone.

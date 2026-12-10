@@ -30,7 +30,7 @@ Every command TeleCoder registers. `/commands` lists them in Telegram, and Teleg
 | `/tree` | Draw the conversation's branch tree; tap a point to carry on that branch or branch from it, in this chat. A branch from another chat or bot carries on as a copy |
 | `/branchaccept` | Accept a pending branch from another bot |
 | `/branchdecline` | Discard a pending branch without loading it |
-| `/loop <interval> <prompt>` | Run a prompt in this thread now and then on an interval, as Claude Code's `/loop` does: `/loop 5m <prompt>` or `/loop <prompt> every 20m`. Also `daily 9am`, `weekdays 9:30am`, `mon,fri 17:00` or raw cron, which wait until due, and `--max-runs N` (default 50) and `--label "..."`. At least a minute apart, 10 per thread. Without an interval, where Claude Code lets Claude pick when to run again, it says how to give one. `/proactive` is the same command, as in Claude Code |
+| `/loop <interval> <prompt>` | Run a prompt in this thread now and then on an interval, as Claude Code's `/loop` does: `/loop 5m <prompt>` or `/loop <prompt> every 20m`. Also `daily 9am`, `weekdays 9:30am`, `mon,fri 17:00` or raw cron, which wait until due, and `--max-runs N` (default 50) and `--label "..."`. At least a minute apart, 10 per thread. Without an interval it is Claude Code's own `/loop`: Claude runs the prompt and picks when to run it again, and each run comes to the chat. `/proactive` is the same command, as in Claude Code |
 | `/loops` | List this thread's loops, including finished ones, with a button to stop each |
 | `/terminal` | The `claude --resume … --fork-session` command to carry on this session in a terminal, while the chat keeps the original — admin-only |
 

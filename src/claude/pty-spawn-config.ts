@@ -41,12 +41,18 @@ export const SESSION_END_MATCHER = 'clear|resume';
 export const SESSION_START_MATCHER = 'clear|resume|fork';
 
 /**
- * Claude Code's scheduling tools a pty starts without: both fire inside the
- * claude process, as a prompt nobody sent, where the chat never hears of it.
- * RemoteTrigger is not one of them. It manages tasks that run in Anthropic's
+ * Claude Code's scheduling tools a pty starts without. CronCreate's jobs fire
+ * inside the claude process, and the bot's own /loop and telecoder_loop do
+ * the same on a scheduler that outlives a restart.
+ *
+ * ScheduleWakeup is not on the list: it is Claude Code's self-paced /loop,
+ * which the bot has nothing in place of. Its wake-up starts a turn the
+ * monitor relay brings to the chat (watchForWakeup), and the idle reaper
+ * leaves a claude alone while one is pending (session-wakeups.ts).
+ * RemoteTrigger isn't either. It manages tasks that run in Anthropic's
  * cloud, for Claude Code's /schedule.
  */
-export const NATIVE_SCHEDULING_BLOCKED = ['CronCreate', 'ScheduleWakeup'];
+export const NATIVE_SCHEDULING_BLOCKED = ['CronCreate'];
 
 /** What claude is told when the PreToolUse hook gets no verdict from the bot. */
 export const GATE_UNREACHABLE_REASON = 'TeleCoder permission gate unreachable — tool blocked';
@@ -246,7 +252,7 @@ export function buildMcpToolsSystemPromptNote(): string {
     '- mcp__telecoder-tools__telecoder_ask_user — ask the user a multiple-choice question via a Telegram inline keyboard (2-8 options). Pauses until the user taps a button or sends their own answer as a message. Several questions at once go in one call as `questions` (2-4): one form the user steps through, can revise, and submits. The built-in AskUserQuestion works here too: its dialog reaches the user as Telegram buttons, and a message from them answers in their own words. Use whichever fits the question; this one takes up to 8 options.',
     '- mcp__telecoder-tools__telecoder_poll_user — like ask_user but uses a Telegram poll. Pick this when multiple chat members should vote, when you want visible vote counts, or when you need multi-select. 2-10 options, non-anonymous, resolves on the first vote.',
     '- mcp__telecoder-tools__telecoder_request_secret — get a secret (API key, token, password) from the user without it entering this conversation: they send it in Telegram, the bot deletes their message, and your `command` gets it in $SECRET and on stdin. You get the exit code and the output with the secret blanked out. Use it whenever a task needs a credential from the user. Never ask them to paste one into the chat or to run a `!` command for it, and don\'t send them to a terminal over SSH. For a long-lived Claude token (CLAUDE_CODE_OAUTH_TOKEN), set source "claude-setup-token": the bot runs `claude setup-token` here and walks them through signing in from their phone.',
-    '- mcp__telecoder-tools__telecoder_loop — schedule a prompt to re-fire on a fixed interval (min 60s). Use for periodic polling / "every N minutes do X" tasks. Prefer this over the built-in CronCreate or ScheduleWakeup — those don\'t reach back into Telegram. The user sees each fire as a "🔔 Scheduled" message.',
+    '- mcp__telecoder-tools__telecoder_loop — schedule a prompt to re-fire on a fixed interval (min 60s). Use for periodic polling / "every N minutes do X" tasks. Prefer this over the built-in CronCreate, which isn\'t available here. The user sees each fire as a "🔔 Scheduled" message.',
     '- mcp__telecoder-tools__telecoder_schedule — schedule a prompt on a 5-field cron expression (e.g. "0 9 * * *" for daily 9am). Use for time-of-day tasks (morning summary, end-of-day report). Same Telegram-visible behavior as telecoder_loop.',
     '- mcp__telecoder-tools__telecoder_list_schedules — list active schedules in this chat (id, cadence, runs, prompt preview). Call before creating a new schedule to check for duplicates, or to find an id to cancel.',
     '- mcp__telecoder-tools__telecoder_cancel_schedule — remove a scheduled task by id.',
@@ -257,7 +263,7 @@ export function buildMcpToolsSystemPromptNote(): string {
   // the model confidently uses these tools when they're the right fit.
   tools.push('- Async built-ins (Monitor, `Bash(run_in_background=true)`, `Task`/`Agent`) — supported in TeleCoder. Task-notifications that fire between user turns are relayed to Telegram with a "📡 Monitor — ...", "⚙️ Backgrounded: ...", or "🤖 Subagent started: ..." header, paired with the actual event payload and your response. Use these freely for "watch X", "run X in background while continuing", or "delegate Y to a subagent" tasks.');
   tools.push('- PushNotification (built-in) — supported in TeleCoder. The message text is relayed to Telegram as "🔔 <message>". Use the normal rules: only when the user might have walked away and there\'s something they\'d act on now.');
-  tools.push('- For scheduled/recurring tasks, prefer telecoder_loop / telecoder_schedule over the built-in CronCreate / ScheduleWakeup — those don\'t reach back into Telegram. Cloud scheduled tasks are another thing and work as in any Claude Code session: /schedule and RemoteTrigger manage tasks that run on Anthropic\'s servers, whose runs don\'t report to this chat.');
+  tools.push('- For scheduled/recurring tasks on a fixed interval or time of day, use telecoder_loop / telecoder_schedule. ScheduleWakeup (Claude Code\'s self-paced /loop) works as in a terminal: the turn a wake-up starts is relayed to Telegram, and the session is kept running until it fires. Cloud scheduled tasks are another thing and work as in any Claude Code session: /schedule and RemoteTrigger manage tasks that run on Anthropic\'s servers, whose runs don\'t report to this chat.');
   tools.push('- mcp__telecoder-tools__telecoder_set_topic — update the conversation topic shown in the footer under each reply and as the thread\'s name. Call proactively when the topic of work shifts. Empty string clears it. Keep topics 1-4 words.');
   return [
     'You have access to TeleCoder-specific MCP tools listed below. They are loaded lazily — call them directly when relevant; do not try to reproduce their behavior with WebFetch/Bash.',

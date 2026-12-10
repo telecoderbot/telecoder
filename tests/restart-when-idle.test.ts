@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { describeWork } from '../src/restart-when-idle.js';
 
-const IDLE = { updates: 0, turns: 0, selfStartedTurn: false, backgroundTasks: 0, backgroundShells: 0, topicCalls: 0, threadRenames: 0 };
+const IDLE = { updates: 0, turns: 0, selfStartedTurn: false, backgroundTasks: 0, backgroundShells: 0, pendingWakeups: 0, topicCalls: 0, threadRenames: 0 };
 
 describe('describeWork', () => {
   it('is null when nothing is left to finish', () => {
@@ -22,6 +22,11 @@ describe('describeWork', () => {
       .toBe('answering a background task, 2 background tasks');
     expect(describeWork({ ...IDLE, turns: 1, backgroundTasks: 1 }))
       .toBe('1 turn running, 1 background task');
+  });
+
+  it('names a /loop waiting to run again, which a restart would end', () => {
+    expect(describeWork({ ...IDLE, pendingWakeups: 1 })).toBe('1 /loop waiting to run again');
+    expect(describeWork({ ...IDLE, pendingWakeups: 2 })).toBe('2 /loops waiting to run again');
   });
 
   it('names a background shell command, a topic being named and a thread rename still to make', () => {

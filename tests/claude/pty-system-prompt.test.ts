@@ -36,13 +36,13 @@ describe('buildPtySystemPromptNote', () => {
 		expect(buildPtySystemPromptNote()).not.toMatch(/destructive|irreversible|before running/i);
 	});
 
-	it('steers away from the scheduling tools that fire in the process, and not from cloud tasks', () => {
-		// RemoteTrigger was once blocked and named beside the other two, which
-		// left Claude Code's /schedule with no tool to work with. A cloud task
-		// runs on Anthropic's servers either way.
+	it('blocks only CronCreate, and says ScheduleWakeup and cloud tasks work', () => {
+		// RemoteTrigger was once blocked, which left Claude Code's /schedule
+		// with no tool to work with, and ScheduleWakeup, which left its
+		// self-paced /loop with none. Both work now.
 		const steer = buildMcpToolsSystemPromptNote().split('\n').find((line) => line.includes('RemoteTrigger'));
-		expect(steer).toContain('over the built-in CronCreate / ScheduleWakeup —');
+		expect(steer).toContain('ScheduleWakeup (Claude Code\'s self-paced /loop) works as in a terminal');
 		expect(steer).toContain('/schedule and RemoteTrigger manage tasks that run on Anthropic');
-		expect(NATIVE_SCHEDULING_BLOCKED).toEqual(['CronCreate', 'ScheduleWakeup']);
+		expect(NATIVE_SCHEDULING_BLOCKED).toEqual(['CronCreate']);
 	});
 });

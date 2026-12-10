@@ -14,8 +14,9 @@
  * prompt cache it would have hit has expired by then anyway.
  *
  * Idle means nothing would be lost: no turn, whoever started it; no
- * background task, Monitor or subagent still to report back; and no shell
- * Claude left running in the background, which would die with its claude.
+ * background task, Monitor or subagent still to report back; no wake-up
+ * still to fire (a self-paced /loop); and no shell Claude left running in the
+ * background, which would die with its claude.
  */
 
 import { config } from '../config.js';
@@ -24,6 +25,7 @@ import { taskTracker } from '../telegram/task-tracker.js';
 import { describeProcess, getDirectChildren } from '../utils/proc-children.js';
 import { isProcessing } from './request-queue.js';
 import { closeStaleSelfTurns, hasSelfStartedTurn } from './monitor-relay.js';
+import { hasPendingWakeup } from './session-wakeups.js';
 
 const SWEEP_MS = 5 * 60_000;
 
@@ -52,6 +54,7 @@ export function sessionHasWork(sessionKey: string, claudePid: number): boolean {
     || hasSelfStartedTurn(sessionKey)
     || taskTracker.getBackgroundedCount(sessionKey) > 0
     || taskTracker.hasActiveMonitor(sessionKey)
+    || hasPendingWakeup(sessionKey)
     || hasBashToolShell(claudePid);
 }
 

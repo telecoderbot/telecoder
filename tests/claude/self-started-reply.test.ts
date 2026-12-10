@@ -86,6 +86,7 @@ const STATUS_LINE = '(status line)';
 const {
   setMonitorRelayBot,
   onAsyncToolArmed,
+  watchForWakeup,
   markTurnStart,
   markTurnEnd,
   markSelfTurnInterrupted,
@@ -722,5 +723,73 @@ describe('the status line under a turn claude started itself', () => {
     release();
     await waiting;
     expect(fx.chat).toEqual([LONG_ANSWER, STATUS_LINE]);
+  });
+});
+
+/**
+ * A wake-up firing, as 2.1.332 logs it: the line Claude Code heads the turn
+ * with, then the prompt it set, as a user record of its own.
+ */
+function wakeupFires(): object[] {
+  return [
+    { type: 'system', subtype: 'scheduled_task_fire', content: 'Claude resuming /loop wakeup (Dec 10 12:06pm)', taskKind: 'loop', cronKind: 'loop' },
+    {
+      type: 'user',
+      wakeupSource: 'loop_wakeup',
+      message: { role: 'user', content: '<command-message>loop</command-message>\n<command-name>/loop</command-name>\n<command-args>check the deploy</command-args>' },
+    },
+  ];
+}
+
+describe('a turn a wake-up starts (the self-paced /loop)', () => {
+  /** ScheduleWakeup was called in a turn of TeleCoder's, which then ended. */
+  function wakeupSetInOurTurn(): void {
+    watchForWakeup(SESSION_KEY, CWD, SESSION_ID, true);
+    markTurnEnd(SESSION_KEY);
+  }
+
+  it('comes to the chat headed by the line Claude Code shows, with the status line under it', async () => {
+    wakeupSetInOurTurn();
+    append(...wakeupFires(), ...toolRoundTrip('toolu_02'), prose('The deploy is green. Next look in 20 minutes.'), TURN_CLOSED);
+
+    await vi.waitFor(() => expect(fx.statusLines).toHaveLength(1), WAIT);
+    expect(fx.replies.map((r) => r.text)).toEqual([
+      '⏰ _Claude resuming /loop wakeup (Dec 10 12:06pm)_\n\nThe deploy is green. Next look in 20 minutes.',
+    ]);
+    expect(fx.chat.at(-1)).toBe(STATUS_LINE);
+  });
+
+  it('holds a message back while it runs, as any turn claude started itself', async () => {
+    wakeupSetInOurTurn();
+    append(...wakeupFires());
+    await vi.waitFor(() => expect(hasSelfStartedTurn(SESSION_KEY)).toBe(true), WAIT);
+    append(prose('Still red.'), TURN_CLOSED);
+    await vi.waitFor(() => expect(hasSelfStartedTurn(SESSION_KEY)).toBe(false), WAIT);
+  });
+
+  it('posts nothing for a pass that wrote nothing', async () => {
+    wakeupSetInOurTurn();
+    append(...wakeupFires(), ...toolRoundTrip('toolu_02'), TURN_CLOSED);
+    await vi.waitFor(() => expect(hasSelfStartedTurn(SESSION_KEY)).toBe(false), WAIT);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fx.chat).toEqual([]);
+  });
+
+  it('heads only the turn the wake-up started, not the next one claude starts', async () => {
+    wakeupSetInOurTurn();
+    append(...wakeupFires(), TURN_CLOSED);
+    await vi.waitFor(() => expect(hasSelfStartedTurn(SESSION_KEY)).toBe(false), WAIT);
+    onAsyncToolArmed('subagent', SESSION_KEY, CWD, SESSION_ID, 'review the diff', 'toolu_09');
+    append(completion('toolu_09'), prose('Review is back.'), TURN_CLOSED);
+    await vi.waitFor(() => expect(fx.replies).toHaveLength(1), WAIT);
+    expect(fx.replies[0]!.text).toBe('Review is back.');
+  });
+
+  it('is watched for when the wake-up was set in a turn claude started itself', async () => {
+    // No turn of TeleCoder's to end: the relay starts out between turns.
+    watchForWakeup(SESSION_KEY, CWD, SESSION_ID, false);
+    append(...wakeupFires(), prose('Second pass done.'), TURN_CLOSED);
+    await vi.waitFor(() => expect(fx.replies).toHaveLength(1), WAIT);
+    expect(fx.replies[0]!.text).toContain('Second pass done.');
   });
 });
