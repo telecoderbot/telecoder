@@ -316,24 +316,26 @@ export async function handleLoop(ctx: Context): Promise<void> {
     return;
   }
 
-  // Session required so the loop can resume into a real project later.
-  const session = sessionManager.getSession(sessionKey)
-    ?? sessionManager.getOrRestoreSession(sessionKey).session;
-  if (!session) {
-    await replyFormatted(ctx, withCode('⚠️ No project set. Use `/dir` or `/resume` first, then start the loop.'));
-    return;
-  }
-
   // Split off options first so they don't get eaten by the parser.
   const { prompt: input, maxRuns, label } = extractOptions(stripped);
   const result = parseLoop(input);
   if ('noInterval' in result) {
-    // Claude Code's self-paced /loop: Claude picks when to run it again.
+    // Claude Code's self-paced /loop: Claude picks when to run it again. It
+    // goes in as a message would, so it starts a conversation where a message
+    // would (a fresh chat on a home-project bot included).
     await deliverToClaudeCode(ctx, `/loop ${stripped}`);
     return;
   }
   if ('error' in result) {
     await replyFormatted(ctx, joinMessages([withCode(`❌ ${result.error}`), USAGE]));
+    return;
+  }
+
+  // Session required so the loop can resume into a real project later.
+  const session = sessionManager.getSession(sessionKey)
+    ?? sessionManager.getOrRestoreSession(sessionKey).session;
+  if (!session) {
+    await replyFormatted(ctx, withCode('⚠️ No project set. Use `/dir` or `/resume` first, then start the loop.'));
     return;
   }
   const { parsed, prompt, runNow } = result;

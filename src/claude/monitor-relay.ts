@@ -118,8 +118,7 @@ interface TaskNotification {
 
 function parseTaskNotification(rec: { origin?: { kind?: string }; message?: { content?: unknown } }): TaskNotification | null {
   // origin.kind is the cleanest discriminator when the field is present;
-  // fall back to scanning for the wrapper tag in older records that don't
-  // carry it.
+  // fall back to the wrapper tag in older records that don't carry it.
   const isNotif = rec.origin?.kind === 'task-notification';
   const content = rec.message?.content;
   let text: string;
@@ -137,7 +136,10 @@ function parseTaskNotification(rec: { origin?: { kind?: string }; message?: { co
     return null;
   }
 
-  if (!isNotif && !text.includes('<task-notification>')) return null;
+  // The tag has to open the text: a prompt that only mentions it (Claude
+  // Code's /loop instructions do, so every wake-up's turn would read as a
+  // monitor firing) isn't one.
+  if (!isNotif && !text.trimStart().startsWith('<task-notification>')) return null;
 
   const taskIdMatch = text.match(/<task-id>([^<]*)<\/task-id>/);
   const toolUseIdMatch = text.match(/<tool-use-id>([^<]*)<\/tool-use-id>/);

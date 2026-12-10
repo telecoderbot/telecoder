@@ -738,6 +738,11 @@ function wakeupFires(): object[] {
       wakeupSource: 'loop_wakeup',
       message: { role: 'user', content: '<command-message>loop</command-message>\n<command-name>/loop</command-name>\n<command-args>check the deploy</command-args>' },
     },
+    // The /loop skill's text, which names the task-notification tag.
+    {
+      type: 'user',
+      message: { role: 'user', content: [{ type: 'text', text: '# /loop\n\nIts events arrive as `<task-notification>` messages and wake this loop immediately.' }] },
+    },
   ];
 }
 
@@ -757,6 +762,8 @@ describe('a turn a wake-up starts (the self-paced /loop)', () => {
       '⏰ _Claude resuming /loop wakeup (Dec 10 12:06pm)_\n\nThe deploy is green. Next look in 20 minutes.',
     ]);
     expect(fx.chat.at(-1)).toBe(STATUS_LINE);
+    // The /loop text's mention of <task-notification> isn't a monitor firing.
+    expect(cardTexts).toEqual([]);
   });
 
   it('holds a message back while it runs, as any turn claude started itself', async () => {
