@@ -167,16 +167,21 @@ const STOP_WAIT_MS = 15_000;
  */
 const STREAM_TICK_MS = 500;
 /**
- * Absolute wall-clock cap for a single turn — safety net for a genuinely
- * wedged pty. Substantive investigative turns (multi-step Bash, deep code
- * reads) can legitimately run several minutes; the default (2 h, via
- * CLAUDE_PTY_HARD_TIMEOUT_MS) is long enough to let those finish while still
- * being a sane upper bound. Raise the env var for unusually long turns. Note
- * that the inflight gate and bullet-count gate already prevent the
- * *idle-fallback* from firing prematurely — this timer only fires if neither
- * Stop nor any other resolve path triggers for the full duration.
+ * When a turn that hasn't ended is looked at again — the backstop for an end
+ * the bot missed. Stop and the idle path end every turn that does end; this
+ * catches the one neither did (lost hooks, say), so the chat's queue isn't
+ * held behind it forever.
+ *
+ * It is not a limit on how long Claude may work. A terminal has none, and a
+ * turn that is plainly still going — the spinner and the interrupt hint on
+ * screen — is given another TURN_RECHECK_MS each time, however long it runs.
+ * Failing it instead left claude working with nothing listening: a two-hour
+ * walkthrough with a user had its questions still reaching the chat through
+ * telecoder_ask_user, and its closing answer would have gone nowhere. Only a
+ * turn past the cap with claude not working is failed.
  */
 const MAX_TURN_MS = config.CLAUDE_PTY_HARD_TIMEOUT_MS;
+const TURN_RECHECK_MS = 5 * 60_000;
 const STARTUP_MAX_MS = 15_000;
 /**
  * Readiness thresholds for the first turn on a pty spawned with `--resume`.
@@ -1953,14 +1958,27 @@ export class PtyProvider implements Provider {
       session.endOfTurnRejector = reject;
       session.idleTimer = setTimeout(() => this._checkEndOfTurn(session), IDLE_MS);
       this._watchForDialog(session, resolve);
-      session.hardTimer = setTimeout(() => {
-        if (session.endOfTurnRejector) {
-          const r = session.endOfTurnRejector;
-          session.endOfTurnResolver = null;
-          session.endOfTurnRejector = null;
-          r(new Error(`turn exceeded ${MAX_TURN_MS}ms`));
+      const startedAt = Date.now();
+      let extended = false;
+      const pastCap = () => {
+        if (!session.endOfTurnRejector) return;
+        if (isGenerating(this._getScreenText(session))) {
+          if (!extended) {
+            extended = true;
+            console.log(
+              `[PtyProvider] ${session.claudeSessionId}: turn past ${MAX_TURN_MS}ms and claude still working — `
+              + `keeping it, checking again every ${TURN_RECHECK_MS}ms`,
+            );
+          }
+          session.hardTimer = setTimeout(pastCap, TURN_RECHECK_MS);
+          return;
         }
-      }, MAX_TURN_MS);
+        const r = session.endOfTurnRejector;
+        session.endOfTurnResolver = null;
+        session.endOfTurnRejector = null;
+        r(new Error(`turn exceeded ${Date.now() - startedAt}ms with claude no longer working`));
+      };
+      session.hardTimer = setTimeout(pastCap, MAX_TURN_MS);
     });
   }
 

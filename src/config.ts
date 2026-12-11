@@ -290,10 +290,10 @@ const envSchema = z.object({
     .string()
     .default('700')
     .transform((val) => parseInt(val, 10)),
-  // Absolute wall-clock cap for a single PTY turn (ms). The turn is killed
-  // with a "turn exceeded" error if it runs longer. Default 2 h — long
-  // enough for genuinely intensive multi-step work; raise it if you regularly
-  // hit the cap on legitimately long turns.
+  // When a PTY turn that hasn't ended is checked on (ms): a backstop for an
+  // end the bot missed, not a limit on how long Claude may work. Past it, a
+  // turn with Claude still working is checked again every 5 minutes; one with
+  // Claude no longer working is ended with a "turn exceeded" error. Default 2 h.
   CLAUDE_PTY_HARD_TIMEOUT_MS: z
     .string()
     .default('7200000')

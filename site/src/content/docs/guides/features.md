@@ -142,8 +142,9 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
 
 ## Reliability
 
-- A turn that runs longer than two hours is ended with a "turn exceeded" error
-  (`CLAUDE_PTY_HARD_TIMEOUT_MS`), and `/cancel` stops a turn at any point
+- No limit on how long a turn runs, as in a terminal: `/cancel` stops one at any point. A turn
+  the bot never saw end, with Claude no longer working, is ended after two hours
+  (`CLAUDE_PTY_HARD_TIMEOUT_MS`) so the chat isn't held up behind it
 - A memory guard: a message, photo, file or voice note that would start a new `claude` on
   a machine short of memory ends the idle claudes first, and asks before starting when that isn't enough: start
   anyway, end the longest-idle claude, check again, wait for room, or drop the message.
