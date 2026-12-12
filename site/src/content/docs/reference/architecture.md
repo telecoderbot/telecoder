@@ -43,7 +43,7 @@ Telegram ⇄ grammY bot ⇄ provider router ─┬─ claude: the CLI in a pty �
 | `tests/` | Vitest suite, mirroring `src/` |
 | `scripts/` | Bot control and shared-bot account setup |
 | `site/` | The website and these docs (Astro + Starlight); `npm run build` there checks the Commands page against `src/bot/bot.ts` |
-| `docs/` | The old single-page website, [PTY design notes](https://github.com/telecoderbot/telecoder/blob/main/docs/design/pty-provider.md), [example charter](https://github.com/telecoderbot/telecoder/blob/main/docs/CHARTER.example.md) |
+| `docs/` | [PTY design notes](https://github.com/telecoderbot/telecoder/blob/main/docs/design/pty-provider.md), [example charter](https://github.com/telecoderbot/telecoder/blob/main/docs/CHARTER.example.md) |
 | `prototypes/pty/` | The prototype that came before the PTY provider |
 
 ---
