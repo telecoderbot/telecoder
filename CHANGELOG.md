@@ -5,6 +5,16 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ## Unreleased
 
+## [1.4.0] — 2026-12-12
+
+Upgrading from 1.3.0: plan mode now asks before an edit, as it does in a
+terminal. Only a chat in bypass starts `claude` with
+`--dangerously-skip-permissions`, so a chat moving into bypass or out of it
+gets a new `claude` at its next message, which resumes the conversation.
+`/btw` is Claude Code's own and answers without running tools. The quick
+Haiku calls run `CLAUDE_BIN` like the chats, so `CLAUDE_USE_BUNDLED_EXECUTABLE`
+can go; startup says so if it is still set.
+
 ### Added
 
 - **`/loop` without an interval.** In Claude Code, `/loop check the deploy`
@@ -68,6 +78,15 @@ reasoning — the commit bodies are the long form, this is the index.
   choices* shows the plan's buttons again.
 
 ### Fixed
+
+- **A turn Claude is still working on outlives the two-hour cap.**
+  `CLAUDE_PTY_HARD_TIMEOUT_MS` failed any turn still open after two hours
+  without stopping `claude`, so a long task kept working while the bot had
+  stopped listening, and its closing answer had nowhere to go. The cap is a
+  backstop for a turn end the bot missed, not a limit on how long Claude may
+  work. Past it, a turn whose screen shows Claude still working is checked
+  again every 5 minutes, and only one where Claude has stopped is failed.
+  ([e43d210](https://github.com/telecoderbot/telecoder/commit/e43d210))
 
 - **Plan mode stops edits, as in a terminal.** Every chat's `claude` was
   started with `--dangerously-skip-permissions`, so that `/mode bypass` was a

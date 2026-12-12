@@ -1,6 +1,6 @@
 {
   "name": "telecoder",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Claude Code from Telegram: a self-hosted bot that drives the Claude Code agent on your own machine",
   "type": "module",
   "main": "dist/index.js",
