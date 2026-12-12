@@ -113,6 +113,27 @@ Linux the service doesn't restart in a loop. Fix the `.env`, then:
 telecoder service restart
 ```
 
+## Chats act oddly after a Claude Code update
+
+TeleCoder reads Claude Code's screen, so a new release that redraws a dialog or a footer
+can leave the bot misreading it: a question that never reaches the chat, a turn that seems
+to hang, a mode that won't switch. Most releases change nothing the bot reads, but check
+which one you're on. `telecoder doctor` and `/botstatus` show the installed version next to
+the one TeleCoder was last tested with.
+
+If the trouble started with a newer version, point the bot at the one before it while a
+fix is on its way. The native installer keeps recent versions side by side:
+
+```bash
+ls ~/.local/share/claude/versions/
+```
+
+Set `CLAUDE_BIN` in the `.env` to one of them, for example
+`CLAUDE_BIN=~/.local/share/claude/versions/2.1.332`, and restart with
+`telecoder service restart`. Please [open an issue](https://github.com/telecoderbot/telecoder/issues)
+with the version and what went wrong, so the fix can land for everyone. Remove the line
+again once a TeleCoder update supports the new release.
+
 ## Still stuck?
 
 See [where to ask](index.md).

@@ -21,6 +21,11 @@ the [Quick Start](README.md#quick-start).
 the working tree, with a real Claude behind it. They need the maintainer's test account and
 bot, so they run locally, not in CI.
 
+After a Claude Code release, `npm run tui:capture` records the screens the bot reads from
+the installed CLI into `tests/claude/fixtures/tui/`, and `npm test` shows what the release
+moved. It needs a logged-in `claude`; see
+[After a Claude Code update](site/src/content/docs/reference/architecture.md#after-a-claude-code-update).
+
 ## Before you open a pull request
 
 - `npm run typecheck`, `npm test` and `npm run build` pass (CI runs the same three)

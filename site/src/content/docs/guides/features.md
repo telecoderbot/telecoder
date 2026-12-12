@@ -217,7 +217,9 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
 - `telecoder init`, a wizard that checks the bot token, learns your user ID and writes the
   config
 - `telecoder service install` for a systemd user service on Linux or a LaunchAgent on macOS
-- `telecoder doctor` checks Node, the `claude` CLI and its login, and the config
+- `telecoder doctor` checks Node, the `claude` CLI and its login, and the config, and says
+  whether the installed Claude Code is the version TeleCoder was tested with (so does
+  `/botstatus`)
 - `telecoder watch` shows the live Claude Code screen behind a chat in your terminal,
   read-only
 - [Install and run](../start/install.md) and [the CLI reference](../reference/cli.md)

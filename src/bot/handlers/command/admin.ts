@@ -50,6 +50,7 @@ import {
   installLatestGlobally,
   updateCommand,
 } from '../../../utils/npm-version.js';
+import { describeClaudeVersion } from '../../../claude/tested-cli-version.js';
 
 /** Write the reload marker so autoResumeAfterReload picks up sessions on restart. */
 export function writeReloadMarker(): void {
@@ -139,7 +140,7 @@ export async function handleBotUpdate(ctx: Context): Promise<void> {
   }
   const version = await getClaudeVersion();
   const prompt = version
-    ? `⬆️ Update Claude Code? (currently ${version})`
+    ? `⬆️ Update Claude Code? (currently ${describeClaudeVersion(version)})`
     : '⬆️ Update Claude Code?';
   await ctx.reply(prompt, {
     reply_markup: {
@@ -218,7 +219,7 @@ async function offerPackageUpdate(ctx: Context): Promise<void> {
     '⬆️ What should be updated?',
     '',
     `TeleCoder: ${describeNpmCheck(check, runner)}`,
-    `Claude Code: ${claudeVersion ? `currently ${claudeVersion}` : 'version unknown'}`,
+    `Claude Code: ${claudeVersion ? `currently ${describeClaudeVersion(claudeVersion)}` : 'version unknown'}`,
   ];
   // Only a global install can replace itself: npx and a local install are
   // updated from wherever they were started.
@@ -302,7 +303,7 @@ export async function handleBotStatus(ctx: Context): Promise<void> {
 
   // The uptime above is this worker's, and a worker that restarted an hour ago
   // says nothing about the process it restarted inside.
-  const warning = await staleLauncherWarning();
+  const [warning, claudeVersion] = await Promise.all([staleLauncherWarning(), getClaudeVersion()]);
   const build = describeRunningBuild();
 
   const msg = new EntityText().add('🟢 ').bold(`${config.BOT_NAME} is running`).newline(2);
@@ -320,6 +321,7 @@ export async function handleBotStatus(ctx: Context): Promise<void> {
   const claudes = getPtyProvider().describeSessions();
   const generating = claudes.filter((s) => s.generating).length;
   field('Claude processes', claudes.length === 0 ? 'none' : `${claudes.length} (${generating} generating)`).newline();
+  if (claudeVersion) field('Claude Code', describeClaudeVersion(claudeVersion)).newline();
   field('Model', model);
   if (warning) msg.newline(2).add(warning);
 

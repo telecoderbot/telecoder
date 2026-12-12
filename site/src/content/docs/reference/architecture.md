@@ -40,7 +40,7 @@ Telegram ⇄ grammY bot ⇄ provider router ─┬─ claude: the CLI in a pty �
 | `src/startup/` | Restoring chats after a restart |
 | `src/audio/` | Voice-note transcription |
 | `src/utils/` | Shared helpers, including download, path and error sanitizing |
-| `tests/` | Vitest suite, mirroring `src/` |
+| `tests/` | Vitest suite, mirroring `src/`; `tests/claude/fixtures/tui/` holds screens recorded from a real Claude Code |
 | `scripts/` | Bot control and shared-bot account setup |
 | `site/` | The website and these docs (Astro + Starlight); `npm run build` there checks the Commands page against `src/bot/bot.ts` |
 | `docs/` | [PTY design notes](https://github.com/telecoderbot/telecoder/blob/main/docs/design/pty-provider.md), [example charter](https://github.com/telecoderbot/telecoder/blob/main/docs/CHARTER.example.md) |
@@ -59,6 +59,17 @@ npm run typecheck      # Type check only
 npm run build          # Compile to dist/
 npm start              # Run compiled build
 ```
+
+### After a Claude Code update
+
+The bot reads Claude Code's terminal, so its screen readers are tested against screens a
+real `claude` drew: `npm run tui:capture` drives the installed CLI through the input box,
+the modes, a permission prompt, a running command, plan approval, `AskUserQuestion`,
+`/model`, `/btw` and `/tasks`, and records each screen under `tests/claude/fixtures/tui/`.
+`tests/claude/tui-fixtures.test.ts` replays them into a headless terminal and runs the
+readers on them. After a CLI release, capture, run the tests, fix what fails, then raise
+`TESTED_CLAUDE_VERSION` in `src/claude/tested-cli-version.ts`; a test holds it to the
+fixtures. A capture runs on Haiku and takes a few minutes.
 
 CI runs the type check, tests and build on every push. See [CONTRIBUTING.md](https://github.com/telecoderbot/telecoder/blob/main/CONTRIBUTING.md).
 

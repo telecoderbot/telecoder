@@ -16,17 +16,18 @@ ends. Next, in order:
 - Name or pin a point when branching from it
 - Zoom into a subtree, for trees too large to fit on a phone screen
 
-### 2. Make the PTY transport sturdier across CLI updates (8–12 h)
+### 2. Make the PTY transport sturdier across CLI updates (4–6 h left)
 
 The PTY transport reads the Claude Code TUI, so a CLI release can change what it sees.
 Recent examples are a new fullscreen renderer and a change in which settings files the
-CLI reads.
+CLI reads. Done: screens recorded from a real CLI with tests on them (`npm run
+tui:capture`), and `telecoder doctor`, `/botstatus` and `/botupdate` naming the version
+last tested. Left:
 
-- Commit the live TUI probe harness, which runs the real PTY provider against a real
-  `claude` with Telegram stubbed
-- Refresh TUI fixtures from a current CLI, so a change shows up as a failing test instead
-  of odd behaviour in chat
-- Report clearly when the installed CLI is newer than the last version tested
+- Commit the live TUI probe harness, which runs the real PTY provider (not only its
+  readers) against a real `claude` with Telegram stubbed
+- More recorded screens: `/rewind`, `/permissions`' tabs, a dialog with a text field,
+  `/resume`, and the trust and bypass warnings
 
 ## After that
 

@@ -58,7 +58,8 @@ runs every bot in it ([Multiple bots](../guides/multiple-bots.md)).
 
 Checks Node, the TeleCoder install, the config (`.env` or `instances.json`, tokens, allowed
 users), the `claude` CLI and its login, and whether `node-pty` loads, and says how to fix
-what's wrong. It writes nothing. It exits 1 if something must be fixed first.
+what's wrong. Next to the `claude` version it says whether that's the version TeleCoder was
+tested with, a newer one, or an older one, which warns. It writes nothing. It exits 1 if something must be fixed first.
 
 - `--live`: also check each bot token with Telegram, through the proxy when one is set
   (`TELEGRAM_PROXY_URL` in [Configuration](configuration.md))

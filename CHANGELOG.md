@@ -5,6 +5,25 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ## Unreleased
 
+### Added
+
+- **The bot's screen readers are tested against a real Claude Code.**
+  TeleCoder reads Claude Code's terminal, and its tests built those screens
+  by hand, so a CLI release that moved a dialog showed up as odd behaviour in
+  a chat rather than as a failing test. `npm run tui:capture` now drives the
+  installed `claude` through the screens the bot reads (the input box, each
+  mode, a permission prompt, a running command's ctrl+b hint, plan approval,
+  `AskUserQuestion`, `/model`, `/btw` and `/tasks`) and records them; a test
+  replays each one and runs the bot's own readers on it. The first capture
+  is from 2.1.332.
+
+- **`telecoder doctor`, `/botstatus` and `/botupdate` say how the installed
+  Claude Code compares with the one TeleCoder was tested with.** A newer one
+  is usual and fine, and is named so a chat that misbehaves after an update
+  has a lead; an older one gets a warning in `telecoder doctor`.
+  Troubleshooting says how to point `CLAUDE_BIN` at an earlier version while
+  a fix is on its way.
+
 ## [1.4.0] — 2026-12-12
 
 Upgrading from 1.3.0: plan mode now asks before an edit, as it does in a

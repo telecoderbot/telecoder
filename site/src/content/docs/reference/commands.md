@@ -78,7 +78,7 @@ Every command TeleCoder registers. `/commands` lists them in Telegram, and Teleg
 | `/users` | Who can use this bot — admins, guests, and people seen but not let in — admin-only |
 | `/allow` | Let someone in as a guest — reply to their message, or `/allow @user` — admin-only |
 | `/deny` | Remove someone admitted with `/allow` — admin-only |
-| `/botstatus` | Bot process status and the version it's running. Answers straight away, even mid-turn, so it doubles as a health check |
+| `/botstatus` | Bot process status, the version it's running, and the Claude Code version beside the one TeleCoder was tested with. Answers straight away, even mid-turn, so it doubles as a health check |
 | `/botversion` | The running version and whether it's the latest, against the code in the checkout and the branch it tracks |
 | `/botrestart` | Restart the bot — admin-only |
 | `/botrebuild` | Rebuild code and restart — this instance, all, or all once each is idle (`/botrebuild idle`) — admin-only, source checkouts only |

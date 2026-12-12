@@ -27,6 +27,7 @@ import { fetchThroughProxy, findProxy } from '../../utils/telegram-proxy.js';
 import { describeFetchError } from '../init/telegram.js';
 import { MIN_NODE_MAJOR } from '../../node-version-check.js';
 import { SERVICE_MANAGER_ENV } from '../../utils/exit-codes.js';
+import { compareToTested, TESTED_CLAUDE_VERSION } from '../../claude/tested-cli-version.js';
 
 export { MIN_NODE_MAJOR };
 
@@ -182,6 +183,25 @@ export async function envOnlyLogin(executable: string, env: NodeJS.ProcessEnv = 
   return (await hasStoredLogin(executable, env)) ? [] : vars;
 }
 
+/**
+ * The installed Claude Code, against the version TeleCoder's screen reading was
+ * tested with. Newer is fine and usual, since the CLI updates itself; it is
+ * still said, so a chat that misbehaves after an update has a lead. Older may
+ * lack what the bot drives, so it warns.
+ */
+export function claudeVersionResult(line: string, tested: string = TESTED_CLAUDE_VERSION): CheckResult {
+  switch (compareToTested(line, tested)) {
+    case 'newer':
+      return ok(`Claude Code ${line}`,
+        `Newer than ${tested}, the version TeleCoder was tested with. Usually fine; if chats misread Claude Code after an update, see Troubleshooting at telecoder.dev.`);
+    case 'older':
+      return warn(`Claude Code ${line}`,
+        `Older than ${tested}, the version TeleCoder was tested with. Update it: claude update`);
+    default:
+      return ok(`Claude Code ${line}`);
+  }
+}
+
 export async function checkClaude(executable: string, env: NodeJS.ProcessEnv = process.env): Promise<CheckResult[]> {
   const bin = path.isAbsolute(executable) || executable.includes('/') ? executable : resolveBin(executable);
   const version = await exec(bin, ['--version'], 15_000, env);
@@ -189,7 +209,7 @@ export async function checkClaude(executable: string, env: NodeJS.ProcessEnv = p
     return [fail(`Claude Code CLI not found (${executable})`,
       'Install it: curl -fsSL https://claude.ai/install.sh | bash — or set CLAUDE_BIN to where it is.')];
   }
-  const results = [ok(`Claude Code ${version.stdout.trim().split('\n')[0]}`)];
+  const results = [claudeVersionResult(version.stdout.trim().split('\n')[0])];
 
   const auth = await exec(bin, ['auth', 'status', '--json'], 20_000, env);
   const status = parseAuthStatus(auth.stdout);
