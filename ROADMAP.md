@@ -63,22 +63,15 @@ OpenAI's documented path for clients, so scraping a second TUI would buy nothing
 - Give Claude-only features such as `/tree`, background tasks and plugins a clear "not on
   Codex" reply, and list what stays behind, as [`site/src/content/docs/guides/providers.md`](site/src/content/docs/guides/providers.md) does for CCR
 
-### 5. Settle the "interrupted by user" misattribution (2–4 h)
-
-Long background tasks sometimes report "Request interrupted by user" when nobody
-interrupted them. The foreground variant is understood; the background one is still open.
-Findings so far are in
-[`docs/debugging/interrupted-by-user-misattribution.md`](docs/debugging/interrupted-by-user-misattribution.md).
-
-### 6. Files over 20 MB (4–6 h)
+### 5. Files over 20 MB (4–6 h)
 
 Telegram's cloud Bot API won't let a bot download a file over 20 MB. Add optional support
 for a self-hosted Telegram Bot API server: an opt-in Compose file, docs, and a safe
 migration path, since moving a bot token to a local server is hard to undo.
 
-### 7. Regular releases (under 1 h each)
+### 6. Regular releases (under 1 h each)
 
-- Publish release notes for each version from 1.2.0 on, so "Unreleased" stays short
+- Release every week or two, so "Unreleased" stays short and npm users get fixes soon
 
 ## Out of scope
 
