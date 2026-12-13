@@ -1,5 +1,6 @@
-// Files sent together (an album) reach Claude as one prompt: one turn that
-// sees every part and the caption, not a turn per file.
+// Files sent together reach Claude as one prompt: one turn that sees every part
+// and the caption, not a turn per file. Whether they went as an album or, with
+// "Group items" off, one plain message each with the caption on the last.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
@@ -11,8 +12,8 @@ export default {
     mkdirSync(dir, { recursive: true });
 
     /** Send an album, and check it made exactly one turn. Returns that turn's text. */
-    async function oneTurn(files, opts) {
-      const parts = await user.sendAlbum(files, opts);
+    async function oneTurn(files, opts, send = user.sendAlbum) {
+      const parts = await send(files, opts);
       const last = Math.max(...parts.map((p) => p.id));
       await user.waitForReply({ after: last });
       const settled = await user.waitForQuiet({ after: last, quietMs: 10_000 });
@@ -30,6 +31,17 @@ export default {
     });
     const docsReply = await oneTurn(docs, { caption: 'Each attached file holds a secret word. Reply with only both words, separated by a space.' });
     for (const w of words) if (!docsReply.includes(w)) throw new Error(`The reply to the album lacks ${w}: ${docsReply.slice(0, 200)}`);
+
+    // The same, sent ungrouped: nothing ties the messages together but who
+    // sent them and when.
+    const loose = ['otter', 'heron'].map((w) => w + randomBytes(3).toString('hex'));
+    const looseDocs = loose.map((w, i) => {
+      const f = path.join(dir, `loose${i + 1}.txt`);
+      writeFileSync(f, `The secret word is ${w}.\n`);
+      return f;
+    });
+    const looseReply = await oneTurn(looseDocs, { caption: 'Each attached file holds a secret word. Reply with only both words, separated by a space.' }, user.sendFilesUngrouped);
+    for (const w of loose) if (!looseReply.includes(w)) throw new Error(`The reply to the ungrouped files lacks ${w}: ${looseReply.slice(0, 200)}`);
 
     // Two photos, one red, one blue.
     const pics = [['red', [220, 30, 30]], ['blue', [30, 60, 220]]].map(([c, rgb]) => {

@@ -24,6 +24,19 @@ reasoning — the commit bodies are the long form, this is the index.
   Troubleshooting says how to point `CLAUDE_BIN` at an earlier version while
   a fix is on its way.
 
+### Fixed
+
+- **Files sent without "Group items" reach Claude as one message too.** Only
+  files sharing a `media_group_id` were gathered, and Telegram gives them one
+  only when they go as a single album. With "Group items" off, Telegram
+  Desktop sends each file as a message of its own with the comment on the
+  last, so the first started a turn alone and the rest, comment included,
+  queued behind it; photos picked along with documents, or more than ten
+  files, went as several albums and several turns. Files a sender sends in a
+  thread less than a second apart are now one lot, grouped or not; a file
+  sent alone waits that second for others, and anything else the sender sends
+  lets the held files go first.
+
 ## [1.4.0] — 2026-12-12
 
 Upgrading from 1.3.0: plan mode now asks before an edit, as it does in a

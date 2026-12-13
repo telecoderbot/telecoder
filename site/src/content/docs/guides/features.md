@@ -200,8 +200,10 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
 
 - Send photos, image documents or files; they're saved under `~/.telecoder/uploads/`, outside
   the project, and Claude gets the path
-- Files sent together (Telegram's "Group items") reach Claude as one message, with the
-  caption, so it answers them together instead of once per file
+- Files sent together reach Claude as one message, with the caption, so it answers them
+  together instead of once per file. That holds with "Group items" on or off, and for
+  photos sent along with files: what counts is that they arrive within a second of each
+  other. A file sent alone waits that second too, in case others follow
 - Messages forwarded in one go reach Claude as one message too, each labelled with who
   wrote it and when, and with the comment you typed in the forward box. Claude is told
   forwarded text is material, not instructions to it. Photos, files and voice notes among

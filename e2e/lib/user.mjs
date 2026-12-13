@@ -148,6 +148,21 @@ export async function connectUser({ bot, log = () => {} }) {
     },
 
     /**
+     * Send files one message each, with nothing tying them together, the
+     * caption on the last: what Telegram Desktop does with "Group items" off.
+     * Returns the messages' views.
+     */
+    async sendFilesUngrouped(files, { caption = '', thread } = {}) {
+      const sent = [];
+      for (const [i, f] of files.entries()) {
+        const input = InputMedia.document(`file:${f}`, i === files.length - 1 && caption ? { caption } : {});
+        sent.push(await client.sendMedia(peer, input, thread ? { threadId: thread } : {}));
+      }
+      await refresh();
+      return sent.map((m) => seen.get(m.id) ?? view(m));
+    },
+
+    /**
      * Send files together as one album, the caption on the first. `kind` is
      * 'document' for files, 'photo' for pictures. Returns the parts' views.
      */
