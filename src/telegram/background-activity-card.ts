@@ -164,6 +164,7 @@ export function noteTaskFinished(
   state.running.delete(toolUseId);
   const verb = info.status === 'failed' ? 'failed'
     : info.status === 'killed' || info.status === 'stopped' ? 'stopped'
+    : info.status === 'expired' ? 'expired'
     : info.kind === 'monitor' ? 'ended' : 'done';
   pushEvent(state, {
     at: Date.now(),

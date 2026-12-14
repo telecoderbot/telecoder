@@ -26,6 +26,15 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Fixed
 
+- **A Monitor that times out stops counting as running.** Claude Code tells
+  it expired with a notice that names the Monitor only by its own task id,
+  without the tool-use id or status the bot matched completions on, so the
+  Monitor stayed "running" for good: in the footer and /tasks, as a reason
+  for the idle reaper to keep the claude, and as work `/botrebuild idle`
+  waited on, which left one bot never restarting. Monitors now keep that
+  task id, the expiry retires them ("Monitor expired" on the background
+  card), and TaskStop on a Monitor retires it too.
+
 - **Files sent without "Group items" reach Claude as one message too.** Only
   files sharing a `media_group_id` were gathered, and Telegram gives them one
   only when they go as a single album. With "Group items" off, Telegram

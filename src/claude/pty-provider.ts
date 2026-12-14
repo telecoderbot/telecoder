@@ -3497,9 +3497,11 @@ registerIpcHandler('/hook/postToolUse', (turn, body) => {
     armAsyncTool(turn, 'bash_background', toolInput, body.tool_use_id, ranForMs > 0 ? Date.now() - ranForMs : startedAt ?? Date.now());
   }
   // A backgrounded Bash call's response carries claude's own id for the task,
-  // which is what a later TaskStop names it by.
-  if (toolName === 'Bash') {
-    const claudeTaskId = (body.tool_response as { backgroundTaskId?: unknown } | null | undefined)?.backgroundTaskId;
+  // and so does a Monitor's: a later TaskStop names the task by it, and so
+  // does the notice of a Monitor that expired.
+  if (toolName === 'Bash' || toolName === 'Monitor') {
+    const response = body.tool_response as { backgroundTaskId?: unknown; taskId?: unknown } | null | undefined;
+    const claudeTaskId = toolName === 'Bash' ? response?.backgroundTaskId : response?.taskId;
     if (typeof claudeTaskId === 'string' && claudeTaskId && toolUseId) {
       noteClaudeTaskId(turn.sessionKey, toolUseId, claudeTaskId);
     }

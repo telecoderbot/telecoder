@@ -147,14 +147,23 @@ function parseTaskNotification(rec: { origin?: { kind?: string }; message?: { co
   const summaryMatch = text.match(/<summary>([\s\S]*?)<\/summary>/);
   const eventMatch = text.match(/<event>([\s\S]*?)<\/event>/);
 
+  const event = eventMatch?.[1].trim() ?? '';
   return {
     taskId: taskIdMatch?.[1].trim() ?? '',
     toolUseId: toolUseIdMatch?.[1].trim() ?? '',
-    status: statusMatch?.[1].trim() ?? '',
+    status: statusMatch?.[1].trim() || (MONITOR_EXPIRED.test(event) ? 'expired' : ''),
     summary: summaryMatch?.[1].trim() ?? '',
-    event: eventMatch?.[1].trim() ?? '',
+    event,
   };
 }
+
+/**
+ * The notice a Monitor gets when its timeout runs out. It is the Monitor's
+ * last, but it reads like any of its events: no `<status>`, and no
+ * `<tool-use-id>` either, only claude's own task id. "[Monitor expired after
+ * 9m with no events delivered. …]", or "with 3 events delivered" (2.1.332).
+ */
+const MONITOR_EXPIRED = /^\[Monitor expired after /;
 
 /**
  * Claude Code's record of an Esc that landed once a turn had output. A turn that's
@@ -369,9 +378,9 @@ export function onAsyncToolArmed(
 
 /**
  * The launching call has returned claude's own id for a backgrounded task
- * (`backgroundTaskId` in a Bash response). Remember it: TaskStop names the
- * task by that id, and the tool_use_id everything else is keyed by is not in
- * its input.
+ * (`backgroundTaskId` in a Bash response, `taskId` in a Monitor's). Remember
+ * it: TaskStop names the task by that id, and so does the notice of a Monitor
+ * that expired, neither carrying the tool_use_id everything else is keyed by.
  */
 export function noteClaudeTaskId(sessionKey: string, toolUseId: string, claudeTaskId: string): void {
   const armed = states.get(sessionKey)?.armedTasks.get(toolUseId);
@@ -734,10 +743,7 @@ function handleChange(state: MonitorState, closes = true): void {
         // completion that lands mid-turn would leave the armed message stuck
         // on "in progress" forever — markTurnEnd would snap the JSONL cursor
         // past the notification and the watcher would never revisit it.
-        if (notif.status && notif.toolUseId && state.armedTasks.has(notif.toolUseId)) {
-          handleTerminalNotification(state, notif);
-          continue;
-        }
+        if (handleTerminalNotification(state, notif)) continue;
         // Non-terminal event notifications stay gated on !inTurn — during a
         // user-turn the turn pipeline owns the model's response, and the
         // watcher must not race it.
@@ -751,9 +757,7 @@ function handleChange(state: MonitorState, closes = true): void {
       // of the session. Only the completion is taken from here — the model's
       // reply to it belongs to the turn that absorbed it.
       const notif = parseAbsorbedNotification(typed.attachment);
-      if (notif?.status && notif.toolUseId && state.armedTasks.has(notif.toolUseId)) {
-        handleTerminalNotification(state, notif);
-      }
+      if (notif) handleTerminalNotification(state, notif);
     } else if (typed.type === 'assistant') {
       // Assistant text during an active turn belongs to the turn pipeline.
       if (state.inTurn) continue;
@@ -889,13 +893,15 @@ function handleTerminalNotification(
   state: MonitorState,
   notif: TaskNotification,
 ): boolean {
-  const armed = state.armedTasks.get(notif.toolUseId);
-  if (!armed) return false;
-  state.armedTasks.delete(notif.toolUseId);
+  if (!notif.status) return false;
+  const toolUseId = armedToolUseId(state, notif);
+  const armed = toolUseId ? state.armedTasks.get(toolUseId) : undefined;
+  if (!toolUseId || !armed) return false;
+  state.armedTasks.delete(toolUseId);
   // Retire the tracker entry before any chat I/O. /tasks filters to
   // running/pending, so dropping it outright is equivalent to recording a
   // terminal status.
-  taskTracker.remove(state.sessionKey, notif.toolUseId);
+  taskTracker.remove(state.sessionKey, toolUseId);
 
   const elapsedMs = Date.now() - armed.startedAt;
   const isError = notif.status === 'failed' || notif.status === 'killed';
@@ -903,11 +909,23 @@ function handleTerminalNotification(
 
   noteTaskFinished(
     state.sessionKey,
-    notif.toolUseId,
+    toolUseId,
     { kind: armed.kind, description: armed.description, status: notif.status, elapsedMs },
     { notify: isError || longRunning, urgent: isError },
   );
   return true;
+}
+
+/**
+ * The armed task a notification is about: by its tool_use_id, or, for a
+ * notice that has none (a Monitor's expiry), by claude's own task id. Missed,
+ * the task stays "running" for good, and with it the footer's count, the idle
+ * reaper's reason to keep the claude, and /botrebuild idle's wait.
+ */
+function armedToolUseId(state: MonitorState, notif: TaskNotification): string | undefined {
+  if (notif.toolUseId) return state.armedTasks.has(notif.toolUseId) ? notif.toolUseId : undefined;
+  if (!notif.taskId) return undefined;
+  return [...state.armedTasks].find(([, armed]) => armed.claudeTaskId === notif.taskId)?.[0];
 }
 
 function stripSummaryPrefix(summary: string): string {

@@ -297,6 +297,21 @@ describe('task lifecycle', () => {
     expect(card.text).toContain('1m 2s');
   });
 
+  it('says a monitor whose timeout ran out expired', async () => {
+    noteTaskArmed(SESSION_KEY, 'monitor', 'Wait for the gate run', 'toolu_02');
+    await settle();
+
+    noteTaskFinished(
+      SESSION_KEY,
+      'toolu_02',
+      { kind: 'monitor', description: 'Wait for the gate run', status: 'expired', elapsedMs: 540_000 },
+      { notify: false },
+    );
+    await tick();
+
+    expect(_inspectCard(SESSION_KEY)!.text).toContain('Monitor expired: Wait for the gate run (9m 0s)');
+  });
+
   it('records an arm with no tool_use_id as an event, not a running ghost', async () => {
     noteTaskArmed(SESSION_KEY, 'subagent', 'untrackable', undefined);
     await settle();

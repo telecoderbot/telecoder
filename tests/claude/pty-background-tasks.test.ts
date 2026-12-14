@@ -11,6 +11,9 @@
  *    completion path never ran and the entry stayed "running" until the next
  *    bot restart, under every reply's footer. Seen 2026-11-15 on a call moved
  *    to the background at the cap and stopped fourteen seconds later.
+ *  - A Monitor that runs out its timeout gets one last notice, which names it
+ *    only by claude's task id. Unmatched, the Monitor counted as running for
+ *    good, and /botrebuild idle waited on it (2026-12-14, three of them).
  *  - A claude that went down on its own (a crash, an OOM kill) never passed
  *    through _cleanupSession, so its tasks counted as running for good: the
  *    respawn reports them stopped by task id, and the relay knows them only by
@@ -86,7 +89,7 @@ vi.mock('os', async (importOriginal) => {
 });
 
 const { PtyProvider } = await import('../../src/claude/pty-provider.js');
-const { onAsyncToolArmed, teardown } = await import('../../src/claude/monitor-relay.js');
+const { onAsyncToolArmed, markTurnEnd, teardown } = await import('../../src/claude/monitor-relay.js');
 const { taskTracker } = await import('../../src/telegram/task-tracker.js');
 const { _inspectCard } = await import('../../src/telegram/background-activity-card.js');
 const { sessionJsonlPath } = await import('../../src/claude/session-jsonl.js');
@@ -336,6 +339,47 @@ describe('a background task claude stops', () => {
 
     postToolUse('toolu_20', { task_id: 'someone-elses' }, {}, 'TaskStop');
     expect(taskTracker.getBackgroundedCount(KEY)).toBe(1);
+  });
+});
+
+describe('a Monitor', () => {
+  /** Arm a Monitor and return from its call, the way claude does. */
+  function startMonitor(toolUseId: string, taskId: string): void {
+    seedLog();
+    onAsyncToolArmed('monitor', KEY, process.cwd(), SESSION_ID, 'Wait for the gate run', toolUseId);
+    postToolUse(toolUseId, { description: 'Wait for the gate run', timeout_ms: 540000 }, {
+      taskId, timeoutMs: 540000, persistent: false,
+    }, 'Monitor');
+    expect(taskTracker.hasActiveMonitor(KEY)).toBe(true);
+  }
+
+  it('stops counting once it expires', () => {
+    startMonitor('toolu_40', 'bguhtq3vf');
+
+    fs.appendFileSync(logPath(), JSON.stringify({
+      type: 'user',
+      origin: { kind: 'task-notification', producer: 'session-task' },
+      message: {
+        role: 'user',
+        content: '<task-notification>\n<task-id>bguhtq3vf</task-id>\n' +
+          '<summary>Monitor event: "Wait for the gate run"</summary>\n' +
+          '<event>[Monitor expired after 9m with no events delivered. Re-arm it if you still need the watch.]</event>\n' +
+          '</task-notification>',
+      },
+    }) + '\n');
+    markTurnEnd(KEY);
+
+    expect(taskTracker.hasActiveMonitor(KEY)).toBe(false);
+    expect(taskTracker.getBackgroundedCount(KEY)).toBe(0);
+    expect(_inspectCard(KEY)?.running).toBe(0);
+  });
+
+  it('stops counting once TaskStop names it', () => {
+    startMonitor('toolu_41', 'b5chgjau3');
+
+    postToolUse('toolu_42', { task_id: 'b5chgjau3' }, { message: 'Successfully stopped task: b5chgjau3' }, 'TaskStop');
+
+    expect(taskTracker.hasActiveMonitor(KEY)).toBe(false);
   });
 });
 

@@ -17,6 +17,7 @@ const {
   classifyAsyncTool,
   movedToBackground,
   onSessionSwitched,
+  noteClaudeTaskId,
 } = await import('../../src/claude/monitor-relay.js');
 const { taskTracker } = await import('../../src/telegram/task-tracker.js');
 const { _inspectCard } = await import('../../src/telegram/background-activity-card.js');
@@ -296,6 +297,81 @@ describe('task tracking', () => {
     markTurnEnd(SESSION_KEY);
 
     expect(taskTracker.hasActiveMonitor(SESSION_KEY)).toBe(true);
+  });
+
+  // A Monitor whose timeout runs out gets one last notice, with neither a
+  // status nor a tool-use id (2.1.332). Left unread, the Monitor stayed
+  // "running" for good, and /botrebuild idle waited on it for hours.
+  const expiry = (taskId: string) =>
+    '<task-notification>\n' +
+    `<task-id>${taskId}</task-id>\n` +
+    '<summary>Monitor event: "Wait for the gate run to finish and show its result"</summary>\n' +
+    '<event>[Monitor expired after 9m with no events delivered. Re-arm it if you still need the watch \u2014 and widen the filter if silence was unexpected.]</event>\n' +
+    '</task-notification>';
+
+  function appendUserNotification(text: string): void {
+    const rec = {
+      type: 'user',
+      origin: { kind: 'task-notification', producer: 'session-task' },
+      message: { role: 'user', content: text },
+    };
+    fs.appendFileSync(logPath(), JSON.stringify(rec) + '\n');
+  }
+
+  it('drops a monitor when it expires, matched by its claude task id', () => {
+    seedLog();
+    arm('monitor', 'Wait for the gate run', 'toolu_0f');
+    noteClaudeTaskId(SESSION_KEY, 'toolu_0f', 'bguhtq3vf');
+
+    appendUserNotification(expiry('bguhtq3vf'));
+    markTurnEnd(SESSION_KEY);
+
+    expect(taskTracker.getTasks(SESSION_KEY)).toHaveLength(0);
+    expect(taskTracker.hasActiveMonitor(SESSION_KEY)).toBe(false);
+    expect(taskTracker.getBackgroundedCount(SESSION_KEY)).toBe(0);
+    expect(_inspectCard(SESSION_KEY)?.running).toBe(0);
+  });
+
+  it('drops a monitor whose expiry is absorbed into a running turn', () => {
+    seedLog();
+    arm('monitor', 'Wait for the gate run', 'toolu_10');
+    noteClaudeTaskId(SESSION_KEY, 'toolu_10', 'b5chgjau3');
+
+    appendAbsorbed(expiry('b5chgjau3'));
+    markTurnEnd(SESSION_KEY);
+
+    expect(taskTracker.hasActiveMonitor(SESSION_KEY)).toBe(false);
+  });
+
+  it('drops a monitor that expires after delivering events too', () => {
+    seedLog();
+    arm('monitor', 'CI gates', 'toolu_13');
+    noteClaudeTaskId(SESSION_KEY, 'toolu_13', 'bl0uryz1g');
+
+    appendUserNotification(
+      '<task-notification>\n<task-id>bl0uryz1g</task-id>\n' +
+      '<summary>Monitor event: "CI gates"</summary>\n' +
+      '<event>[Monitor expired after 10m with 3 events delivered. Re-arm it if you still need the watch.]</event>\n' +
+      '</task-notification>',
+    );
+    markTurnEnd(SESSION_KEY);
+
+    expect(taskTracker.hasActiveMonitor(SESSION_KEY)).toBe(false);
+  });
+
+  it('keeps a monitor running when another one expires', () => {
+    seedLog();
+    arm('monitor', 'first', 'toolu_11');
+    noteClaudeTaskId(SESSION_KEY, 'toolu_11', 'bfirst111');
+    arm('monitor', 'second', 'toolu_12');
+    noteClaudeTaskId(SESSION_KEY, 'toolu_12', 'bsecond22');
+
+    appendUserNotification(expiry('bfirst111'));
+    markTurnEnd(SESSION_KEY);
+
+    const remaining = taskTracker.getTasks(SESSION_KEY);
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0].id).toBe('toolu_12');
   });
 
   it('ignores a peer message absorbed the same way', () => {
