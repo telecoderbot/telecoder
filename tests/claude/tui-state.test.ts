@@ -799,3 +799,53 @@ describe('the input box above the menu of a command typed by its alias', () => {
     expect(inputBoxText(box)!.split('\n')[0]).toBe('❯ /config');
   });
 });
+
+/**
+ * Off a live 2.1.345 pty, from the log of the failure it fixes. A prompt of
+ * two lines and 700 characters is drawn in full, not as a placeholder, and
+ * wraps over eight rows: the box's top border is above the bottom ten.
+ */
+describe('an input box taller than the rows read for it', () => {
+  const RULE_100 = '─'.repeat(100);
+  const typed = [
+    '❯ > use AI to spot possible issues',
+    "  where did you get this info from actually? I rather not put it like that on my resume. G2i also wants the",
+    "  developer's personal opinion / taste, and they don't necessarily encourage using AI to find the issues, they only",
+    '  clearly say that using AI is not allowed for writing the findings. Maybe you can look up some info about the job',
+    '  online, to see how they talk about it. maybe that contains some more valuable info also. I would actually also like',
+    '  to maybe process that opinion / taste thing in one of the achievements. And maybe in the story we can also say that',
+    '  G2i looks for experienced senior / staff / principle level engineers to get a personal view from an experienced dev',
+    '  or something',
+  ];
+  const screen = [
+    ' ▐▛███▛█   Claude Code v2.1.345',
+    '▝▜██████▀  Opus 5.5 with high effort · Claude Ultra',
+    ' ▝▝   ▝▝   ~/dev/sjs-ops',
+    RULE_100,
+    ...typed,
+    RULE_100,
+    '  ⏵⏵ auto mode on (shift+tab to cycle)                                                          ctrl+g to edit in Nvim',
+  ].join('\n');
+
+  it('is found, and holds the prompt', () => {
+    expect(inputBoxText(screen)!.split('\n')[0]).toBe(typed[0]);
+    expect(inputBoxHolds(screen, '> use AI to spot possibl')).toBe(true);
+    expect(hasInputBox(screen)).toBe(true);
+  });
+
+  it('does not count with a dialog drawn under it', () => {
+    const dialogUnder = [
+      RULE_100, ...typed, RULE_100,
+      '  Select model', '  ❯ 1. Default (recommended) ✔', '    2. Opus', '  Enter to set as default · Esc to cancel',
+    ].join('\n');
+    expect(inputBoxText(dialogUnder)).toBeUndefined();
+    expect(hasInputBox(dialogUnder)).toBe(false);
+  });
+
+  it('is not made of a submitted prompt in the transcript', () => {
+    const transcript = [
+      ...typed, '', '● Sure.', RULE_100, '❯ ', RULE_100, '  ⏵⏵ auto mode on (shift+tab to cycle)',
+    ].join('\n');
+    expect(inputBoxText(transcript)!.split('\n')[0]).toBe('❯ ');
+  });
+});

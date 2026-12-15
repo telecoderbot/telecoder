@@ -169,6 +169,40 @@ const SIDE_BORDERED_INPUT = /│\s*❯/u;
 const SHELL_INPUT_ROW = /^!(?:\s|$)/u;
 /** Rows from the bottom that can hold the input box and its footer. */
 const INPUT_BOX_ROWS = 10;
+/**
+ * Rows a prompt claude draws in full can wrap to. It draws a paste of up to
+ * 800 characters and two newlines as text, not as a placeholder, and over a
+ * 115-column box that is up to ten rows; the rest is margin.
+ */
+const MAX_INPUT_ROWS = 16;
+
+/**
+ * The `❯` row of an input box too tall for {@link INPUT_BOX_ROWS}: a prompt
+ * pasted in full and wrapped over many rows. Measured on 2.1.345, a quoted
+ * line and 700 characters under it drew eight rows of text, which put the
+ * box's top border above the rows read, and the prompt, there on screen, was
+ * reported as never having reached the editor, three times over.
+ *
+ * Found from the bottom up: the box's closing rule where the closing rule of
+ * a one-row box would be, the prompt's wrapped rows above it, then the `❯` row
+ * under its top border. Nothing under the closing rule may carry the glyph,
+ * so a box from an earlier frame with a dialog drawn beneath it doesn't count.
+ * The box's rows from the `❯` row down, or undefined when there is no such box.
+ */
+function tallInputBox(screenText: string): string[] | undefined {
+  const lines = tailLines(screenText, INPUT_BOX_ROWS + MAX_INPUT_ROWS);
+  let bottom = -1;
+  for (let i = lines.length - 1; i >= Math.max(0, lines.length - (INPUT_BOX_ROWS - 2)); i--) {
+    if (RULE.test(lines[i]!)) { bottom = i; break; }
+    if (lines[i]!.includes('❯')) return undefined;
+  }
+  for (let i = bottom - 1; i >= 1 && bottom - i <= MAX_INPUT_ROWS; i--) {
+    const line = lines[i]!;
+    if (INPUT_ROW.test(line) || SHELL_INPUT_ROW.test(line)) return isBoxTop(lines[i - 1]) ? lines.slice(i) : undefined;
+    if (RULE.test(line) || line.includes('❯')) return undefined;
+  }
+  return undefined;
+}
 
 /**
  * Is claude's input box open, as opposed to an overlay covering it?
@@ -199,7 +233,8 @@ export function hasInputBox(screenText: string): boolean {
   const lines = tailLines(screenText, INPUT_BOX_ROWS);
   return lines.some((line, i) =>
     SIDE_BORDERED_INPUT.test(line)
-    || (INPUT_ROW.test(line) && isBoxTop(lines[i - 1]) && RULE.test(lines[i + 1] ?? '')));
+    || (INPUT_ROW.test(line) && isBoxTop(lines[i - 1]) && RULE.test(lines[i + 1] ?? '')))
+    || INPUT_ROW.test(tallInputBox(screenText)?.[0] ?? '');
 }
 
 /**
@@ -403,7 +438,9 @@ export function inputBoxText(screenText: string): string | undefined {
     if (SIDE_BORDERED_INPUT.test(line)
       || ((INPUT_ROW.test(line) || SHELL_INPUT_ROW.test(line)) && isBoxTop(lines[i - 1]))) inputRow = i;
   }
-  if (inputRow === -1) return boxAboveCommandMenu(screenText);
+  if (inputRow === -1) {
+    return tallInputBox(screenText)?.join('\n') ?? boxAboveCommandMenu(screenText);
+  }
   return lines.slice(inputRow).join('\n');
 }
 
