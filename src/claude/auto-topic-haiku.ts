@@ -16,8 +16,7 @@
  * extra API key, account, or subscription is required.
  */
 
-import { query } from '@anthropic-ai/claude-agent-sdk';
-import { sideCallOptions } from './side-call-options.js';
+import { sideCallText } from './side-call-options.js';
 const TOPIC_TIMEOUT_MS = 10_000;
 const MAX_INPUT_CHARS = 1500;
 
@@ -108,20 +107,11 @@ async function summarize(
   const timer = setTimeout(() => controller.abort(), TOPIC_TIMEOUT_MS);
 
   try {
-    const response = query({
-      prompt: buildInstructions(previousTopic, project) + input,
-      options: sideCallOptions('You are a topic summarizer.', controller),
-    });
-
-    let collected = '';
-    for await (const message of response) {
-      if (message.type === 'assistant') {
-        for (const block of message.message.content) {
-          if (block.type === 'text') collected += block.text;
-        }
-      }
-      if (message.type === 'result') break;
-    }
+    const collected = await sideCallText(
+      buildInstructions(previousTopic, project) + input,
+      'You are a topic summarizer.',
+      controller,
+    );
 
     return sanitizeTwoPartTopic(collected);
   } catch (err) {

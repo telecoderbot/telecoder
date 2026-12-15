@@ -25,9 +25,8 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { query } from '@anthropic-ai/claude-agent-sdk';
 import { config } from '../config.js';
-import { sideCallOptions } from './side-call-options.js';
+import { sideCallText } from './side-call-options.js';
 import { getWorkspaceRoot } from '../utils/workspace-guard.js';
 import { hasGuestUsers } from '../utils/admins.js';
 import { getAllowedRoots } from './scope-guard.js';
@@ -182,20 +181,11 @@ export async function judgeMessage(message: string): Promise<CharterVerdict> {
   const timer = setTimeout(() => controller.abort(), JUDGE_TIMEOUT_MS);
 
   try {
-    const response = query({
-      prompt: `${buildInstructions(getCharter().text)}\n${input}\n</message>`,
-      options: sideCallOptions('You judge messages against a charter.', controller),
-    });
-
-    let collected = '';
-    for await (const msg of response) {
-      if (msg.type === 'assistant') {
-        for (const block of msg.message.content) {
-          if (block.type === 'text') collected += block.text;
-        }
-      }
-      if (msg.type === 'result') break;
-    }
+    const collected = await sideCallText(
+      `${buildInstructions(getCharter().text)}\n${input}\n</message>`,
+      'You judge messages against a charter.',
+      controller,
+    );
 
     return parseVerdict(collected);
   } catch (err) {

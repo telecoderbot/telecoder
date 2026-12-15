@@ -12,8 +12,7 @@
  * out of format) gives no guess, and /threadcleanup says so.
  */
 
-import { query } from '@anthropic-ai/claude-agent-sdk';
-import { sideCallOptions } from './side-call-options.js';
+import { sideCallText } from './side-call-options.js';
 
 const JUDGE_TIMEOUT_MS = 45_000;
 const MAX_USER_CHARS = 300;
@@ -69,19 +68,11 @@ export async function judgeThreads(threads: ThreadSummary[]): Promise<Array<Thre
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), JUDGE_TIMEOUT_MS);
   try {
-    const response = query({
-      prompt: buildJudgePrompt(threads),
-      options: sideCallOptions('You sort chat threads into finished and unfinished.', controller),
-    });
-    let collected = '';
-    for await (const message of response) {
-      if (message.type === 'assistant') {
-        for (const block of message.message.content) {
-          if (block.type === 'text') collected += block.text;
-        }
-      }
-      if (message.type === 'result') break;
-    }
+    const collected = await sideCallText(
+      buildJudgePrompt(threads),
+      'You sort chat threads into finished and unfinished.',
+      controller,
+    );
     const verdicts = parseVerdicts(collected, threads.length);
     return verdicts.some((v) => v !== undefined) ? verdicts : undefined;
   } catch (err) {
