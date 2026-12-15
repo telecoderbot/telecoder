@@ -1,6 +1,6 @@
 # Contributing
 
-TeleCoder is maintained by [@gitaarik](https://github.com/gitaarik). Issues and pull
+TeleCoder is maintained by [@rikwandersdev](https://github.com/rikwandersdev). Issues and pull
 requests are welcome. See [ROADMAP.md](ROADMAP.md) for what's planned.
 
 ## Setup

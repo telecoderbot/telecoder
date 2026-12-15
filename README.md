@@ -120,7 +120,7 @@ hosted version.
 TeleCoder began as a fork of [Claudegram](https://github.com/NachoSEO/claudegram) by
 [@NachoSEO](https://github.com/NachoSEO), MIT-licensed, whose last commit was in March 2026.
 Claudegram's copyright notice is kept in [LICENSE](LICENSE). Since April 2026 TeleCoder has
-been developed independently by [@gitaarik](https://github.com/gitaarik): 640+ commits, adding
+been developed independently by [@rikwandersdev](https://github.com/rikwandersdev): 640+ commits, adding
 about 160k lines and removing 49k. The history since the fork is all in this repository, which
 was created in July 2026 when the project was renamed, so its GitHub creation date is later than
 its first commits.

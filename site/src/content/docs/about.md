@@ -4,7 +4,7 @@ description: Who makes TeleCoder, where it came from, and who contributed.
 tableOfContents: false
 ---
 
-TeleCoder is made by [Rik Wanders](https://github.com/gitaarik). It's free and open source,
+TeleCoder is made by [Rik Wanders](https://github.com/rikwandersdev). It's free and open source,
 under the [MIT license](https://github.com/telecoderbot/telecoder/blob/main/LICENSE).
 
 ## Where it came from
@@ -19,7 +19,7 @@ Claudegram's copyright notice stays in the license.
 
 Thanks to everyone who contributed code, to Claudegram or to TeleCoder:
 
-- [Rik Wanders](https://github.com/gitaarik)
+- [Rik Wanders](https://github.com/rikwandersdev)
 - [Nacho Mascort](https://github.com/NachoSEO)
 - [lliWcWill](https://github.com/lliWcWill)
 - [ignacioreyna](https://github.com/ignacioreyna)
