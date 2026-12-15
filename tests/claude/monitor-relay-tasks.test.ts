@@ -18,6 +18,8 @@ const {
   movedToBackground,
   onSessionSwitched,
   noteClaudeTaskId,
+  onAsyncToolReturned,
+  subagentOutcome,
 } = await import('../../src/claude/monitor-relay.js');
 const { taskTracker } = await import('../../src/telegram/task-tracker.js');
 const { _inspectCard } = await import('../../src/telegram/background-activity-card.js');
@@ -199,6 +201,28 @@ describe('task tracking', () => {
     // markTurnEnd also seals the card, so the running list is what carries
     // over — and this task is done, so nothing should.
     expect(_inspectCard(SESSION_KEY)?.running).toBe(0);
+  });
+
+  it('takes a subagent claude waited on off the card when its call returns', () => {
+    seedLog();
+    arm('subagent', 'read the docs', 'toolu_0c');
+    arm('subagent', 'run in the background', 'toolu_0d');
+
+    // A foreground call returns once the agent is done; no task-notification follows.
+    expect(subagentOutcome({ status: 'completed', agentId: 'a1' })).toBe('completed');
+    expect(onAsyncToolReturned(SESSION_KEY, 'toolu_0c', 'completed')).toBe(true);
+
+    expect(taskTracker.getTasks(SESSION_KEY).map((t) => t.toolUseId)).toEqual(['toolu_0d']);
+    expect(_inspectCard(SESSION_KEY)?.running).toBe(1);
+    expect(onAsyncToolReturned(SESSION_KEY, 'toolu_0c', 'completed')).toBe(false);
+  });
+
+  it('keeps a subagent running when its call only launched it', () => {
+    expect(subagentOutcome({ status: 'async_launched', agentId: 'a1' })).toBe('running');
+    expect(subagentOutcome({ status: 'remote_launched' })).toBe('running');
+    expect(subagentOutcome({ status: 'teammate_spawned' })).toBe('running');
+    expect(subagentOutcome('plain text')).toBe('running');
+    expect(subagentOutcome(undefined)).toBe('running');
   });
 
   it('maps each kind onto the bucket /tasks groups by', () => {

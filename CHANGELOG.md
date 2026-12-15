@@ -37,6 +37,14 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Fixed
 
+- **A subagent Claude waited on no longer stays "running" for good.** The
+  background card counted every subagent as a background task and waited
+  for the notice Claude writes when one finishes. A subagent Claude waits on
+  finishes inside its call and gets no such notice, so it read "running"
+  forever, kept the thread out of `/threadcleanup`, showed it as working in
+  `/threads`, and held up `/botrebuild idle`. It's now taken off when its call
+  returns, and so is any background task whose call failed.
+
 - **A Monitor that times out stops counting as running.** Claude Code tells
   it expired with a notice that names the Monitor only by its own task id,
   without the tool-use id or status the bot matched completions on, so the

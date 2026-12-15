@@ -413,6 +413,44 @@ export function onTaskStopped(sessionKey: string, claudeTaskId: string): boolean
   return true;
 }
 
+/** What a subagent call returns when the agent went on in the background: its outcome comes later, as a task-notification. */
+const SUBAGENT_LAUNCH_STATUSES = new Set(['async_launched', 'remote_launched', 'teammate_spawned']);
+
+/**
+ * How a subagent call that has returned left its agent: 'running' when it
+ * went on in the background, otherwise the status it finished with. A call
+ * claude waited on returns once the agent is done (status "completed"), and
+ * no task-notification follows it, so its task must be retired from here.
+ */
+export function subagentOutcome(toolResponse: unknown): 'running' | string {
+  const status = toolResponse && typeof toolResponse === 'object'
+    ? (toolResponse as { status?: unknown }).status
+    : undefined;
+  if (typeof status !== 'string' || SUBAGENT_LAUNCH_STATUSES.has(status)) return 'running';
+  return status;
+}
+
+/**
+ * An async tool's call returned with the task already over: a subagent claude
+ * waited on, or one whose call failed. Retire it as the completion path would
+ * have. No notification: it ended inside the turn, which reports it itself.
+ *
+ * Returns false for a task this relay never armed.
+ */
+export function onAsyncToolReturned(sessionKey: string, toolUseId: string, status: string): boolean {
+  const state = states.get(sessionKey);
+  const armed = state?.armedTasks.get(toolUseId);
+  if (!state || !armed) return false;
+  state.armedTasks.delete(toolUseId);
+  taskTracker.remove(sessionKey, toolUseId);
+  noteTaskFinished(
+    sessionKey,
+    toolUseId,
+    { kind: armed.kind, description: armed.description, status, elapsedMs: Date.now() - armed.startedAt },
+  );
+  return true;
+}
+
 export function markTurnStart(sessionKey: string): void {
   const state = states.get(sessionKey);
   if (state) {

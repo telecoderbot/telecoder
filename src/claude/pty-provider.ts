@@ -37,7 +37,8 @@ import {
 // MCP subprocess back to bot-side state (Telegram API, session topic, …).
 import './mcp-bridge.js';
 import { noteSessionCrons, forgetWakeups } from './session-wakeups.js';
-import { onAsyncToolArmed, watchForWakeup, markTurnStart, markTurnEnd, markSelfTurnInterrupted, teardown as teardownMonitorRelay, relayPushNotification, classifyAsyncTool, movedToBackground, noteClaudeTaskId, onTaskStopped, type AsyncToolKind } from './monitor-relay.js';
+import { onAsyncToolArmed, watchForWakeup, markTurnStart, markTurnEnd, markSelfTurnInterrupted, teardown as teardownMonitorRelay, relayPushNotification, classifyAsyncTool, movedToBackground, noteClaudeTaskId, onTaskStopped, onAsyncToolReturned, subagentOutcome, type AsyncToolKind } from './monitor-relay.js';
+import { isSubagentTool } from './subagent-tools.js';
 import { relayUpdateBanner, scrapeUpdateBanner } from './update-banner-relay.js';
 import { gateToolCall, isPermissionGateEnabled, ALLOW_MARKER, DENY_MARKER_START, DENY_MARKER_END } from './permission-gate.js';
 import { sanitizeError } from '../utils/sanitize.js';
@@ -3514,6 +3515,12 @@ registerIpcHandler('/hook/postToolUse', (turn, body) => {
       watchForWakeup(turn.sessionKey, session.workingDirectory, session.claudeSessionId, !turn.selfStarted);
     }
   }
+  // A subagent claude waited on is done when its call returns, and no
+  // task-notification follows: retire it here, or it reads "running" for good.
+  if (isSubagentTool(toolName) && toolUseId) {
+    const outcome = subagentOutcome(body.tool_response);
+    if (outcome !== 'running') onAsyncToolReturned(turn.sessionKey, toolUseId, outcome);
+  }
   // Claude stopped a task: no task-notification follows, so retire it here.
   if (toolName === 'TaskStop') {
     const claudeTaskId = String(toolInput.task_id ?? '');
@@ -3559,6 +3566,8 @@ registerIpcHandler('/hook/postToolUseFailure', (turn, body) => {
   const toolUseId = String(body.tool_use_id ?? '');
 
   turn.toolStartedAt?.delete(toolUseId);
+  // A failed call started nothing that a task-notification will end.
+  if (toolUseId && classifyAsyncTool(toolName, toolInput)) onAsyncToolReturned(turn.sessionKey, toolUseId, 'failed');
   turn.onToolEnd?.();
   fireAndForget('onToolEnd', () => turn.options.onToolEnd?.());
   const event: ToolResultEvent = {
