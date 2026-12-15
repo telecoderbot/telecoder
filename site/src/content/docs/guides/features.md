@@ -81,6 +81,11 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
   that branch; 🌱 Branch again, under the confirmation, branches the same point once more
 - A deleted branch thread can be reopened: the Open buttons that linked to it become 🌱 Reopen
   branch, which carries the branch's conversation on in a new thread
+- `/threads` shows which of a private chat's threads wait on you, which are working, and
+  which are done or have loose ends, each with a link to the thread
+- A thread that has waited on you for a minute (a question, permission prompt or dialog)
+  gets a ❓ in front of its name until it's answered, or until you're back in the thread if
+  it timed out
 - `/threadcleanup` deletes a private chat's idle threads in one go. It lists them to tick, leaves
   alone any with work still going, and Haiku leaves the ones with loose ends unticked.
   `/threadkeep` keeps a thread off the list, with a 📌 in front of its name

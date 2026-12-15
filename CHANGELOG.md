@@ -7,6 +7,17 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Added
 
+- **`/threads` shows which threads need you.** Every thread of a private
+  chat, grouped: ❓ waiting on you (a question, permission prompt, Claude
+  Code dialog, secret request, poll or a message set aside), ⏳ working,
+  🔸 loose ends and ✅ done, each linked to its thread. Haiku tells the
+  finished ones apart, as for `/threadcleanup`, and keeps its verdicts until
+  a thread moves on. A thread that has waited on you for a minute also gets
+  a ❓ in front of its name until it's answered (one that timed out keeps it
+  until you're back in the thread); renames now go out one at a
+  time per thread, so a late one can't put back a mark already taken off,
+  and a mark left behind by a restart comes off at startup.
+
 - **The bot's screen readers are tested against a real Claude Code.**
   TeleCoder reads Claude Code's terminal, and its tests built those screens
   by hand, so a CLI release that moved a dialog showed up as odd behaviour in

@@ -232,3 +232,99 @@ describe('thread titles', () => {
     expect(t.editForumTopic).not.toHaveBeenCalled();
   });
 });
+
+describe('thread status marks', () => {
+  beforeEach(() => {
+    stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'telecoder-titles-'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+
+  it('puts a status mark in front of the prefix, through the cooldown, and takes it off', async () => {
+    vi.useFakeTimers();
+    const t = await load();
+    t.adoptThread(KEY, '🌱 Thread naming', '🌱 ');
+
+    t.setThreadStatus(KEY, '❓ ');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.editForumTopic).toHaveBeenLastCalledWith(CHAT, THREAD, { name: '❓ 🌱 Thread naming' });
+    expect(t.threadDisplayName(KEY)).toBe('🌱 Thread naming');
+
+    t.setThreadStatus(KEY, '');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.editForumTopic).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(t.editForumTopic).toHaveBeenLastCalledWith(CHAT, THREAD, { name: '🌱 Thread naming' });
+  });
+
+  it('keeps the status mark through a topic rename', async () => {
+    vi.useFakeTimers();
+    const t = await load();
+    t.syncThreadTitle(KEY, 'First');
+    await vi.advanceTimersByTimeAsync(60_000);
+    t.setThreadStatus(KEY, '❓ ');
+    await vi.advanceTimersByTimeAsync(60_000);
+    t.syncThreadTitle(KEY, 'Second · More');
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(t.editForumTopic.mock.calls.map((c) => (c[2] as { name: string }).name))
+      .toEqual(['First', '❓ First', '❓ Second']);
+  });
+
+  it('sends one rename at a time, so a late answer cannot bring a mark back', async () => {
+    vi.useFakeTimers();
+    const t = await load();
+    t.syncThreadTitle(KEY, 'Topic');
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    // The mark's rename hangs, as one held by autoRetry after a 429 does.
+    let release!: () => void;
+    t.editForumTopic.mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(true); }));
+    t.setThreadStatus(KEY, '❓ ');
+    t.setThreadStatus(KEY, '');
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(t.editForumTopic).toHaveBeenCalledTimes(2);
+
+    release();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(t.editForumTopic).toHaveBeenCalledTimes(3);
+    expect(t.editForumTopic).toHaveBeenLastCalledWith(CHAT, THREAD, { name: 'Topic' });
+  });
+
+  it('tries a failed status rename again', async () => {
+    vi.useFakeTimers();
+    const t = await load();
+    t.syncThreadTitle(KEY, 'Topic');
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    t.editForumTopic.mockRejectedValueOnce(new Error('Too Many Requests'));
+    t.setThreadStatus(KEY, '❓ ');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.editForumTopic).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(t.editForumTopic).toHaveBeenCalledTimes(3);
+    expect(t.editForumTopic).toHaveBeenLastCalledWith(CHAT, THREAD, { name: '❓ Topic' });
+  });
+
+  it('takes a mark Telegram has off when the bot starts again', async () => {
+    const t = await load();
+    t.adoptThread(KEY, 'Topic');
+    t.setThreadStatus(KEY, '❓ ');
+    await vi.waitFor(() => expect(t.editForumTopic).toHaveBeenCalledWith(CHAT, THREAD, { name: '❓ Topic' }));
+    await vi.waitFor(() => expect(t.renamesOutstanding()).toBe(0));
+
+    const reloaded = await load();
+    await vi.waitFor(() => expect(reloaded.editForumTopic).toHaveBeenCalledWith(CHAT, THREAD, { name: 'Topic' }));
+  });
+
+  it('leaves a name the user gave without a status mark', async () => {
+    const t = await load();
+    await t.feed({ forum_topic_edited: { name: 'Mine' } });
+    t.setThreadStatus(KEY, '❓ ');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(t.editForumTopic).not.toHaveBeenCalled();
+  });
+});

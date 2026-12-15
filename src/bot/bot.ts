@@ -116,10 +116,12 @@ import { groupMentionMiddleware } from './middleware/group-mention.middleware.js
 import { groupRoleMiddleware } from './middleware/group-role.middleware.js';
 import { trackForceReplyPrompts } from '../telegram/force-reply-tracker.js';
 import { initThreadTitles } from '../telegram/thread-titles.js';
+import { initWaitingMark } from '../telegram/waiting-mark.js';
 import { startDeletedThreadSweep, watchForDeletedThreads } from './deleted-threads.js';
 import { startPtyIdleReaper } from '../claude/pty-idle-reaper.js';
 import { handleThreadDelete, handleThreadDeleteCallback, handleThreadKeep } from './handlers/command/thread.js';
 import { handleThreadCleanup, handleThreadCleanupCallback } from './handlers/command/cleanup.js';
+import { handleThreads, handleThreadsCallback } from './handlers/command/threads.js';
 import { handleCtrlB } from './handlers/command/background.js';
 import { initThreadsSetup } from '../telegram/threads-setup.js';
 import { resolvePendingPoll } from '../claude/poll-user.js';
@@ -309,6 +311,8 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // Note who named each private-chat thread, from the notices passing by, so a
   // name the user chose is never replaced by the session topic.
   initThreadTitles(bot);
+  // And put a ❓ in front of a thread's name while it has waited on its user a while.
+  initWaitingMark(bot);
 
   // A project bot made by /newbot starts without threads, which only its owner
   // can turn on: tell them how, with the first message they send it.
@@ -395,6 +399,8 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // thread's turn. Admin-only, like /threaddelete. /threadkeep only flips a mark.
   cmd('threadcleanup', adminOnly(handleThreadCleanup));
   cmd('threadkeep', handleThreadKeep);
+  // Only reads how each thread is doing, so it needn't wait for this thread's turn.
+  cmd('threads', handleThreads);
   // Sets an idea aside for after the turn, so it can't wait behind that turn. And
   // with nothing running, it's the one message that doesn't start one.
   cmd('later', withRunningNote(handleLater));
@@ -486,6 +492,9 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   bot.callbackQuery(/^cmdfix:/, handleCommandFixCallback);
   bot.callbackQuery(/^threaddelete:/, adminOnly(handleThreadDeleteCallback));
   bot.callbackQuery(/^threadcleanup:/, adminOnly(handleThreadCleanupCallback));
+  // Clean up opens /threadcleanup's list, so it's admin-only like that is.
+  bot.callbackQuery(/^threads:c$/, adminOnly(handleThreadsCallback));
+  bot.callbackQuery(/^threads:r$/, handleThreadsCallback);
   // telecoder_ask_user button taps MUST bypass sequentialize: the agent
   // query is mid-flight and waiting on this exact tap to complete the tool
   // call. If the callback got queued, it'd deadlock behind the query that's

@@ -14,6 +14,13 @@
  * typed when creating the thread, or a rename seen afterwards. Group forum
  * topics are left alone entirely; people name those for each other.
  *
+ * In front of the topic's name go the thread's prefix (🌱 for a branch, 📌
+ * for a kept thread) and, before that, a status mark: ❓ while the thread
+ * waits on its user (waiting-mark.ts). The name is worked out from those parts
+ * when a rename goes out, and one rename per thread is on its way at a time,
+ * so a rename held for the cooldown or behind a slow one always sends the
+ * latest of everything.
+ *
  * Who owns each thread's name, and what we last set it to, is kept per bot
  * so a restart neither forgets a user's rename nor re-sends the same name.
  */
@@ -41,19 +48,48 @@ const titleSchema = z.object({
   name: z.string().optional(),
   /** Goes in front of every name we give the thread, e.g. 🌱 for a branch's. */
   prefix: z.string().optional(),
+  /**
+   * The status mark the name carries now, in front of the prefix: ❓ while the
+   * thread waits on its user (waiting-mark.ts). Nobody's choice, and only true
+   * while the bot runs, so startup takes any one left behind off again.
+   */
+  status: z.string().optional(),
 });
 const fileSchema = z.object({ threads: z.record(z.string(), titleSchema) });
 type ThreadTitle = z.infer<typeof titleSchema>;
+
+/** A rename that failed while a status mark was changing is tried again this often. */
+const MAX_STATUS_RETRIES = 3;
 
 const STATE_DIR = getStateDir();
 const STATE_FILE = path.join(STATE_DIR, `thread-titles-${BOT_ID}.json`);
 
 let threads: Record<string, ThreadTitle> | undefined;
 let api: Api | undefined;
+
+/**
+ * What each thread's name should be, apart from its prefix: the name the
+ * latest topic gives (`base`) and the status mark. The name itself is
+ * worked out from these when a rename goes out, so a rename held for the
+ * cooldown, or one waiting behind another still on its way, always sends the
+ * latest of everything rather than what was asked for when it was queued.
+ */
+interface Wanted {
+  base?: string;
+  status: string;
+}
+const wanted = new Map<string, Wanted>();
 const lastRenameAt = new Map<string, number>();
-const pending = new Map<string, { name: string; timer: NodeJS.Timeout }>();
-/** editForumTopic calls not yet answered. */
-let renamesInFlight = 0;
+/** Renames held for the cooldown, one per thread. */
+const held = new Map<string, NodeJS.Timeout>();
+/**
+ * The editForumTopic call on its way for each thread. One at a time per
+ * thread: autoRetry can hold a call for up to a minute after a 429, and a
+ * second rename sent meanwhile could land first and be overwritten by the
+ * older one.
+ */
+const inFlight = new Map<string, Promise<void>>();
+const failures = new Map<string, number>();
 
 function state(): Record<string, ThreadTitle> {
   if (!threads) {
@@ -91,6 +127,8 @@ export function threadName(topic: string, prefix = '', project = ''): string {
  */
 export function adoptThread(sessionKey: string, name: string, prefix?: string): void {
   record(sessionKey, { owner: 'bot', name, ...(prefix ? { prefix } : {}) });
+  const base = prefix && name.startsWith(prefix) ? name.slice(prefix.length) : name;
+  wanted.set(sessionKey, { ...(base ? { base } : {}), status: '' });
 }
 
 /** A thread of a private chat, which is the only kind we name. */
@@ -125,6 +163,8 @@ function observe(ctx: Context): void {
     console.log(`[ThreadTitles] ${sessionKey} renamed to "${edited.name}" by ${msg.from?.is_bot ? 'bot' : 'user'} ${msg.from?.id}`);
     if (edited.name === state()[sessionKey]?.name) return;
     record(sessionKey, { owner: 'user', name: edited.name });
+    unhold(sessionKey);
+    wanted.delete(sessionKey);
     return;
   }
 
@@ -134,22 +174,98 @@ function observe(ctx: Context): void {
   record(sessionKey, { owner: created.is_name_implicit ? 'implicit' : 'user', name: created.name });
 }
 
-async function rename(sessionKey: string, name: string): Promise<void> {
+/** The name without its status mark and prefix: what the topic gave it. */
+function baseOf(title: ThreadTitle | undefined): string {
+  let name = title?.name ?? '';
+  if (title?.status && name.startsWith(title.status)) name = name.slice(title.status.length);
+  if (title?.prefix && name.startsWith(title.prefix)) name = name.slice(title.prefix.length);
+  return name;
+}
+
+function wantedOf(sessionKey: string): Wanted {
+  let w = wanted.get(sessionKey);
+  if (!w) {
+    const base = baseOf(state()[sessionKey]);
+    w = { ...(base ? { base } : {}), status: '' };
+    wanted.set(sessionKey, w);
+  }
+  return w;
+}
+
+/** The name the thread should have now: '' while there's nothing to name it after. */
+function targetName(sessionKey: string): string {
+  const w = wantedOf(sessionKey);
+  if (!w.base) return '';
+  return `${w.status}${state()[sessionKey]?.prefix ?? ''}${w.base}`.slice(0, MAX_NAME_LENGTH);
+}
+
+function unhold(sessionKey: string): void {
+  const timer = held.get(sessionKey);
+  if (timer) clearTimeout(timer);
+  held.delete(sessionKey);
+}
+
+function hold(sessionKey: string, waitMs: number): void {
+  if (held.has(sessionKey)) return;
+  const timer = setTimeout(() => {
+    held.delete(sessionKey);
+    void flush(sessionKey);
+  }, waitMs);
+  timer.unref?.();
+  held.set(sessionKey, timer);
+}
+
+/**
+ * Bring the thread's name in line with what it should be. A rename inside the
+ * cooldown is held until it runs out, unless `now`; one behind a rename still
+ * on its way waits for that one. Resolves once the rename this call started,
+ * if any, has been answered.
+ */
+function flush(sessionKey: string, now = false): Promise<void> {
+  if (!api || !isPrivateThread(sessionKey)) return Promise.resolve();
   const current = state()[sessionKey];
-  if (!api || current?.owner === 'user') return;
-  if (current?.name === name) return;
+  if (current?.owner === 'user') {
+    unhold(sessionKey);
+    return Promise.resolve();
+  }
+  const running = inFlight.get(sessionKey);
+  if (running) return running.then(() => flush(sessionKey, now));
+
+  const name = targetName(sessionKey);
+  if (!name || name === current?.name) {
+    unhold(sessionKey);
+    return Promise.resolve();
+  }
+  const wait = now ? 0 : (lastRenameAt.get(sessionKey) ?? 0) + RENAME_COOLDOWN_MS - Date.now();
+  if (wait > 0) {
+    hold(sessionKey, wait);
+    return Promise.resolve();
+  }
+  unhold(sessionKey);
+  const sending = rename(sessionKey, name, wantedOf(sessionKey).status)
+    .finally(() => inFlight.delete(sessionKey));
+  inFlight.set(sessionKey, sending);
+  return sending;
+}
+
+async function rename(sessionKey: string, name: string, status: string): Promise<void> {
   const { chatId, threadId } = parseSessionKey(sessionKey);
   lastRenameAt.set(sessionKey, Date.now());
-  renamesInFlight++;
   try {
-    await api.editForumTopic(chatId, threadId!, { name });
+    await api!.editForumTopic(chatId, threadId!, { name });
+    failures.delete(sessionKey);
     // Read again: the prefix may have changed while the call was out.
     const prefix = state()[sessionKey]?.prefix;
-    record(sessionKey, { owner: 'bot', name, ...(prefix ? { prefix } : {}) });
+    record(sessionKey, { owner: 'bot', name, ...(prefix ? { prefix } : {}), ...(status ? { status } : {}) });
   } catch (err) {
     console.debug(`[ThreadTitles] Failed to rename ${sessionKey}:`, err instanceof Error ? err.message : err);
-  } finally {
-    renamesInFlight--;
+    // A topic's rename can wait for the next one, but a status mark that
+    // didn't go on or come off says the wrong thing until then.
+    const tries = (failures.get(sessionKey) ?? 0) + 1;
+    failures.set(sessionKey, tries);
+    if (tries <= MAX_STATUS_RETRIES && (state()[sessionKey]?.status ?? '') !== wantedOf(sessionKey).status) {
+      hold(sessionKey, RENAME_COOLDOWN_MS);
+    }
   }
 }
 
@@ -158,7 +274,7 @@ async function rename(sessionKey: string, name: string): Promise<void> {
  * For /botrebuild's "when idle", which would otherwise restart over them.
  */
 export function renamesOutstanding(): number {
-  return pending.size + renamesInFlight;
+  return held.size + inFlight.size;
 }
 
 /**
@@ -169,24 +285,25 @@ export function renamesOutstanding(): number {
  */
 export function syncThreadTitle(sessionKey: string, topic: string, project?: string): void {
   if (!namesThread(sessionKey)) return;
-  const name = threadName(topic, state()[sessionKey]?.prefix, project);
-  if (!name) return;
+  const base = threadName(topic, '', project);
+  if (!base) return;
+  wantedOf(sessionKey).base = base;
+  void flush(sessionKey);
+}
 
-  const held = pending.get(sessionKey);
-  if (held) clearTimeout(held.timer);
-  pending.delete(sessionKey);
-
-  const wait = (lastRenameAt.get(sessionKey) ?? 0) + RENAME_COOLDOWN_MS - Date.now();
-  if (wait <= 0) {
-    void rename(sessionKey, name);
-    return;
-  }
-  const timer = setTimeout(() => {
-    pending.delete(sessionKey);
-    void rename(sessionKey, name);
-  }, wait);
-  timer.unref?.();
-  pending.set(sessionKey, { name, timer });
+/**
+ * Put a status mark in front of the thread's name, or take it off with ''.
+ * Unlike a mark the user asked for, this goes through the cooldown: it says
+ * how the thread is doing, and nobody is looking at it change. A no-op for a
+ * name the user chose.
+ */
+export function setThreadStatus(sessionKey: string, status: string): void {
+  if (!namesThread(sessionKey)) return;
+  const w = wantedOf(sessionKey);
+  if (w.status === status) return;
+  w.status = status;
+  failures.delete(sessionKey);
+  void flush(sessionKey);
 }
 
 /**
@@ -208,29 +325,27 @@ export async function markThreadName(
   if (!api || !isPrivateThread(sessionKey) || !current?.name) return 'unnamed';
   if (current.owner === 'user') return 'user-named';
 
+  // Before the prefix changes, so the name's base is still read right.
+  wantedOf(sessionKey);
   const oldPrefix = current.prefix ?? '';
   const rest = oldPrefix.startsWith(mark) ? oldPrefix.slice(mark.length) : oldPrefix;
   const prefix = on ? mark + rest : rest;
-
-  // A rename held for the cooldown carries the newer topic: that one goes now.
-  const held = pending.get(sessionKey);
-  if (held) clearTimeout(held.timer);
-  pending.delete(sessionKey);
-  const latest = held?.name ?? current.name;
-  const base = latest.startsWith(oldPrefix) ? latest.slice(oldPrefix.length) : latest;
-  const name = `${prefix}${base}`.slice(0, MAX_NAME_LENGTH);
 
   const next: ThreadTitle = { ...current };
   if (prefix) next.prefix = prefix;
   else delete next.prefix;
   record(sessionKey, next);
-  await rename(sessionKey, name);
-  return state()[sessionKey]?.name === name ? 'renamed' : 'unnamed';
+  // A rename held for the cooldown carries the newer topic: it goes now, with the mark.
+  await flush(sessionKey, true);
+  const name = targetName(sessionKey);
+  return name && state()[sessionKey]?.name === name ? 'renamed' : 'unnamed';
 }
 
-/** The thread's name as last seen or set, for naming it in a message. */
+/** The thread's name as last seen or set, for naming it in a message: without a status mark. */
 export function threadDisplayName(sessionKey: string): string | undefined {
-  return state()[sessionKey]?.name;
+  const title = state()[sessionKey];
+  if (!title?.name) return undefined;
+  return title.status && title.name.startsWith(title.status) ? title.name.slice(title.status.length) : title.name;
 }
 
 /** Whether the thread still has the name Telegram gave it on creation from the "All" view. */
@@ -240,9 +355,9 @@ export function hasImplicitName(sessionKey: string): boolean {
 
 /** Drop what's kept about a thread that no longer exists, and any rename still waiting for it. */
 export function forgetThreadTitle(sessionKey: string): void {
-  const held = pending.get(sessionKey);
-  if (held) clearTimeout(held.timer);
-  pending.delete(sessionKey);
+  unhold(sessionKey);
+  wanted.delete(sessionKey);
+  failures.delete(sessionKey);
   lastRenameAt.delete(sessionKey);
   if (!state()[sessionKey]) return;
   delete state()[sessionKey];
@@ -252,6 +367,11 @@ export function forgetThreadTitle(sessionKey: string): void {
 /** Start naming threads on `bot`. Call once, after auth, before the handlers. */
 export function initThreadTitles(bot: Bot): void {
   api = bot.api;
+  // A status mark is only true while the bot runs: whatever waited on its
+  // user stopped waiting when it went down.
+  for (const [sessionKey, title] of Object.entries(state())) {
+    if (title.status && title.owner !== 'user') void flush(sessionKey);
+  }
   bot.use((ctx: Context, next: NextFunction) => {
     try {
       observe(ctx);
@@ -267,7 +387,9 @@ export function resetThreadTitlesForTest(testApi?: Api): void {
   threads = undefined;
   api = testApi;
   lastRenameAt.clear();
-  for (const { timer } of pending.values()) clearTimeout(timer);
-  pending.clear();
-  renamesInFlight = 0;
+  for (const timer of held.values()) clearTimeout(timer);
+  held.clear();
+  inFlight.clear();
+  wanted.clear();
+  failures.clear();
 }

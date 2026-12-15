@@ -26,7 +26,14 @@ vi.mock('../../src/telegram/background-activity-card.js', () => ({ hasRunningTas
 const listSchedules = vi.fn((_key: string): Array<{ disabled: boolean }> => []);
 vi.mock('../../src/claude/scheduler.js', () => ({ scheduler: { listSchedules } }));
 const judgeThreads = vi.fn();
-vi.mock('../../src/claude/thread-judge-haiku.js', () => ({ judgeThreads }));
+vi.mock('../../src/claude/thread-judge-haiku.js', () => ({
+  judgeThreads,
+  // No cache here: every list asks, as each case expects.
+  judgeThreadsCached: async (items: Array<{ summary: unknown }>) => {
+    const verdicts = await judgeThreads(items.map((i) => i.summary));
+    return verdicts ? { verdicts, failed: false } : { verdicts: items.map(() => undefined), failed: true };
+  },
+}));
 const deleteThread = vi.fn(async (_api: unknown, _key: string, _why?: string): Promise<string | null> => null);
 vi.mock('../../src/bot/handlers/command/thread.js', () => ({ deleteThread }));
 const forgotten = new Set<string>();

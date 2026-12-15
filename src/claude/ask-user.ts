@@ -31,6 +31,7 @@ import {
   letteredOptionLines,
 } from '../telegram/lettered-options.js';
 import { TYPED_ANSWER_HINT } from './typed-answer.js';
+import { startWaiting, type EndWait, type WaitKind } from './waiting-on-user.js';
 
 export interface AskUserAnswer {
   /** The label of the option the user selected, or the answer they typed. */
@@ -298,6 +299,8 @@ interface PendingEntry {
    * closes it when the exchange is over.
    */
   ownerCloses?: boolean;
+  /** Ends the session's wait on the user (waiting-on-user.ts). */
+  endWait: EndWait;
 }
 
 /**
@@ -314,11 +317,12 @@ const pending: Map<string, PendingEntry> = new Map();
 // asks in one session.
 const pendingBySession: Map<string, number> = new Map();
 
-function clearPending(id: string): PendingEntry | undefined {
+function clearPending(id: string, timedOut = false): PendingEntry | undefined {
   const entry = pending.get(id);
   if (!entry) return undefined;
   pending.delete(id);
   clearTimeout(entry.timer);
+  entry.endWait(timedOut);
   if (entry.sessionKey) {
     const next = (pendingBySession.get(entry.sessionKey) ?? 1) - 1;
     if (next <= 0) pendingBySession.delete(entry.sessionKey);
@@ -336,7 +340,7 @@ export function createPendingQuestion(
   timeoutMs: number = questionTimeoutMs(),
   sessionKey?: string,
   allowedResponderIds?: number[],
-  opts?: { ownerCloses?: boolean },
+  opts?: { ownerCloses?: boolean; waitKind?: WaitKind },
 ): { id: string; promise: Promise<AskUserAnswer | null> } {
   const id = crypto.randomBytes(4).toString('hex');
   let resolveFn!: (answer: AskUserAnswer | null) => void;
@@ -345,7 +349,7 @@ export function createPendingQuestion(
   });
 
   const timer = setTimeout(() => {
-    const entry = clearPending(id);
+    const entry = clearPending(id, true);
     if (entry) entry.resolve(null);
   }, timeoutMs);
 
@@ -356,6 +360,7 @@ export function createPendingQuestion(
     sessionKey,
     ...(allowedResponderIds && allowedResponderIds.length > 0 ? { allowedResponderIds } : {}),
     ...(opts?.ownerCloses ? { ownerCloses: true } : {}),
+    endWait: sessionKey ? startWaiting(sessionKey, opts?.waitKind ?? 'question') : () => {},
   });
   if (sessionKey) {
     pendingBySession.set(sessionKey, (pendingBySession.get(sessionKey) ?? 0) + 1);
@@ -460,12 +465,14 @@ export function getQuestionResponders(id: string): number[] | undefined {
  * request, as one: the status bubble says the turn is waiting on them.
  * Returns the call that ends the wait, which is safe to make more than once.
  */
-export function noteAwaitingUser(sessionKey: string): () => void {
+export function noteAwaitingUser(sessionKey: string, kind: WaitKind = 'question'): EndWait {
   pendingBySession.set(sessionKey, (pendingBySession.get(sessionKey) ?? 0) + 1);
+  const endWait = startWaiting(sessionKey, kind);
   let ended = false;
-  return () => {
+  return (timedOut = false) => {
     if (ended) return;
     ended = true;
+    endWait(timedOut);
     const next = (pendingBySession.get(sessionKey) ?? 1) - 1;
     if (next <= 0) pendingBySession.delete(sessionKey);
     else pendingBySession.set(sessionKey, next);

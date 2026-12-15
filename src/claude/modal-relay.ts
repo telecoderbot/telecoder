@@ -557,7 +557,7 @@ async function ask(
   stage: RelayStage,
   hooks: RelayHooks | undefined,
 ): Promise<{ answer: AskUserAnswer } | { answer: null; told: boolean }> {
-  const { id, promise } = createPendingQuestion(labels, undefined, sessionKey);
+  const { id, promise } = createPendingQuestion(labels, undefined, sessionKey, undefined, { waitKind: 'dialog' });
   const keyboard = layOut(choices, labels, (idx) => `q:${id}:${idx}`);
   const { sent, entities } = await send(ctx, sessionKey, message, keyboard);
   await tell(hooks?.posted);

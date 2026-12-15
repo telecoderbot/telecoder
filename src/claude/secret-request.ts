@@ -539,8 +539,12 @@ export async function requestSecret(
   };
 
   pending.set(sessionKey, entry);
-  const stopAwaiting = noteAwaitingUser(sessionKey);
-  const timer = setTimeout(() => endWith('timeout'), waitMs);
+  const stopAwaiting = noteAwaitingUser(sessionKey, 'secret');
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    endWith('timeout');
+  }, waitMs);
   const onAbort = (): void => endWith('agent');
   signal?.addEventListener('abort', onAbort, { once: true });
   if (signal?.aborted) endWith('agent');
@@ -687,7 +691,7 @@ export async function requestSecret(
     signal?.removeEventListener('abort', onAbort);
     setup?.kill();
     if (pending.get(sessionKey) === entry) pending.delete(sessionKey);
-    stopAwaiting();
+    stopAwaiting(timedOut);
     await deps.onSettled?.().catch(() => {});
   }
 }

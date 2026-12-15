@@ -189,6 +189,7 @@ export async function evaluateToolCall(req: GateRequest): Promise<GateDecision> 
     timeoutMs,
     req.sessionKey,
     responderIds,
+    { waitKind: 'permission' },
   );
 
   const keyboard = optionLabels.map((label, idx) => [{

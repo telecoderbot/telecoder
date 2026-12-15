@@ -28,6 +28,13 @@ In private chats the bot names each thread after what it's about, as
 `project · topic`, and renames it as the topic changes (at most once a minute). A name you
 type yourself is never overwritten. Group topics keep the names you give them.
 
+A thread that has waited on you for a minute, on a question, a permission prompt or one of
+Claude Code's dialogs such as plan approval, gets a ❓ in front of its name, so the thread
+list shows where you're needed. It comes off once you answer. A question that times out
+unanswered keeps it until you next send something or tap a button in that thread. A
+question you answer within the minute doesn't rename the thread at all, since each rename
+leaves a notice in it.
+
 The topic comes from a quick Haiku call on each message. Turn that off with
 `AUTO_TOPIC_HAIKU=false`, or set the topic yourself with `/topic`.
 
@@ -174,6 +181,23 @@ then on. Telegram doesn't let a button like this take you there, so tap the butt
 more, now an Open button, to go to the new thread. This works for threads deleted with `/threaddelete` or
 `/threadcleanup` straight away, and for threads deleted by hand within a minute or so, once
 TeleCoder has noticed (see below).
+
+## Which threads need you
+
+`/threads` lists the chat's threads in groups, each linked to its thread:
+
+- **❓ Waiting on you**: a question, permission prompt, Claude Code dialog, secret request or
+  poll is open, or timed out and you haven't been back to the thread since, or a message set
+  aside with `/later` asks whether to send it. The longest wait comes first.
+- **⏳ Working**: a turn is running, messages wait for one, or a background task runs.
+- **🔸 Loose ends** and **✅ Done**: the thread has finished. Haiku reads the end of each, as
+  for `/threadcleanup`, to tell finished work from a question you didn't answer or a next
+  step you didn't take up. It keeps its verdicts until a thread moves on, so another
+  `/threads` only asks about threads that changed. Only the 40 most recently used are read;
+  older ones are listed as not checked.
+
+**🔄 Refresh** updates the list, and **🧹 Clean up** opens `/threadcleanup`'s list for every
+idle thread. `/threads` works in private chats only.
 
 ## Spring cleaning
 

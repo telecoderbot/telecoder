@@ -99,7 +99,7 @@ export interface FormView {
 interface FormState extends FormView {
   resolve: (answers: FormAnswer[] | null) => void;
   timer: NodeJS.Timeout;
-  endWait: () => void;
+  endWait: (timedOut?: boolean) => void;
   /** The body as last rendered, so an expiry can be written under it. */
   lastText: string;
   allowedResponderIds?: number[];
@@ -310,12 +310,12 @@ export function buildFormConfirmation(
 
 // ── Registry ─────────────────────────────────────────────────────────
 
-function clearPending(id: string): FormState | undefined {
+function clearPending(id: string, timedOut = false): FormState | undefined {
   const entry = pending.get(id);
   if (!entry) return undefined;
   pending.delete(id);
   clearTimeout(entry.timer);
-  entry.endWait();
+  entry.endWait(timedOut);
   return entry;
 }
 
@@ -337,7 +337,7 @@ export function createPendingForm(
     resolveFn = resolve;
   });
   const timer = setTimeout(() => {
-    const entry = clearPending(id);
+    const entry = clearPending(id, true);
     if (entry) entry.resolve(null);
   }, timeoutMs);
 

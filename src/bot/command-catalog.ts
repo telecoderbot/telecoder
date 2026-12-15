@@ -49,6 +49,7 @@ export function buildCommandMenu(): CommandMenuEntry[] {
     { command: 'branch', description: '🌱 Branch this conversation into a new thread or another bot' },
     { command: 'spinoff', description: '🌱 Split a task off into a new thread' },
     { command: 'threaddelete', description: '🗑️ Delete this thread and end its session' },
+    { command: 'threads', description: '🧵 See which threads wait on you, are working, or are done' },
     { command: 'threadcleanup', description: '🧹 Delete idle threads in one go, leaving unfinished work alone' },
     { command: 'threadkeep', description: '📌 Keep this thread out of /threadcleanup' },
     { command: 'tree', description: '🌳 Show where this conversation branched, and jump between branches' },

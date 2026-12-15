@@ -93,3 +93,51 @@ export async function judgeThreads(threads: ThreadSummary[]): Promise<Array<Thre
     clearTimeout(timer);
   }
 }
+
+/** Verdicts kept per thread, for as long as the thread hasn't moved on. */
+const MAX_CACHED_VERDICTS = 500;
+const verdictCache = new Map<string, { stamp: string; verdict: ThreadVerdict }>();
+
+export interface JudgeItem {
+  sessionKey: string;
+  /** Changes whenever the thread does (its last activity): a verdict for an older stamp is stale. */
+  stamp: string;
+  summary: ThreadSummary;
+}
+
+/**
+ * judgeThreads, asking Haiku only about threads that changed since it last
+ * judged them. `failed` when Haiku was asked and gave nothing; the verdicts
+ * it already had still come back.
+ */
+export async function judgeThreadsCached(
+  items: JudgeItem[],
+  judge: typeof judgeThreads = judgeThreads,
+): Promise<{ verdicts: Array<ThreadVerdict | undefined>; failed: boolean }> {
+  const verdicts = items.map((item) => {
+    const hit = verdictCache.get(item.sessionKey);
+    return hit?.stamp === item.stamp ? hit.verdict : undefined;
+  });
+  const ask = items.flatMap((item, i) => (verdicts[i] === undefined ? [i] : []));
+  if (ask.length === 0) return { verdicts, failed: false };
+
+  const fresh = await judge(ask.map((i) => items[i]!.summary));
+  if (!fresh) return { verdicts, failed: true };
+  ask.forEach((i, n) => {
+    const verdict = fresh[n];
+    if (!verdict) return;
+    verdicts[i] = verdict;
+    const item = items[i]!;
+    verdictCache.delete(item.sessionKey);
+    verdictCache.set(item.sessionKey, { stamp: item.stamp, verdict });
+  });
+  while (verdictCache.size > MAX_CACHED_VERDICTS) {
+    verdictCache.delete(verdictCache.keys().next().value!);
+  }
+  return { verdicts, failed: false };
+}
+
+/** Test hook: forget every kept verdict. */
+export function resetVerdictCacheForTest(): void {
+  verdictCache.clear();
+}

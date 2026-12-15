@@ -11,6 +11,7 @@
  */
 
 import { questionTimeoutMs } from './ask-user.js';
+import { startWaiting, type EndWait } from './waiting-on-user.js';
 
 interface PendingPollEntry {
   resolve: (answer: PollAnswer | null) => void;
@@ -18,6 +19,8 @@ interface PendingPollEntry {
   optionLabels: string[];
   allowsMultiple: boolean;
   sessionKey?: string;
+  /** Ends the session's wait on the user (waiting-on-user.ts). */
+  endWait: EndWait;
 }
 
 export interface PollAnswer {
@@ -29,11 +32,12 @@ export interface PollAnswer {
 
 const pending: Map<string, PendingPollEntry> = new Map();
 
-function clearPending(pollId: string): PendingPollEntry | undefined {
+function clearPending(pollId: string, timedOut = false): PendingPollEntry | undefined {
   const entry = pending.get(pollId);
   if (!entry) return undefined;
   pending.delete(pollId);
   clearTimeout(entry.timer);
+  entry.endWait(timedOut);
   return entry;
 }
 
@@ -51,10 +55,13 @@ export function createPendingPoll(
 ): Promise<PollAnswer | null> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
-      const entry = clearPending(pollId);
+      const entry = clearPending(pollId, true);
       if (entry) entry.resolve(null);
     }, timeoutMs);
-    pending.set(pollId, { resolve, timer, optionLabels, allowsMultiple, sessionKey });
+    pending.set(pollId, {
+      resolve, timer, optionLabels, allowsMultiple, sessionKey,
+      endWait: sessionKey ? startWaiting(sessionKey, 'poll') : () => {},
+    });
   });
 }
 

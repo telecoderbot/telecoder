@@ -23,7 +23,7 @@ import type { Api, Context } from 'grammy';
 import type { InlineKeyboardButton } from 'grammy/types';
 import { sessionHistory, type SessionHistoryEntry } from '../../../claude/session-history.js';
 import { scheduler } from '../../../claude/scheduler.js';
-import { judgeThreads, type ThreadSummary, type ThreadVerdict } from '../../../claude/thread-judge-haiku.js';
+import { judgeThreadsCached, type ThreadSummary, type ThreadVerdict } from '../../../claude/thread-judge-haiku.js';
 import { hasRunningTasks } from '../../../telegram/background-activity-card.js';
 import { EntityText, type EntityMessage } from '../../../telegram/entities.js';
 import { cutLabel } from '../../../telegram/prompt-label.js';
@@ -158,6 +158,8 @@ export function buildView(
   survey: { rows: ThreadRow[]; skipped: SkippedThread[] },
   verdicts: Array<ThreadVerdict | undefined> | undefined,
   now = Date.now(),
+  /** Haiku was asked about some of them and gave nothing: the rest came from earlier verdicts. */
+  failed = false,
 ): CleanupView {
   const rows = survey.rows.slice(0, MAX_ROWS).map((row, i) => ({ ...row, verdict: verdicts?.[i] }));
   return {
@@ -168,7 +170,7 @@ export function buildView(
     ticked: new Set(rows.flatMap((row, i) => (row.verdict === 'open' ? [] : [i]))),
     skipped: survey.skipped,
     more: Math.max(0, survey.rows.length - MAX_ROWS),
-    judged: rows.length === 0 ? 'no' : verdicts ? 'yes' : 'failed',
+    judged: rows.length === 0 ? 'no' : verdicts && !failed ? 'yes' : 'failed',
     expiresAt: now + VIEW_TTL_MS,
   };
 }
@@ -251,6 +253,11 @@ export async function handleThreadCleanup(ctx: Context): Promise<void> {
     return;
   }
 
+  await startCleanup(ctx, chatId, sessionKey, minIdleMs);
+}
+
+/** Post the list of threads to clean up, sent from the thread `sessionKey`. Also /threads' Clean up button. */
+export async function startCleanup(ctx: Context, chatId: number, sessionKey: string, minIdleMs: number): Promise<void> {
   const now = Date.now();
   pruneViews(now);
   const survey = surveyThreads(chatId, sessionKey, minIdleMs, now);
@@ -261,8 +268,10 @@ export async function handleThreadCleanup(ctx: Context): Promise<void> {
 
   const shown = Math.min(survey.rows.length, MAX_ROWS);
   const status = await ctx.reply(`🧹 Looking through ${shown} idle thread${shown === 1 ? '' : 's'} for loose ends…`);
-  const verdicts = await judgeThreads(survey.rows.slice(0, MAX_ROWS).map((r) => r.summary));
-  const view = buildView(chatId, minIdleMs, survey, verdicts);
+  const judged = await judgeThreadsCached(survey.rows.slice(0, MAX_ROWS).map((r) => ({
+    sessionKey: r.sessionKey, stamp: r.lastActivity, summary: r.summary,
+  })));
+  const view = buildView(chatId, minIdleMs, survey, judged.verdicts, Date.now(), judged.failed);
   views.set(view.id, view);
   const { text, keyboard } = renderView(view);
   await editFormatted(ctx.api, chatId, status.message_id, text, { reply_markup: { inline_keyboard: keyboard } });

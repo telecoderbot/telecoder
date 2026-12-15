@@ -1,0 +1,154 @@
+/**
+ * /threads: every thread of a private chat, grouped by how it's doing. The
+ * chat history, the busy signals and Haiku are stubbed; the waits are real.
+ */
+
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { Context } from 'grammy';
+
+const MIN = 60 * 1000;
+const NOW = Date.UTC(2026, 11, 15, 12);
+
+interface Entry { topic?: string; projectName: string; lastActivity: string; lastMessagePreview: string; lastAssistantPreview?: string }
+const history = new Map<string, Entry>();
+vi.mock('../../src/claude/session-history.js', () => ({
+  sessionHistory: {
+    getAllActiveSessions: () => new Map(history),
+    getLastSession: (key: string) => history.get(key),
+  },
+}));
+const pendingWork = vi.fn((_key: string): string | undefined => undefined);
+vi.mock('../../src/bot/middleware/queued-messages.js', () => ({ pendingWork }));
+const hasRunningTasks = vi.fn((_key: string) => false);
+vi.mock('../../src/telegram/background-activity-card.js', () => ({ hasRunningTasks }));
+vi.mock('../../src/claude/scheduler.js', () => ({ scheduler: { listSchedules: () => [] } }));
+const judgeThreads = vi.fn();
+vi.mock('../../src/claude/thread-judge-haiku.js', () => ({
+  judgeThreads,
+  judgeThreadsCached: async (items: Array<{ summary: unknown }>) => {
+    const verdicts = await judgeThreads(items.map((i) => i.summary));
+    return verdicts ? { verdicts, failed: false } : { verdicts: items.map(() => undefined), failed: true };
+  },
+}));
+vi.mock('../../src/bot/handlers/command/thread.js', () => ({ deleteThread: vi.fn() }));
+vi.mock('../../src/bot/deleted-threads.js', () => ({ isThreadForgotten: () => false }));
+vi.mock('../../src/telegram/thread-titles.js', () => ({
+  hasImplicitName: () => false,
+  threadDisplayName: () => undefined,
+  threadName: (topic: string, _prefix: string, project: string) => [project, topic].filter(Boolean).join(' · '),
+}));
+
+const threads = await import('../../src/bot/handlers/command/threads.js');
+const { startWaiting, resetWaitingForTest } = await import('../../src/claude/waiting-on-user.js');
+
+const CHAT = 37620077;
+const keyOf = (thread: number) => `${CHAT}:${thread}`;
+
+function thread(id: number, minutesAgo: number, chat = CHAT): void {
+  history.set(`${chat}:${id}`, {
+    topic: `topic ${id}`,
+    projectName: 'proj',
+    lastActivity: new Date(NOW - minutesAgo * MIN).toISOString(),
+    lastMessagePreview: `asked ${id}`,
+    lastAssistantPreview: `answered ${id}`,
+  });
+}
+
+function command(type = 'private') {
+  return {
+    chat: { id: CHAT, type },
+    me: { username: 'my_bot' },
+    message: { text: '/threads', is_topic_message: true, message_thread_id: 1 },
+    reply: vi.fn(async (_text: string, _other?: unknown) => ({ message_id: 500 })),
+    api: { editMessageText: vi.fn(async (..._args: unknown[]) => true) },
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  history.clear();
+  resetWaitingForTest();
+  pendingWork.mockImplementation(() => undefined);
+  hasRunningTasks.mockImplementation(() => false);
+  judgeThreads.mockImplementation(async (items: unknown[]) => items.map(() => 'done'));
+});
+
+describe('/threads', () => {
+  it('groups the threads by how they are doing, each linked', async () => {
+    thread(2, 30);
+    thread(3, 5);
+    thread(4, 90);
+    thread(5, 600);
+    thread(6, 1, 999); // another chat
+    startWaiting(keyOf(2), 'permission', NOW - 12 * MIN);
+    pendingWork.mockImplementation((key) => (key === keyOf(3) ? 'working' : undefined));
+    judgeThreads.mockImplementation(async () => ['open', 'done']);
+
+    const ctx = command();
+    await threads.handleThreads(ctx as unknown as Context);
+
+    const body = ctx.api.editMessageText.mock.calls.at(-1)![2] as string;
+    expect(body).toContain('❓ Waiting on you (1)\n• proj · topic 2 · permission prompt · 12m');
+    expect(body).toContain('⏳ Working (1)\n• proj · topic 3 · 5m');
+    expect(body).toContain('🔸 Loose ends (1)\n• proj · topic 4 · 1h');
+    expect(body).toContain('✅ Done (1)\n• proj · topic 5 · 10h');
+    expect(body).not.toContain('topic 6');
+    // Haiku reads only the finished ones, most recently used first.
+    expect(judgeThreads).toHaveBeenCalledWith([
+      expect.objectContaining({ topic: 'topic 4' }),
+      expect.objectContaining({ topic: 'topic 5' }),
+    ]);
+    const urls = (ctx.api.editMessageText.mock.calls.at(-1)![3] as { entities: Array<{ url?: string }> }).entities
+      .flatMap((e) => (e.url ? [e.url] : []));
+    expect(urls).toContain('https://t.me/my_bot/2');
+  });
+
+  it('counts a message set aside as waiting on the user, and a background task as working', () => {
+    pendingWork.mockImplementation((key) => (key === keyOf(2) ? 'message set aside' : undefined));
+    hasRunningTasks.mockImplementation((key) => key === keyOf(3));
+
+    expect(threads.threadState(keyOf(2))).toEqual({ state: 'waiting', detail: 'message set aside' });
+    expect(threads.threadState(keyOf(3))).toEqual({ state: 'working', detail: 'background task' });
+    expect(threads.threadState(keyOf(4))).toEqual({ state: 'unchecked' });
+
+    startWaiting(keyOf(5), 'dialog', NOW - 20 * MIN)(true);
+    expect(threads.threadState(keyOf(5))).toEqual({ state: 'waiting', detail: 'Claude Code dialog, timed out', since: NOW - 20 * MIN });
+  });
+
+  it('says so when Haiku could not check, and offers a refresh', async () => {
+    thread(2, 30);
+    judgeThreads.mockImplementation(async () => undefined);
+
+    const ctx = command();
+    await threads.handleThreads(ctx as unknown as Context);
+
+    const body = ctx.api.editMessageText.mock.calls.at(-1)![2] as string;
+    expect(body).toContain('▫️ Not checked (1)');
+    expect(body).toContain('Haiku couldn\'t check');
+    const other = ctx.api.editMessageText.mock.calls.at(-1)![3] as { reply_markup: { inline_keyboard: Array<Array<{ callback_data: string }>> } };
+    expect(other.reply_markup.inline_keyboard.flat().map((b) => b.callback_data)).toEqual(['threads:r', 'threads:c']);
+  });
+
+  it('only checks the most recently used finished threads', () => {
+    const rows = Array.from({ length: threads.MAX_JUDGED + 5 }, (_, i) => ({
+      sessionKey: keyOf(i + 2), threadId: i + 2, name: `t${i}`, state: 'unchecked' as const,
+      ageMs: i * MIN, lastActivity: String(i), summary: {},
+    }));
+    expect(threads.rowsToJudge(rows)).toHaveLength(threads.MAX_JUDGED);
+  });
+
+  it('works in private chats only', async () => {
+    const ctx = command('supergroup');
+    await threads.handleThreads(ctx as unknown as Context);
+    expect(ctx.reply.mock.calls[0]![0]).toContain('works in private chats');
+    expect(judgeThreads).not.toHaveBeenCalled();
+  });
+
+  it('says there are no threads yet', () => {
+    const { text, keyboard } = threads.renderStatus([], {});
+    expect(text.text).toContain('No threads here yet');
+    expect(keyboard).toEqual([]);
+  });
+});

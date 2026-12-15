@@ -107,6 +107,7 @@ export function getAvailableCommands(): EntityMessage {
         '• `/branch` - Branch this conversation into a new thread or another bot',
         '• `/spinoff <task>` - Split a task off into a new thread, compacted around it (as a reply: from that message)',
         '• `/threaddelete` - Delete this thread and its messages, and end its session',
+        '• `/threads` - See which threads wait on you, are working, or are done',
         `• \`/threadcleanup [age]\` - Delete idle threads in one go, leaving unfinished work alone${adminTag}`,
         '• `/threadkeep [off]` - Keep this thread out of `/threadcleanup`',
         '• `/tree` - Show where this conversation branched, and jump between branches',
