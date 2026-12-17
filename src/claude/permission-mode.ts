@@ -185,7 +185,7 @@ export function modeClaudeChose(
 /**
  * True when the answers a dialog was given approved a plan: one of the `Yes`
  * rows under "Claude has written up a plan and is ready to execute. Would you
- * like to proceed?".
+ * like to proceed?" (a bare "Would you like to proceed?" since 2.1.345).
  *
  * Each of those rows names the mode the session goes on in. In a terminal one
  * of them is the mode the session had before plan mode ("Yes, and use auto

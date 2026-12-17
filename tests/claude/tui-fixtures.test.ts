@@ -78,9 +78,17 @@ describe('TUI fixtures', () => {
   it('reply: a finished turn, with its answer on screen', async () => {
     const { text, marks } = await replay('reply');
     expect(isGenerating(text)).toBe(false);
-    expect(hasInputBox(text)).toBe(true);
-    expect(blockingModal(text, marks)).toBeNull();
     expect(replyFromScreen(text)).toContain('fixture reply ok');
+    // Since 2.1.345 a turn in auto mode can end on Claude Code asking to learn
+    // the environment, drawn under the input box and taking its keys. That is
+    // a dialog the chat gets, like any other; without it, the box is free.
+    const modal = blockingModal(text, marks);
+    if (modal) {
+      expect(modal.title).toBe('Teach auto mode about your environment?');
+      expect(modal.options.map((o) => o.label)).toEqual(['Yes', 'Not now', "Don't show again"]);
+    } else {
+      expect(hasInputBox(text)).toBe(true);
+    }
   });
 
   it('permission-bash: a dialog with Yes first and No last, the cursor on Yes', async () => {
@@ -109,7 +117,8 @@ describe('TUI fixtures', () => {
     expect(modal).not.toBeNull();
     expect(asksToApprovePlan(modal!)).toBe(true);
     expect(modal!.options.length).toBeGreaterThanOrEqual(3);
-    expect(planFileOn(text)).toMatch(/\.claude\/plans\/.+/);
+    // The whole path, or since 2.1.345 the end of a name too long for the footer.
+    expect(planFileOn(text)).toMatch(/(?:\.claude\/plans\/|^…).+\.md$/);
   });
 
   it('ask-user-question: the question with its two answers', async () => {

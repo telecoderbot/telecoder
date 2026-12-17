@@ -44,6 +44,16 @@ reasoning — the commit bodies are the long form, this is the index.
   hadn't been trusted with failed with "Claude Code's input box never
   appeared" instead of offering *Yes, I trust this folder*.
 
+- **Plan approval and `/btw` work with Claude Code 2.1.345.** The plan
+  dialog now asks a bare "Would you like to proceed?" and names its file cut
+  short from the left (`…name.md`), so the bot no longer knew it as a plan:
+  the plan wasn't posted with the buttons, and a Yes wasn't seen as
+  approving it. The `/btw` panel's footer went lower case (`esc to close`),
+  which hid the side answer. Both are read again, and the TUI fixtures are
+  recaptured on 2.1.345. A turn in auto mode can now end on Claude Code
+  offering to learn your environment; that reaches the chat as a dialog
+  like any other.
+
 - **A subagent Claude waited on no longer stays "running" for good.** The
   background card counted every subagent as a background task and waited
   for the notice Claude writes when one finishes. A subagent Claude waits on

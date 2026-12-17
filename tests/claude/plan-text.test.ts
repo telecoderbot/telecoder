@@ -41,6 +41,15 @@ function planScreen(...footer: string[]): string {
   ].join('\n');
 }
 
+/** The same screen off a live 2.1.345 pty: a bare question, and the name cut from the left. */
+function planScreen345(...footer: string[]): string {
+  return planScreen(...footer)
+    .replace(' Claude has written up a plan and is ready to execute. Would you like to proceed?', ' Would you like to proceed?')
+    .replace('Yes, and switch to BYPASS PERMISSIONS (no further prompts) for this session', 'Yes, and use auto mode');
+}
+
+const ELIDED_FOOTER = ' ctrl+g to edit in Vim · …plan-this-create-a-breezy-umbrella-of-fb37aec5-dd62-471f-b86d-b2f2b9123b44.md · esc to cancel';
+
 const BASH_DIALOG = [
   SEP,
   ' Bash command',
@@ -93,12 +102,28 @@ describe('planFileOn', () => {
   it('is null for any other dialog', () => {
     expect(planFileOn(BASH_DIALOG)).toBeNull();
   });
+
+  it('reads the end of a name 2.1.345 cut from the left, between two hints', () => {
+    expect(planFileOn(planScreen345(ELIDED_FOOTER)))
+      .toBe('…plan-this-create-a-breezy-umbrella-of-fb37aec5-dd62-471f-b86d-b2f2b9123b44.md');
+  });
+
+  it('reads a whole path 2.1.345 had room for', () => {
+    expect(planFileOn(planScreen345(' ctrl+g to edit in Vim · ~/.claude/plans/p.md · esc to cancel')))
+      .toBe('~/.claude/plans/p.md');
+  });
 });
 
 describe('asksToApprovePlan', () => {
   it('knows the plan dialog from a prompt that quotes it', () => {
     expect(asksToApprovePlan(parseModal(planScreen(' ctrl+g to edit in Vim · ~/.claude/plans/p.md'))!)).toBe(true);
     expect(asksToApprovePlan(parseModal(BASH_DIALOG)!)).toBe(false);
+  });
+
+  it("knows 2.1.345's bare question by the plan's rows under it", () => {
+    expect(asksToApprovePlan(parseModal(planScreen345(ELIDED_FOOTER))!)).toBe(true);
+    const notAPlan = BASH_DIALOG.replace(' Do you want to proceed?', ' Would you like to proceed?');
+    expect(asksToApprovePlan(parseModal(notAPlan)!)).toBe(false);
   });
 });
 
@@ -132,6 +157,15 @@ describe('with a project on disk', () => {
     it("reads a plan from Claude Code's plans folder, as the dialog writes it", async () => {
       fs.writeFileSync(path.join(home, '.claude', 'plans', 'p.md'), '# Plan\n\n1. Do it.\n');
       expect(await readPlan('~/.claude/plans/p.md', cwd)).toBe('# Plan\n\n1. Do it.');
+    });
+
+    it('finds a plan by the end of its name, when that is all the footer had room for', async () => {
+      const plans = path.join(home, '.claude', 'plans');
+      fs.writeFileSync(path.join(plans, 'plan-this-of-fb37aec5.md'), 'The plan.');
+      fs.writeFileSync(path.join(plans, 'plan-that-of-0d00.md'), 'Another.');
+      expect(await readPlan('…is-of-fb37aec5.md', cwd)).toBe('The plan.');
+      expect(await readPlan('…of-nothing.md', cwd)).toBeNull();
+      expect(await readPlan('…', cwd)).toBeNull();
     });
 
     it('reads one kept in the project, by a relative or a full path', async () => {

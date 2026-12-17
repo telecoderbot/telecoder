@@ -52,8 +52,8 @@ export interface BtwPanel {
   text: string;
 }
 
-/** The panel's footer: its own key hints, always ending with this one. */
-const FOOTER_RE = /^ {2}(?:\S.* · )?Esc to close\s*$/;
+/** The panel's footer: its own key hints, always ending with this one (`esc` since 2.1.345). */
+const FOOTER_RE = /^ {2}(?:\S.* · )?[Ee]sc to close\s*$/;
 /** The input box's top edge, which the footer sits on, a blank row between. */
 const BOX_RULE_RE = /^─{10,}\s*$/;
 /** The question the panel answers, echoed as its first row. */

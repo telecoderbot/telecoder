@@ -99,7 +99,7 @@ const DETAIL_TITLE_RE = /^\S.* details$/;
  * the leading-glyph alternatives guard against a task whose own text happens
  * to contain that phrase.
  */
-const HINT_RE = /(?:↑\/↓|←|Esc|Enter)\s.*\bto close\b/;
+const HINT_RE = /(?:↑\/↓|←|[Ee]sc|[Ee]nter)\s.*\bto close\b/;
 
 /** A detail's hint offers a way back to the list; the list's doesn't. */
 const BACK_HINT_RE = /←\s+to go back\b/;

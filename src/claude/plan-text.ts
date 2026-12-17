@@ -18,7 +18,12 @@
  * Claude Code's plans folder, or the project, which is the one other place the
  * `plansDirectory` setting may point.
  *
- * Measured against Claude Code 2.1.332.
+ * Claude Code 2.1.345 changed both ends of that. The question is now a bare
+ * "Would you like to proceed?", and the footer reads `ctrl+g to edit in Vim ·
+ * …<name>.md · esc to cancel`, the path cut from the left to fit the line, so
+ * all that is left of it is the end of the file's name.
+ *
+ * Measured against Claude Code 2.1.332 and 2.1.345.
  */
 
 import * as fs from 'fs/promises';
@@ -32,9 +37,21 @@ import { sanitizeError, sanitizePath } from '../utils/sanitize.js';
 
 /** The question Claude Code puts over the rows that answer a plan, as a line of its own. */
 const PLAN_APPROVAL = /^Claude has written up a plan\b.*\bproceed\?$/i;
+/**
+ * The question as 2.1.345 asks it. It says nothing about a plan, so it only
+ * counts with a plan's own rows under it ({@link PLAN_ROW}). A permission
+ * prompt asks "Do you want to proceed?", and has neither.
+ */
+const BARE_APPROVAL = /^Would you like to proceed\?$/i;
+/** Rows only a plan's approval has. */
+const PLAN_ROW = /^(?:Yes, manually approve edits|Tell Claude what to change)$/;
+/** Where the footer starts the plan's name it had to cut from the left. */
+const ELIDED = '…';
 
 /** A line that ends in the path of a Markdown file. */
 const PLAN_FILE = /(?:^|\s)(\S+\.md)$/;
+/** What the footer puts between its parts. */
+const FOOTER_SEPARATOR = ' · ';
 /** A path that says where it starts from, as Claude Code writes the plans folder's. */
 const ROOTED = /^(?:~\/|\/)/;
 /** How many screen lines one path is put back together from. */
@@ -56,8 +73,11 @@ const MAX_INLINE_CHARS = 20_000;
  * prompt whose command happens to echo the sentence is not a plan.
  */
 export function asksToApprovePlan(dialog: TuiModal): boolean {
-  const prose = dialog.parts.flatMap((part) => (part.kind === 'text' ? part.lines : []));
-  return [dialog.title, ...prose].some((line) => PLAN_APPROVAL.test(line.trim()));
+  const prose = [dialog.title, ...dialog.parts.flatMap((part) => (part.kind === 'text' ? part.lines : []))]
+    .map((line) => line.trim());
+  if (prose.some((line) => PLAN_APPROVAL.test(line))) return true;
+  return prose.some((line) => BARE_APPROVAL.test(line))
+    && dialog.options.some((option) => PLAN_ROW.test(option.text));
 }
 
 /**
@@ -78,11 +98,20 @@ export function asksToApprovePlan(dialog: TuiModal): boolean {
 export function planFileOn(screenText: string): string | null {
   const lines = screenText.split('\n').map((line) => line.trimEnd());
   let question = -1;
-  lines.forEach((line, i) => { if (PLAN_APPROVAL.test(line.trim())) question = i; });
+  lines.forEach((line, i) => {
+    if (PLAN_APPROVAL.test(line.trim()) || BARE_APPROVAL.test(line.trim())) question = i;
+  });
   if (question < 0) return null;
   for (let i = lines.length - 1; i > question; i--) {
-    const match = PLAN_FILE.exec(lines[i]);
-    if (match) return ROOTED.test(match[1]) ? match[1] : rejoined(lines, i, question) ?? match[1];
+    // The name is one part of the footer, and since 2.1.345 not the last.
+    const parts = lines[i].split(FOOTER_SEPARATOR);
+    for (let p = parts.length - 1; p >= 0; p--) {
+      const match = PLAN_FILE.exec(parts[p].trimEnd());
+      if (!match) continue;
+      if (ROOTED.test(match[1]) || match[1].startsWith(ELIDED)) return match[1];
+      // A path wrapped onto lines of its own has the line to itself.
+      return (parts.length === 1 ? rejoined(lines, i, question) : null) ?? match[1];
+    }
   }
   return null;
 }
@@ -114,7 +143,10 @@ async function realPathOrNull(target: string): Promise<string | null> {
  * path leads anywhere but one of `roots`, links followed.
  */
 export async function readPlan(drawn: string, cwd: string, roots = planRoots(cwd)): Promise<string | null> {
-  const expanded = drawn.startsWith('~/') ? path.join(os.homedir(), drawn.slice(2)) : path.resolve(cwd, drawn);
+  const expanded = drawn.startsWith(ELIDED)
+    ? await elidedPlan(drawn.slice(ELIDED.length), roots)
+    : drawn.startsWith('~/') ? path.join(os.homedir(), drawn.slice(2)) : path.resolve(cwd, drawn);
+  if (!expanded) return null;
   const real = await realPathOrNull(expanded);
   if (!real) return null;
   const allowed = await Promise.all(roots.map(realPathOrNull));
@@ -126,6 +158,27 @@ export async function readPlan(drawn: string, cwd: string, roots = planRoots(cwd
   } catch {
     return null;
   }
+}
+
+/**
+ * The plan whose path ends in `tail`, the part of it a footer had room for.
+ * Looked for in the top of each root only: Claude Code's plans folder is
+ * flat, and the name carries the session's id, so one match is the rule.
+ * Should there be more, the newest is the plan just written.
+ */
+async function elidedPlan(tail: string, roots: string[]): Promise<string | null> {
+  if (!tail) return null;
+  let best: { file: string; mtime: number } | null = null;
+  for (const root of roots) {
+    const names = await fs.readdir(root).catch(() => [] as string[]);
+    for (const name of names) {
+      const file = path.join(root, name);
+      if (!file.endsWith(tail)) continue;
+      const stat = await fs.stat(file).catch(() => null);
+      if (stat?.isFile() && (!best || stat.mtimeMs > best.mtime)) best = { file, mtime: stat.mtimeMs };
+    }
+  }
+  return best?.file ?? null;
 }
 
 /** What the relay has already put in the chat for the dialog it is following. */
