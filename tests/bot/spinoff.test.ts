@@ -151,6 +151,12 @@ describe('/spinoff', () => {
     });
   });
 
+  it('tells the summary to keep the question a short reply answers', () => {
+    const focus = spinoffCompactFocus('yes make it');
+    expect(focus).toContain('keep that question or proposal in full');
+    expect(focus.endsWith('The task: yes make it')).toBe(true);
+  });
+
   it('asks for a task when there is none', async () => {
     replayIntoThread.mockClear();
     const ctx = command(702, '/spinoff');

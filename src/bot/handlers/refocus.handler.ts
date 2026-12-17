@@ -21,10 +21,19 @@ export const REFOCUS_USAGE = 'Usage: /refocus <task>\n\n'
   + 'Compacts this conversation around the task, then starts on it, in this chat. '
   + 'To keep the conversation as it is and carry on with the task in a new thread, use /spinoff.';
 
+/**
+ * A task can be a reply that only makes sense next to the message before it
+ * ("yes, make it", "option 2"), so the summary has to keep what it answers.
+ */
+export const SHORT_REPLY_FOCUS = 'The task may be a short reply to the conversation\'s last message, '
+  + 'such as an answer to a question or the go-ahead for a proposal. If so, keep that question or '
+  + 'proposal in full, so the reply still makes sense after the summary. ';
+
 /** What the conversation is compacted around: the task, which comes next. */
 export function refocusCompactFocus(task: string): string {
   return 'This conversation carries on with one task, which is the next message. '
     + 'Keep what that task needs: the decisions, constraints and knowledge of the code that bear on it. '
+    + SHORT_REPLY_FOCUS
     + 'Work that has no bearing on it can go, down to a line on what was done. '
     + 'Keep any background tasks still running, since they belong to this session. '
     + `The task: ${task}`;

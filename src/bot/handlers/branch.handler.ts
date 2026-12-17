@@ -74,6 +74,7 @@ import { replayIntoThread } from '../middleware/queued-messages.js';
 import { sanitizeError } from '../../utils/sanitize.js';
 import { summarizeTopicWithHaiku } from '../../claude/auto-topic-haiku.js';
 import { sessionHistory } from '../../claude/session-history.js';
+import { SHORT_REPLY_FOCUS } from './refocus.handler.js';
 import {
   getBranchLink,
   hasBranchLinkOn,
@@ -937,7 +938,9 @@ export function spinoffCompactFocus(task: string): string {
     + 'Keep what that task needs: the decisions, constraints and knowledge of the code that bear on it. '
     + 'The original conversation carries on separately in the same working directory, with its own work '
     + 'and background tasks; mention those only as far as they affect this task, and as belonging to the '
-    + `other session, not this one. The task: ${task}`;
+    + 'other session, not this one. '
+    + SHORT_REPLY_FOCUS
+    + `The task: ${task}`;
 }
 
 /**

@@ -106,7 +106,9 @@ one of the bot's messages to spin off from that earlier point. Spinoffs need thr
 When you don't need the full conversation any more, `/refocus <task>` does the same in this
 chat: it compacts the conversation around the task, then starts on it. That differs from a
 plain `/compact` followed by the task, because the summary is written for that task, so it keeps
-what the task needs and drops the rest.
+what the task needs and drops the rest. The task can be a short reply to the last message,
+like `/refocus yes, make it` after Claude asked whether to: the summary keeps that question,
+so the reply still makes sense. `/spinoff` does the same.
 
 ## The tree
 

@@ -1584,6 +1584,13 @@ describe('/refocus', () => {
   const compact = (task: string) => `/compact ${refocusCompactFocus(task)}`;
   const NOTICE = '🎯 Compacting this conversation around the task, then starting on it.';
 
+  it('tells the summary to keep the question a short reply answers', () => {
+    const focus = refocusCompactFocus('yes make it');
+    expect(focus).toContain('short reply to the conversation\'s last message');
+    expect(focus).toContain('keep that question or proposal in full');
+    expect(focus.endsWith('The task: yes make it')).toBe(true);
+  });
+
   it('compacts around the task, then sends the task once the compact is over', async () => {
     const id = send('/refocus write the migration');
     await advance();
