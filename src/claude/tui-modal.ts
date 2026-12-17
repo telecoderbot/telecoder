@@ -224,7 +224,18 @@ const LIST_HEADING = /^\s*(?:[\w.-]+(?: [\w.-]+)* MCPs(?: \(.*\))?|claude\.ai)\s
  * place its keys can go, and names the way between them: `↓ to select` under
  * `/permissions`' tabs, `↑ to tabs` and `↓ to return` in `/config`.
  */
-const KEY_HINT = /^(Enter(?:\/[^\s]+)?|Esc|Tab|Space|[a-z]|↑\/↓|←\/→(?:\/tab)?|[↑↓]|\/)\s+to\s+(.+)$/u;
+const KEY_HINT = /^([Ee]nter(?:\/[^\s]+)?|[Ee]sc|[Tt]ab|[Ss]pace|[a-z]|↑\/↓|←\/→(?:\/tab)?|[↑↓]|\/)\s+to\s+(.+)$/u;
+/**
+ * The named keys, as the rest of the bot spells them. Claude Code 2.1.345
+ * writes some footers in lower case (the trust dialog's `enter to confirm ·
+ * esc to cancel`), which no hint matched: the dialog read as none, and a new
+ * bot's first message waited on an input box the dialog was covering.
+ */
+const NAMED_KEY = /^(?:enter|esc|tab|space)(?=$|\/)/u;
+
+function canonicalKey(key: string): string {
+  return NAMED_KEY.test(key) ? key[0].toUpperCase() + key.slice(1) : key;
+}
 /**
  * The row a list of checkboxes ends on, which moves the dialog on: Claude
  * Code's question dialog draws `Next` under a question that takes several
@@ -381,7 +392,7 @@ export function parseKeyHints(footer: string): ModalKeyHint[] {
   const hints: ModalKeyHint[] = [];
   for (const part of footer.split('·')) {
     const match = KEY_HINT.exec(part.trim());
-    if (match) hints.push({ key: match[1], action: clip(match[2], 40) });
+    if (match) hints.push({ key: canonicalKey(match[1]), action: clip(match[2], 40) });
   }
   return hints;
 }

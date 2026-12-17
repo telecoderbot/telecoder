@@ -37,6 +37,13 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Fixed
 
+- **A new project's trust dialog reaches the chat again.** Claude Code
+  2.1.345 writes the dialog's footer in lower case (`enter to confirm · esc
+  to cancel`), which the bot didn't read as key hints. The dialog then read
+  as no dialog at all, so a bot's first message in a folder Claude Code
+  hadn't been trusted with failed with "Claude Code's input box never
+  appeared" instead of offering *Yes, I trust this folder*.
+
 - **A subagent Claude waited on no longer stays "running" for good.** The
   background card counted every subagent as a background task and waited
   for the notice Claude writes when one finishes. A subagent Claude waits on

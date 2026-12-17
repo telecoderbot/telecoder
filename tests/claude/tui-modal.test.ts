@@ -165,6 +165,17 @@ describe('parseModal', () => {
     expect(parseModal(trustDialog)?.highlighted).toBe(0);
   });
 
+  it('reads the trust dialog with the lower-case footer Claude Code 2.1.345 draws', () => {
+    // Off a live 2.1.345 pty in a fresh git repo. With no hint read off
+    // `enter to confirm · esc to cancel` the screen parsed as no dialog, and a
+    // new bot's first message failed on an input box that never came.
+    const lower = trustDialog.replace('Enter to confirm · Esc to cancel', 'enter to confirm · esc to cancel');
+    expect(lower).not.toBe(trustDialog);
+    const modal = parseModal(lower);
+    expect(modal?.options.map((o) => o.label)).toEqual(['No, exit', 'Yes, I trust this folder']);
+    expect(modal?.hints.map((h) => h.key)).toEqual(['Enter', 'Esc']);
+  });
+
   it('stops collecting rows at the blurb above and the footer below', () => {
     const modal = parseModal(trustDialog);
     expect(modal?.options).toHaveLength(2);
