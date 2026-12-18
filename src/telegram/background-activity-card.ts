@@ -20,7 +20,9 @@
  * when it goes stale (a turn ran) or when something notify-worthy lands and
  * the current card has been on screen a while. Bursts collapse into one
  * message; a genuinely new event still buzzes the phone. REANCHOR_FLOOR_MS is
- * the knob trading notifications against message count.
+ * the knob trading notifications against message count. A card nothing was
+ * posted below is not sealed for that, but moved: posted again with all it
+ * held and the old one deleted, so the buzz doesn't leave two cards in a row.
  *
  * Nothing new may come in for a long while, though: a build in the background
  * says nothing until it ends. So the card is also brought down when a turn
@@ -106,8 +108,8 @@ interface CardState {
    * "running" forever.
    */
   sealPending: boolean;
-  /** A bringCardDown that arrived mid-send, run once the send resolves. */
-  bringDownPending: BringDownOptions | null;
+  /** A move that arrived mid-send, run once the send resolves. */
+  movePending: MoveOptions | null;
   /** The last sealed card and what it showed, until the next card is posted. */
   sealedId: number | null;
   sealedEvents: CardEvent[];
@@ -115,6 +117,13 @@ interface CardState {
   retired: number[];
   /** Post the next card without a notification: it moved, nothing happened. */
   silentNext: boolean;
+  /** Something was posted in the chat below the current card. */
+  buried: boolean;
+}
+
+interface MoveOptions extends BringDownOptions {
+  /** Moved only to stay in view: post it without a notification. */
+  silent: boolean;
 }
 
 const cards = new Map<string, CardState>();
@@ -161,6 +170,9 @@ export function noteTaskFinished(
 ): void {
   const state = getOrCreate(sessionKey);
   if (!state) return;
+  // Re-anchor while the task is still listed, so a card sealed for it says
+  // the task goes on below rather than going on showing it running.
+  if (opts.notify) reanchorIfDue(state, opts.urgent === true);
   state.running.delete(toolUseId);
   const verb = info.status === 'failed' ? 'failed'
     : info.status === 'killed' || info.status === 'stopped' ? 'stopped'
@@ -216,9 +228,22 @@ export function hasRunningTasks(sessionKey: string): boolean {
 export function bringCardDown(sessionKey: string, opts: BringDownOptions = {}): boolean {
   const state = cards.get(sessionKey);
   if (!state || state.running.size === 0) return false;
+  moveCard(state, { withLog: opts.withLog, silent: true });
+  return true;
+}
+
+/**
+ * Post the card again below, and delete the one it replaces once it is up.
+ * Waits for a send in flight, whose message id it must know to delete it.
+ */
+function moveCard(state: CardState, opts: MoveOptions, flushNow = true): void {
   if (state.inFlight) {
-    state.bringDownPending = { withLog: opts.withLog || state.bringDownPending?.withLog };
-    return true;
+    const pending = state.movePending;
+    state.movePending = {
+      withLog: opts.withLog || pending?.withLog,
+      silent: opts.silent && (pending?.silent ?? true),
+    };
+    return;
   }
   if (state.flushTimer) {
     clearTimeout(state.flushTimer);
@@ -236,9 +261,9 @@ export function bringCardDown(sessionKey: string, opts: BringDownOptions = {}): 
     state.sealedEvents = [];
   }
   state.lastRendered = '';
-  state.silentNext = true;
-  markDirty(state);
-  return true;
+  state.silentNext = opts.silent;
+  state.dirty = true;
+  if (flushNow) scheduleFlush(state);
 }
 
 /**
@@ -289,6 +314,47 @@ export function clearCard(sessionKey: string): void {
   cards.delete(sessionKey);
 }
 
+/**
+ * A message landed in a chat: the cards it was posted below are buried, so
+ * the next event re-anchors them by sealing rather than moving. A card in a
+ * chat's main thread counts every message in the chat, as Telegram sets a
+ * thread id on more than forum topics.
+ */
+export function noteChatMessage(chatId: number, threadId: number | undefined, messageId: number): void {
+  for (const state of cards.values()) {
+    if (state.chatId !== chatId || state.messageId === null || messageId <= state.messageId) continue;
+    if (state.threadId === undefined || state.threadId === threadId) state.buried = true;
+  }
+}
+
+/** Methods that post a message, besides the send* ones. */
+const POSTING_METHODS = new Set(['copyMessage', 'copyMessages', 'forwardMessage', 'forwardMessages']);
+
+/**
+ * Note every message the bot posts, and every one it receives, for
+ * noteChatMessage. Call once, at startup.
+ */
+export function trackCardBurial(bot: Bot): void {
+  bot.api.config.use(async (prev, method, payload, signal) => {
+    const res = await prev(method, payload, signal);
+    if (!res.ok || !(method.startsWith('send') || POSTING_METHODS.has(method))) return res;
+    const { chat_id: chatId, message_thread_id: threadId } = payload as { chat_id?: unknown; message_thread_id?: unknown };
+    const chat = Number(chatId);
+    if (!Number.isFinite(chat)) return res;
+    const results: unknown[] = Array.isArray(res.result) ? res.result : [res.result];
+    for (const sent of results) {
+      const id = (sent as { message_id?: unknown } | null)?.message_id;
+      if (typeof id === 'number') noteChatMessage(chat, typeof threadId === 'number' ? threadId : undefined, id);
+    }
+    return res;
+  });
+  bot.use((ctx, next) => {
+    const msg = ctx.message ?? ctx.channelPost;
+    if (msg) noteChatMessage(msg.chat.id, msg.message_thread_id, msg.message_id);
+    return next();
+  });
+}
+
 /** Test seam: read the live card state without exporting the map. */
 export function _inspectCard(sessionKey: string): {
   messageId: number | null;
@@ -327,11 +393,12 @@ function getOrCreate(sessionKey: string): CardState | null {
     lastRendered: '',
     epoch: 0,
     sealPending: false,
-    bringDownPending: null,
+    movePending: null,
     sealedId: null,
     sealedEvents: [],
     retired: [],
     silentNext: false,
+    buried: false,
   };
   cards.set(sessionKey, state);
   return state;
@@ -340,12 +407,24 @@ function getOrCreate(sessionKey: string): CardState | null {
 function pushEvent(state: CardState, event: CardEvent, opts: NoteOptions): void {
   // Re-anchor before appending so the new event lands on the fresh card
   // rather than on the one about to be sealed.
-  if (opts.notify && shouldReanchor(state, opts.urgent === true)) sealCard(state.sessionKey);
+  if (opts.notify) reanchorIfDue(state, opts.urgent === true);
   // Something did happen: whatever posts the card next should buzz.
   if (opts.notify) state.silentNext = false;
   state.events.push(event);
   if (state.events.length > MAX_EVENTS) state.events = state.events.slice(-MAX_EVENTS);
   markDirty(state);
+}
+
+/**
+ * Make the card's next update a fresh post, which buzzes the phone where an
+ * edit doesn't. A card still at the bottom of the chat moves, taking all it
+ * shows along; a buried one is sealed where it is, with what happened there.
+ */
+function reanchorIfDue(state: CardState, urgent: boolean): void {
+  if (!shouldReanchor(state, urgent)) return;
+  if (state.buried) sealCard(state.sessionKey);
+  // The event that moves it comes next, and its markDirty posts it.
+  else moveCard(state, { silent: false }, false);
 }
 
 function shouldReanchor(state: CardState, urgent: boolean): boolean {
@@ -412,6 +491,7 @@ async function flush(state: CardState): Promise<void> {
         state.lastEditAt = Date.now();
         state.lastRendered = text;
         state.silentNext = false;
+        state.buried = false;
         retireReplaced(state);
       }
     } else {
@@ -423,12 +503,13 @@ async function flush(state: CardState): Promise<void> {
   } finally {
     state.inFlight = false;
     const seal = state.sealPending;
-    const bringDown = state.bringDownPending;
+    const move = state.movePending;
     state.sealPending = false;
-    state.bringDownPending = null;
+    state.movePending = null;
     if (seal) sealCard(state.sessionKey);
-    if (bringDown && epoch === state.epoch) {
-      bringCardDown(state.sessionKey, bringDown);
+    // A move only to stay in view has nothing to keep in view once the tasks are done.
+    if (move && epoch === state.epoch && (!move.silent || state.running.size > 0)) {
+      moveCard(state, move);
     } else if (!seal && state.dirty && epoch === state.epoch) {
       scheduleFlush(state);
     }
@@ -514,15 +595,13 @@ function describe(err: unknown): string {
 }
 
 /**
- * The card's bottom line, saying whether anything is still running. The card
- * grows downward and the running list sits at its top, so on a long card the
- * bottom is the only part on screen, and without this line a finished card
- * looked the same as a busy one.
+ * The card's bottom line, under the running list: whether all is done, or,
+ * on a sealed card, where the tasks still running go on. The card grows
+ * downward, so on a long card the bottom is the only part on screen.
  */
-function statusLine(running: number, sealed: boolean, empty: boolean): string {
+function statusLine(running: number, sealed: boolean, empty: boolean): string | null {
   if (running === 0) return empty ? '✅ Nothing running' : '✅ All done';
-  const tasks = `${running} task${running === 1 ? '' : 's'}`;
-  return sealed ? `⏳ ${tasks} still running · updates continue below` : `⏳ ${tasks} running`;
+  return sealed ? 'Still running · updates continue below' : null;
 }
 
 function renderCard(state: CardState, sealed = false): EntityMessage {
@@ -535,16 +614,6 @@ function renderCard(state: CardState, sealed = false): EntityMessage {
 
 function renderCardAt(state: CardState, eventLimit: number, sealed: boolean): EntityMessage {
   const b = new EntityText().add('📡 ').bold('Background activity');
-
-  const running = [...state.running.values()].sort((a, b) => a.startedAt - b.startedAt);
-  if (running.length > 0) {
-    b.newline();
-    const now = Date.now();
-    for (const task of running) {
-      const label = `${kindLabel(task.kind)}: ${truncate(task.description, MAX_TITLE_CHARS)}`;
-      b.newline().add(`${kindIcon(task.kind)} ${label} · `).italic(`running ${formatDuration(now - task.startedAt)}`);
-    }
-  }
 
   const shown = eventLimit > 0 ? state.events.slice(-eventLimit) : [];
   const dropped = state.events.length - shown.length;
@@ -559,8 +628,21 @@ function renderCardAt(state: CardState, eventLimit: number, sealed: boolean): En
     }
   }
 
+  // What still runs comes last, under what has happened: the bottom of the
+  // card is what stays on screen, and it reads in order.
+  const running = [...state.running.values()].sort((a, b) => a.startedAt - b.startedAt);
+  if (running.length > 0) {
+    b.newline();
+    const now = Date.now();
+    for (const task of running) {
+      const label = `${kindLabel(task.kind)}: ${truncate(task.description, MAX_TITLE_CHARS)}`;
+      b.newline().add(`⏳ ${label} · `).italic(`running ${formatDuration(now - task.startedAt)}`);
+    }
+  }
+
   const empty = running.length === 0 && shown.length === 0 && dropped === 0;
-  b.newline(2).italic(statusLine(running.length, sealed, empty));
+  const status = statusLine(running.length, sealed, empty);
+  if (status) b.newline(2).italic(status);
 
   return b.build();
 }

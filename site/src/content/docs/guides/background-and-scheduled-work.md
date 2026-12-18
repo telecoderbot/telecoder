@@ -9,9 +9,12 @@ sidebar:
 
 When Claude starts something in the background (a long build, a subagent, a monitor that
 watches a log), you see it in the chat: one card, **📡 Background
-activity**, that updates in place: what's running and for how long, and what just
-happened. It moves to the bottom of the chat, so your phone notifies you, when a monitor
-fires, something fails, or a long task finishes. In the turn's own log, a shell command Claude
+activity**, that updates in place: what just happened, and under it, marked ⏳, what's
+still running and for how long. It moves to the bottom of the chat, so your phone notifies
+you, when a monitor fires, something fails, or a long task finishes. If nothing was posted
+below it, the card moves whole and the old one goes, so you keep one card; if something
+was, the old card stays where it is, saying the tasks still running go on below. In the
+turn's own log, a shell command Claude
 sends to the background shows **Running in the background** where its output would be, the
 line Claude Code's terminal shows under the call.
 

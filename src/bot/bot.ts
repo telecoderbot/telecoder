@@ -115,6 +115,7 @@ import { handleAskUserFormCallback } from '../claude/ask-user-form.js';
 import { groupMentionMiddleware } from './middleware/group-mention.middleware.js';
 import { groupRoleMiddleware } from './middleware/group-role.middleware.js';
 import { trackForceReplyPrompts } from '../telegram/force-reply-tracker.js';
+import { trackCardBurial } from '../telegram/background-activity-card.js';
 import { initThreadTitles } from '../telegram/thread-titles.js';
 import { initWaitingMark } from '../telegram/waiting-mark.js';
 import { startDeletedThreadSweep, watchForDeletedThreads } from './deleted-threads.js';
@@ -273,6 +274,10 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // Note which messages are ForceReply prompts, so a reply answering one still
   // reaches the handlers in a group that otherwise requires an @mention.
   trackForceReplyPrompts(bot);
+
+  // Note what lands below the background activity card, so an event moves a
+  // card still at the bottom instead of leaving a second one under it.
+  trackCardBurial(bot);
 
   // Telegram says nothing when a thread is deleted, but a send into one fails:
   // take that as the news, and end the session the thread had.

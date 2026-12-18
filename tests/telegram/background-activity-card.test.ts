@@ -11,6 +11,7 @@ import {
   clearCard,
   bringCardDown,
   hasRunningTasks,
+  noteChatMessage,
   _inspectCard,
 } from '../../src/telegram/background-activity-card.js';
 
@@ -246,6 +247,70 @@ describe('re-anchoring', () => {
     expect(sends[1].text).toContain('second');
   });
 
+  it('moves a card nothing was posted below, so the chat keeps one', async () => {
+    noteMonitorEvent(SESSION_KEY, 'first', '', { notify: true });
+    await settle();
+
+    await tick(REANCHOR_FLOOR_MS + 1_000);
+    noteMonitorEvent(SESSION_KEY, 'second', '', { notify: true });
+    await settle();
+
+    expect(sends).toHaveLength(2);
+    expect(sends[1].opts?.disable_notification).toBeUndefined();
+    expect(sends[1].text).toContain('first');
+    expect(sends[1].text).toContain('second');
+    expect(deletes).toEqual([100]);
+  });
+
+  it('seals a card something was posted below, and leaves it there', async () => {
+    noteMonitorEvent(SESSION_KEY, 'first', '', { notify: true });
+    await settle();
+    noteChatMessage(12345, undefined, 150);
+
+    await tick(REANCHOR_FLOOR_MS + 1_000);
+    noteMonitorEvent(SESSION_KEY, 'second', '', { notify: true });
+    await settle();
+
+    expect(sends).toHaveLength(2);
+    expect(sends[1].text).not.toContain('first');
+    expect(deletes).toEqual([]);
+  });
+
+  it('counts only messages after the card, and in its thread', async () => {
+    noteMonitorEvent(THREAD_KEY, 'first', '', { notify: true });
+    await settle();
+    noteChatMessage(12345, 42, 99);
+    noteChatMessage(12345, 7, 150);
+    noteChatMessage(999, 42, 150);
+
+    await tick(REANCHOR_FLOOR_MS + 1_000);
+    noteMonitorEvent(THREAD_KEY, 'second', '', { notify: true });
+    await settle();
+
+    expect(deletes).toEqual([100]);
+  });
+
+  it('leaves a sealed card saying its task goes on below, not that it runs', async () => {
+    noteTaskArmed(SESSION_KEY, 'bash_background', 'npm test', 'toolu_01');
+    await settle();
+    noteChatMessage(12345, undefined, 150);
+
+    await tick(REANCHOR_FLOOR_MS + 1_000);
+    noteTaskFinished(
+      SESSION_KEY,
+      'toolu_01',
+      { kind: 'bash_background', description: 'npm test', status: 'completed', elapsedMs: 125_000 },
+      { notify: true },
+    );
+    await settle();
+
+    const sealed = edits.filter((e) => e.messageId === 100).at(-1)!.text;
+    expect(sealed).toContain('⏳ Backgrounded: npm test');
+    expect(sealed.split('\n').at(-1)).toBe('Still running · updates continue below');
+    expect(sends[1].text).toContain('Backgrounded done: npm test');
+    expect(sends[1].text).not.toContain('⏳');
+  });
+
   it('keeps a non-notifying entry on the existing card past the floor', async () => {
     noteMonitorEvent(SESSION_KEY, 'first', '', { notify: true });
     await settle();
@@ -381,12 +446,19 @@ describe('formatting', () => {
 describe('status line', () => {
   const lastLine = (text: string) => text.split('\n').at(-1);
 
-  it('ends a card with tasks running on how many are running', async () => {
+  it('ends a card with tasks running on those tasks, under what happened', async () => {
     noteTaskArmed(SESSION_KEY, 'monitor', 'watch the deploy', 'toolu_01');
+    noteMonitorEvent(SESSION_KEY, 'deploy step 1', '', { notify: true });
+    await tick(1_000);
     noteTaskArmed(SESSION_KEY, 'subagent', 'review the diff', 'toolu_02');
     await settle();
 
-    expect(lastLine(_inspectCard(SESSION_KEY)!.text)).toBe('⏳ 2 tasks running');
+    const lines = _inspectCard(SESSION_KEY)!.text.split('\n');
+    expect(lines.slice(-2)).toEqual([
+      '⏳ Monitor: watch the deploy · running 1s',
+      '⏳ Subagent: review the diff · running 0s',
+    ]);
+    expect(lines.findIndex((l) => l.includes('deploy step 1'))).toBeLessThan(lines.length - 2);
   });
 
   it('ends on done once the last task has finished', async () => {
@@ -411,7 +483,7 @@ describe('status line', () => {
     // The card was clean, but it still gets an edit: it can't go on saying
     // the task runs here when its end will land on another card.
     expect(edits).toHaveLength(before + 1);
-    expect(lastLine(edits[edits.length - 1].text)).toBe('⏳ 1 task still running · updates continue below');
+    expect(lastLine(edits[edits.length - 1].text)).toBe('Still running · updates continue below');
   });
 });
 
