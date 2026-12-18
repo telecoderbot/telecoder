@@ -109,7 +109,7 @@ const WAIT = { timeout: 5_000, interval: 20 };
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 
 /** The stats every status line carries, in a chat that shows no usage footer. */
-const STATS = '_📁 shop · 🧠 Auto · 🤖 opus-5-5 · 📊 12%_';
+const STATS = '_📁 shop · 🧠 Auto · 🤖 opus-5-5 · 🟡 12%_';
 
 let bot: Bot;
 let fire: FireHandler;

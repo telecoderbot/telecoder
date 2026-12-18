@@ -53,7 +53,7 @@ const USAGE: AgentUsage = {
   model: 'claude-opus-5-5',
 };
 
-const FOOTER = '🟢 [█░░░░░░░░░] 12% context · 120.5k/1.0M · 3 turns';
+const FOOTER = '🟡 [█░░░░░░░░░] 12% context · 120.5k/1.0M · 3 turns';
 
 const SESSION_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 let nextChat = 9000;
@@ -113,7 +113,7 @@ describe('the short status line', () => {
 
   it('is the stats alone in a chat that shows no footer, with the context and the cost on them', async () => {
     const [[text]] = await closing(true, 'normal', true);
-    expect(text).toBe('_📁 shop · 🧠 Auto · 🤖 opus-5-5 · 📊 12%_');
+    expect(text).toBe('_📁 shop · 🧠 Auto · 🤖 opus-5-5 · 🟡 12%_');
   });
 
   it('leaves out what the whole one shows in the same chat', async () => {

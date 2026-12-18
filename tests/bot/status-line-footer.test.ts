@@ -44,7 +44,7 @@ const USAGE: AgentUsage = {
   model: 'claude-opus-5-5',
 };
 
-const FOOTER = '🟢 [█░░░░░░░░░] 12% context · 120.5k/1.0M · 3 turns';
+const FOOTER = '🟡 [█░░░░░░░░░] 12% context · 120.5k/1.0M · 3 turns';
 
 let nextChat = 7000;
 
@@ -85,7 +85,7 @@ describe('the message that closes a turn', () => {
     const sent = await closingMessages(true, 'normal');
     expect(sent).toHaveLength(1);
     const [text] = sent[0]!;
-    expect(text).toContain('📊 12%');
+    expect(text).toContain('🟡 12%');
     // Claude Code logs no pricing, so there is no figure to show: /cost has it.
     expect(text).not.toContain('💰');
     expect(text).not.toContain('$');

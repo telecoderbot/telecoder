@@ -74,7 +74,7 @@ describe('the project on the status line', () => {
     sessionManager.createSession(key, projectDir('telecoder'));
 
     expect(await statusLine(chatId, key, USAGE))
-      .toBe('_📁 telecoder · 🧠 Auto · 🤖 opus-5-5 · 📊 12%_');
+      .toBe('_📁 telecoder · 🧠 Auto · 🤖 opus-5-5 · 🟡 12%_');
   });
 
   it('is on the line before a turn has given it any figures', async () => {
