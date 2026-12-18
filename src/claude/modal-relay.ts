@@ -400,7 +400,7 @@ export function unansweredNote(stage: RelayStage): string {
  * tap on Yes and a message after it.
  *
  * `row`: one of the rows is itself a line to type on. A question Claude asks
- * (AskUserQuestion) ends its choices with `Type something.`, and a plan ends
+ * (AskUserQuestion) ends its choices with `Type something else`, and a plan ends
  * its with `Tell Claude what to change`. The message is typed there and sent
  * with Enter, which answers the question or sends the plan back. Under a
  * question that takes several answers the row has a checkbox, and typing
@@ -415,8 +415,12 @@ export function typedInput(modal: TuiModal): 'field' | 'note' | 'row' | null {
   return answerRow(modal) || feedbackRow(modal) ? 'row' : null;
 }
 
-/** A question's row for an answer of the user's own, with or without a checkbox in front. */
-const ANSWER_ROW = /^(?:\[.\] )?Type something\.?$/;
+/**
+ * A question's row for an answer of the user's own, with or without a checkbox
+ * in front: `Type something.` until Claude Code 2.1.345, `Type something else`
+ * since.
+ */
+const ANSWER_ROW = /^(?:\[.\] )?Type something(?: else)?\.?$/;
 /** The row a list of checkboxes ends on. The row above it is the one typed into, whatever it now holds. */
 const ADVANCE_ROW = /^(?:Next|Submit)$/;
 /** A plan's row for saying what to change. Enter on it with nothing typed turns the plan down. */

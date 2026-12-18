@@ -71,7 +71,7 @@ the turn and the command with it.
 ## When Claude asks you something
 
 When Claude asks you a question with buttons, you can also answer it in your own words,
-like the *Type something* row in Claude Code: send your answer as a message. It goes to
+like the *Type something else* row in Claude Code: send your answer as a message. It goes to
 Claude as your answer, not as a new prompt, and the bot reacts to it with 👌. In a form
 of several questions, it answers the question on screen and moves on to the next. With
 several questions open, reply to the one you mean. In a group, reply to the question
@@ -109,7 +109,7 @@ dialog then comes back as it stands, with the path's completions or the settings
 matched, and nothing is added or saved until you tap.
 
 A question Claude asks you comes with its choices as buttons. Send a message instead to
-answer in your own words, as *Type something* does in the terminal. Several questions at
+answer in your own words, as *Type something else* does in the terminal. Several questions at
 once are a tab each, with a **Submit** tab to review and send them. Where a question takes
 more than one answer, each tap ticks a box, a message adds an answer of your own, and
 **Submit** moves on.

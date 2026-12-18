@@ -17,7 +17,7 @@ import * as path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { hasInputBox, isGenerating, replyFromScreen } from '../../src/claude/tui-state.js';
-import { blockingModal } from '../../src/claude/modal-relay.js';
+import { blockingModal, buildChoices, typedInput } from '../../src/claude/modal-relay.js';
 import { screenMarks } from '../../src/claude/screen-marks.js';
 import { parsePermissionMode, type PermissionModeId } from '../../src/claude/permission-mode.js';
 import { scrapeBackgroundHint } from '../../src/claude/background-hint.js';
@@ -128,6 +128,10 @@ describe('TUI fixtures', () => {
     const labels = modal!.options.map((o) => o.label);
     expect(labels).toEqual(expect.arrayContaining(['Tea', 'Coffee']));
     expect(modal!.highlighted).toBe(labels.indexOf('Tea'));
+    // The last row takes a typed answer (`Type something else` since 2.1.345),
+    // so a message answers the question and the row gets no button of its own.
+    expect(typedInput(modal!)).toBe('row');
+    expect(buildChoices(modal!).map((c) => c.label)).not.toContainEqual(expect.stringMatching(/Type something/));
   });
 
   it('model-picker: the models, the cursor on the one in use', async () => {
