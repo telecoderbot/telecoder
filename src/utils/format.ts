@@ -29,23 +29,29 @@ export function getProgressBar(pct: number, color?: string): string {
   return shade + ' [' + '█'.repeat(filled) + '░'.repeat(empty) + ']';
 }
 
-/** Context size from which answers get slower, costlier and less sharp. */
-export const CONTEXT_WARN_TOKENS = 150_000;
-/** Context size from which it's time to /clear, branch or /compact. */
+/** Context size from which a /refocus or /compact at the next clean break pays off. */
+export const CONTEXT_WARN_TOKENS = 100_000;
+/** Context size from which answers get noticeably slower, costlier and less sharp. */
+export const CONTEXT_ELEVATED_TOKENS = 200_000;
+/** Context size from which it's time to /refocus, /compact, /clear or branch now. */
 export const CONTEXT_HIGH_TOKENS = 300_000;
 
+export type ContextHealth = '🟢' | '🟡' | '🟠' | '🔴';
+
 /**
- * How healthy a context of `used` tokens is, as 🟢 / 🟡 / 🔴.
+ * How healthy a context of `used` tokens is, as 🟢 / 🟡 / 🟠 / 🔴.
  *
  * The share of the window alone doesn't say it: with the 1M window a context
  * at 30% is already 300k tokens, where every turn costs more and recall gets
  * patchier, long before auto-compact would step in. So whichever comes first
- * counts — the absolute size, or 60% / 80% of the window.
+ * counts — the absolute size (100k / 200k / 300k), or 50% / 70% / 80% of the
+ * window, the last one close to where auto-compact steps in on a 200k window.
  */
-export function contextHealthColor(used: number, contextWindow: number): '🟢' | '🟡' | '🔴' {
+export function contextHealthColor(used: number, contextWindow: number): ContextHealth {
   const pct = contextWindow > 0 ? (used / contextWindow) * 100 : 0;
   if (used >= CONTEXT_HIGH_TOKENS || pct >= 80) return '🔴';
-  if (used >= CONTEXT_WARN_TOKENS || pct >= 60) return '🟡';
+  if (used >= CONTEXT_ELEVATED_TOKENS || pct >= 70) return '🟠';
+  if (used >= CONTEXT_WARN_TOKENS || pct >= 50) return '🟡';
   return '🟢';
 }
 

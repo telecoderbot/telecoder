@@ -320,8 +320,8 @@ function buildStatusLine(
     if (!footer && usage.contextWindow > 0) {
       const used = contextTokens(usage);
       const pct = Math.round((used / usage.contextWindow) * 100);
-      // The chart while it's healthy; amber or red once it's grown big
-      // enough that a /clear or branch is worth thinking about.
+      // The chart while it's healthy; yellow, orange or red once it's grown
+      // big enough that a /refocus, /compact or branch is worth thinking about.
       const health = contextHealthColor(used, usage.contextWindow);
       stats.push(`${health === '🟢' ? '📊' : health} ${pct}%`);
     }

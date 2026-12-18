@@ -25,14 +25,16 @@ describe('formatCompactionConfirmation', () => {
 
 describe('contextHealthColor', () => {
   it('goes by absolute size in a large window', () => {
-    expect(contextHealthColor(100_000, 1_000_000)).toBe('🟢');
-    expect(contextHealthColor(150_000, 1_000_000)).toBe('🟡');
+    expect(contextHealthColor(99_000, 1_000_000)).toBe('🟢');
+    expect(contextHealthColor(100_000, 1_000_000)).toBe('🟡');
+    expect(contextHealthColor(200_000, 1_000_000)).toBe('🟠');
     expect(contextHealthColor(300_000, 1_000_000)).toBe('🔴');
   });
 
   it('goes by share of the window when that comes first', () => {
-    expect(contextHealthColor(100_000, 200_000)).toBe('🟢');
-    expect(contextHealthColor(120_000, 200_000)).toBe('🟡');
+    expect(contextHealthColor(60_000, 128_000)).toBe('🟢');
+    expect(contextHealthColor(64_000, 128_000)).toBe('🟡');
+    expect(contextHealthColor(90_000, 128_000)).toBe('🟠');
     expect(contextHealthColor(160_000, 200_000)).toBe('🔴');
   });
 

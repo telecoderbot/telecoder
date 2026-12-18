@@ -194,7 +194,9 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
   without breaking its bold, links or code blocks
 - A footer closing every reply: topic, project, effort, model and context use,
   on by default and sent silently; `/footer` turns it off or adds your last prompts
-  and a `claude --resume` command
+  and a `claude --resume` command. The context figure turns 🟡 from 100k tokens or half
+  the window (a good time to `/refocus` or `/compact` at the next break), 🟠 from 200k or
+  70%, and 🔴 from 300k or 80%; on a 1M window the token counts come first
 - A live status message while Claude works: what's running and for how long, in the reply
   and then at the bottom of the action log, with four verbosity tiers (`/verbosity`)
 - Claude Code's task list as a live card
