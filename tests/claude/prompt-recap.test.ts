@@ -95,10 +95,10 @@ describe('parseRecap', () => {
 
 describe('buildRecapInput', () => {
   it('puts the message a short reply answers before it, and nothing before a long prompt', () => {
-    const input = buildRecapInput([
+    const input = buildRecapInput({ turns: [
       { prompt: 'can you check if the caddy change is the cleanest fix for the redirect loop', before: 'Done with the build.' },
       { prompt: 'yeah', before: 'Should I dismiss the six css-what alerts as tolerable risk?' },
-    ]);
+    ] });
     expect(input).toContain('User: can you check if the caddy change');
     expect(input).not.toContain('Done with the build.');
     expect(input).toMatch(/\[Assistant, just before \(context only\): Should I dismiss the six css-what alerts as tolerable risk\?\]\nUser: yeah/);
@@ -106,19 +106,30 @@ describe('buildRecapInput', () => {
 
   it('gives the question a short reply answers, even with sources listed after it', () => {
     const before = 'I looked into it.\n\nThe recap is shown in the terminal.\n\nShould I build it now?\n\nSources:\n- [Docs](https://example.com/a?b=c)';
-    const input = buildRecapInput([{ prompt: 'yeah', before }]);
+    const input = buildRecapInput({ turns: [{ prompt: 'yeah', before }] });
     expect(input).toContain('context only): I looked into it. The recap is shown in the terminal. Should I build it now?]');
     expect(input).not.toContain('Sources');
   });
 
   it('gives the end of a message that asks nothing', () => {
-    const input = buildRecapInput([{ prompt: 'ok', before: `${'Early detail. '.repeat(80)}\n\nDone, all tests pass.` }]);
+    const input = buildRecapInput({ turns: [{ prompt: 'ok', before: `${'Early detail. '.repeat(80)}\n\nDone, all tests pass.` }] });
     expect(input).toContain('Done, all tests pass.]');
     expect(input).toContain('context only): … ');
   });
 
+  it('gives the project and the previous subject ahead of the prompts', () => {
+    const input = buildRecapInput({ turns: [{ prompt: 'ship it' }], previousOn: 'Footer recap', project: 'telecoder' });
+    expect(input.split('\n').slice(0, 4)).toEqual([
+      'Project: telecoder (shown next to the reminder already, so "On" must not be just this)',
+      'Previous On: Footer recap',
+      '',
+      'Recent conversation, oldest first:',
+    ]);
+    expect(buildRecapInput({ turns: [{ prompt: 'ship it' }] }).startsWith('Recent conversation')).toBe(true);
+  });
+
   it('keeps each prompt and message on one line', () => {
-    const input = buildRecapInput([{ prompt: 'ok', before: 'Line one\nand two.\n\nDone.' }]);
+    const input = buildRecapInput({ turns: [{ prompt: 'ok', before: 'Line one\nand two.\n\nDone.' }] });
     expect(input).toContain('context only): Line one and two. Done.]');
   });
 });
@@ -163,11 +174,11 @@ describe('requestRecap', () => {
   const recap = (now: string) => ({ on: 'Footer', now });
 
   it('drops the recap before at once, and keeps the new one when it comes', async () => {
-    await requestRecap('k-basic', [], async () => recap('First'));
+    await requestRecap('k-basic', [], { fetch: async () => recap('First') });
     expect(getRecap('k-basic')?.now).toBe('First');
 
     let resolve!: (r: ReturnType<typeof recap>) => void;
-    const done = requestRecap('k-basic', [], () => new Promise((r) => { resolve = r; }));
+    const done = requestRecap('k-basic', [], { fetch: () => new Promise((r) => { resolve = r; }) });
     expect(getRecap('k-basic')).toBeUndefined();
     expect(recapPending('k-basic')).toBeDefined();
     resolve(recap('Second'));
@@ -178,24 +189,44 @@ describe('requestRecap', () => {
 
   it('keeps the latest prompt\'s recap when an older call finishes after it', async () => {
     let resolveOld!: (r: ReturnType<typeof recap>) => void;
-    const old = requestRecap('k-race', [], () => new Promise((r) => { resolveOld = r; }));
-    await requestRecap('k-race', [], async () => recap('Newer'));
+    const old = requestRecap('k-race', [], { fetch: () => new Promise((r) => { resolveOld = r; }) });
+    await requestRecap('k-race', [], { fetch: async () => recap('Newer') });
     resolveOld(recap('Older'));
     await old;
     expect(getRecap('k-race')?.now).toBe('Newer');
   });
 
   it('leaves no recap when the call fails or gives nothing', async () => {
-    await requestRecap('k-fail', [], async () => { throw new Error('boom'); });
+    await requestRecap('k-fail', [], { fetch: async () => { throw new Error('boom'); } });
     expect(getRecap('k-fail')).toBeUndefined();
     expect(recapPending('k-fail')).toBeUndefined();
-    await requestRecap('k-fail', [], async () => undefined);
+    await requestRecap('k-fail', [], { fetch: async () => undefined });
     expect(getRecap('k-fail')).toBeUndefined();
+  });
+
+  it('hands each call the last subject, kept through a failure, and forgets it with the conversation', async () => {
+    const seen: (string | undefined)[] = [];
+    const fetch = (on?: string) => async (input: { previousOn?: string }) => {
+      seen.push(input.previousOn);
+      return on ? { on, now: 'You asked' } : undefined;
+    };
+    await requestRecap('k-on', [], { fetch: fetch('Footer recap') });
+    await requestRecap('k-on', [], { fetch: fetch(undefined) });
+    await requestRecap('k-on', [], { fetch: fetch('Footer recap, sticky') });
+    clearRecap('k-on');
+    await requestRecap('k-on', [], { fetch: fetch('New subject') });
+    expect(seen).toEqual([undefined, 'Footer recap', 'Footer recap', undefined]);
+  });
+
+  it('passes the project on', async () => {
+    let project: string | undefined;
+    await requestRecap('k-project', [], { project: 'shop', fetch: async (input) => { project = input.project; return undefined; } });
+    expect(project).toBe('shop');
   });
 
   it("doesn't bring a cleared recap back when its call finishes", async () => {
     let resolve!: (r: ReturnType<typeof recap>) => void;
-    const done = requestRecap('k-clear', [], () => new Promise((r) => { resolve = r; }));
+    const done = requestRecap('k-clear', [], { fetch: () => new Promise((r) => { resolve = r; }) });
     clearRecap('k-clear');
     resolve(recap('Stale'));
     await done;

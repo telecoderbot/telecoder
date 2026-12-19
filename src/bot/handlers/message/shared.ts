@@ -91,7 +91,9 @@ function fireRecap(sessionKey: string, userMessage: string): void {
   const session = sessionManager.getSession(sessionKey);
   if (!session) return;
   try {
-    void requestRecap(sessionKey, recapTurns(session.workingDirectory, session.claudeSessionId, userMessage));
+    void requestRecap(sessionKey, recapTurns(session.workingDirectory, session.claudeSessionId, userMessage), {
+      project: path.basename(session.workingDirectory),
+    });
   } catch (err) {
     console.debug('[Recap] Could not start:', err instanceof Error ? err.message : err);
   }

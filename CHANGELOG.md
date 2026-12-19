@@ -13,7 +13,8 @@ reasoning — the commit bodies are the long form, this is the index.
   field`), so a reply to a "yeah" still says what the "yeah" agreed to.
   A Haiku call per message reads your last ten prompts, with the question
   before each short one, and writes it in 2–3 s; a reply that closes first
-  gets it by an edit. On by default (`STATUS_LINE_RECAP_DEFAULT`), with
+  gets it by an edit. The subject line stays the same until you move on to
+  something else. On by default (`STATUS_LINE_RECAP_DEFAULT`), with
   *Show recap* in `/footer`.
 
 - **`/threads` shows which threads need you.** Every thread of a private

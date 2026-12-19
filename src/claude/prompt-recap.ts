@@ -34,6 +34,15 @@ export interface RecapTurn {
   before?: string;
 }
 
+/** What a recap is written from. */
+export interface RecapInput {
+  turns: RecapTurn[];
+  /** The last recap's "On", to keep unless the subject has moved on. */
+  previousOn?: string;
+  /** The project's folder name, which the footer shows already. */
+  project?: string;
+}
+
 // With thinking off a recap takes 2–3 s. With it on, Haiku thought for half a
 // minute over the same input, and wrote no better a recap.
 const RECAP_TIMEOUT_MS = 20_000;
@@ -54,7 +63,8 @@ On: <what the conversation is about>
 Now: <what they asked or decided most recently>
 
 Rules:
-- "On" names the subject the recent prompts share (the thing being worked on), in under 10 words. Look back over all the prompts for it, not only the last one.
+- "On" names the subject the recent prompts share (the thing being worked on), in under 10 words. Look back over all the prompts for it, not only the last one. Name the specific feature or task, never just the project, and never a catch-all like "fixes and updates".
+- If a previous "On" is given, repeat it word for word unless the latest prompts have clearly moved to a different subject.
 - "Now" says what the LAST prompt asked or decided, addressed to the user: "you asked…", "you agreed…", "you chose…". Under 20 words. Bring in the one before it only when the last one makes no sense without it.
 - Use the user's own words and terms. Don't swap in synonyms or jargon they didn't use. Write in the language the user wrote in.
 - Short replies like "yeah", "ok", "do it", "2" answer the assistant's message before them. Say what the user agreed to or chose, using that message only to resolve it. If you can't tell what they agreed to, quote their words instead of guessing.
@@ -105,9 +115,22 @@ export function answeredPart(message: string): string {
   return part.length <= BEFORE_MAX ? part : `… ${part.slice(-BEFORE_MAX)}`;
 }
 
-/** The side call's message: the prompts oldest first, each short one after the message it answers. */
-export function buildRecapInput(turns: RecapTurn[]): string {
-  const lines = ['Recent conversation, oldest first:', ''];
+/**
+ * The side call's message: the project and the previous "On" when there are
+ * any, then the prompts oldest first, each short one after the message it
+ * answers.
+ *
+ * Without the previous "On", the subject was guessed afresh from each run of
+ * prompts. Over prompts that touched a few things it came out broad ("SJS
+ * platform fixes and releases") and changed from one message to the next. The
+ * topic call keeps its subject the same way.
+ */
+export function buildRecapInput({ turns, previousOn, project }: RecapInput): string {
+  const lines: string[] = [];
+  if (project) lines.push(`Project: ${project} (shown next to the reminder already, so "On" must not be just this)`);
+  if (previousOn) lines.push(`Previous On: ${previousOn}`);
+  if (lines.length > 0) lines.push('');
+  lines.push('Recent conversation, oldest first:', '');
   for (const { prompt, before } of turns) {
     if (before && wordCount(prompt) <= SHORT_PROMPT_WORDS) {
       lines.push(`[Assistant, just before (context only): ${answeredPart(before)}]`);
@@ -139,12 +162,12 @@ export function parseRecap(raw: string): PromptRecap | undefined {
   return { on, now: now.charAt(0).toUpperCase() + now.slice(1) };
 }
 
-async function recapWithHaiku(turns: RecapTurn[]): Promise<PromptRecap | undefined> {
-  if (turns.length === 0) return undefined;
+async function recapWithHaiku(input: RecapInput): Promise<PromptRecap | undefined> {
+  if (input.turns.length === 0) return undefined;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), RECAP_TIMEOUT_MS);
   try {
-    return parseRecap(await sideCallText(buildRecapInput(turns), RECAP_SYSTEM_PROMPT, controller, {
+    return parseRecap(await sideCallText(buildRecapInput(input), RECAP_SYSTEM_PROMPT, controller, {
       thinking: { type: 'disabled' },
     }));
   } catch (err) {
@@ -165,6 +188,11 @@ interface RecapState {
   pending?: Promise<void>;
   /** Which request is the latest: an older one that finishes later is dropped. */
   request: number;
+  /**
+   * The last recap's "On", kept while the next is written and when one
+   * fails, so the next call can keep the subject.
+   */
+  lastOn?: string;
 }
 
 const states = new Map<string, RecapState>();
@@ -190,24 +218,30 @@ export function clearRecap(sessionKey: string): void {
 /**
  * Recap the session up to `turns`' last prompt. The recap before it is
  * dropped at once: it's about the prompt before, and a footer that shows it
- * under this one's reply would say the wrong thing. Undefined is `fetch`
- * failing, which leaves no recap, as the topic shows when there's none.
+ * under this one's reply would say the wrong thing. Its "On" goes to the new
+ * call, to keep. Undefined is `fetch` failing, which leaves no recap, as the
+ * topic shows when there's none.
  */
 export function requestRecap(
   sessionKey: string,
   turns: RecapTurn[],
-  fetch: (turns: RecapTurn[]) => Promise<PromptRecap | undefined> = recapWithHaiku,
+  {
+    project,
+    fetch = recapWithHaiku,
+  }: { project?: string; fetch?: (input: RecapInput) => Promise<PromptRecap | undefined> } = {},
 ): Promise<void> {
-  const request = (states.get(sessionKey)?.request ?? 0) + 1;
-  const pending = fetch(turns).then(
+  const before = states.get(sessionKey);
+  const request = (before?.request ?? 0) + 1;
+  const lastOn = before?.lastOn;
+  const pending = fetch({ turns, previousOn: lastOn, project }).then(
     (recap) => {
       if (states.get(sessionKey)?.request !== request) return;
-      states.set(sessionKey, { recap, request });
+      states.set(sessionKey, { recap, request, lastOn: recap?.on ?? lastOn });
     },
     () => {
-      if (states.get(sessionKey)?.request === request) states.set(sessionKey, { request });
+      if (states.get(sessionKey)?.request === request) states.set(sessionKey, { request, lastOn });
     },
   );
-  states.set(sessionKey, { pending, request });
+  states.set(sessionKey, { pending, request, lastOn });
   return pending;
 }

@@ -79,7 +79,7 @@ const lines = (sent: Sent) => marked(sent.text, sent.entities).split('\n');
 describe('the footer recap', () => {
   it('takes the topic line\'s place with its two lines', async () => {
     const { chatId, key } = chat();
-    await requestRecap(key, [], async () => RECAP);
+    await requestRecap(key, [], { fetch: async () => RECAP });
     const { posted } = await send(chatId, key);
     expect(lines(posted).slice(0, 2)).toEqual(['_💬 Checkout redesign_', '_↳ You agreed to drop the coupon field_']);
     expect(posted.text).not.toContain('Coupon field');
@@ -87,14 +87,14 @@ describe('the footer recap', () => {
 
   it('shows even with the topic line off', async () => {
     const { chatId, key } = chat({ topic: false });
-    await requestRecap(key, [], async () => RECAP);
+    await requestRecap(key, [], { fetch: async () => RECAP });
     const { posted } = await send(chatId, key);
     expect(lines(posted)[0]).toBe('_💬 Checkout redesign_');
   });
 
   it('leaves the topic when the chat turned it off', async () => {
     const { chatId, key } = chat({ recap: false });
-    await requestRecap(key, [], async () => RECAP);
+    await requestRecap(key, [], { fetch: async () => RECAP });
     const { posted } = await send(chatId, key);
     expect(lines(posted)[0]).toBe('_💬 Checkout · Coupon field_');
     expect(posted.text).not.toContain('coupon field');
@@ -102,7 +102,7 @@ describe('the footer recap', () => {
 
   it('falls back to the topic while there is no recap', async () => {
     const { chatId, key } = chat();
-    await requestRecap(key, [], async () => undefined);
+    await requestRecap(key, [], { fetch: async () => undefined });
     const { posted, edits } = await send(chatId, key);
     expect(lines(posted)[0]).toBe('_💬 Checkout · Coupon field_');
     expect(edits).toHaveLength(0);
@@ -111,7 +111,7 @@ describe('the footer recap', () => {
   it('is edited in when it comes back after the reply closed', async () => {
     const { chatId, key } = chat();
     let resolve!: (r: typeof RECAP) => void;
-    const done = requestRecap(key, [], () => new Promise((r) => { resolve = r; }));
+    const done = requestRecap(key, [], { fetch: () => new Promise((r) => { resolve = r; }) });
     const { posted, edits } = await send(chatId, key);
     expect(lines(posted)[0]).toBe('_💬 Checkout · Coupon field_');
 
@@ -124,7 +124,7 @@ describe('the footer recap', () => {
   it('is not edited in when the call gave nothing', async () => {
     const { chatId, key } = chat();
     let resolve!: (r: undefined) => void;
-    const done = requestRecap(key, [], () => new Promise((r) => { resolve = r; }));
+    const done = requestRecap(key, [], { fetch: () => new Promise((r) => { resolve = r; }) });
     const { edits } = await send(chatId, key);
     resolve(undefined);
     await done;
@@ -134,7 +134,7 @@ describe('the footer recap', () => {
 
   it('goes with the conversation it was about', async () => {
     const { chatId, key } = chat();
-    await requestRecap(key, [], async () => RECAP);
+    await requestRecap(key, [], { fetch: async () => RECAP });
     clearTopic(key);
     const { posted } = await send(chatId, key);
     expect(posted.text).not.toContain('Checkout redesign');
