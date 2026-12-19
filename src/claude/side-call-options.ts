@@ -30,7 +30,7 @@ export const HAIKU_MODEL = 'claude-haiku-4-5-20251001';
 
 const EMPTY_CWD = path.join(os.tmpdir(), 'telecoder-side-call');
 
-export function sideCallOptions(systemPrompt: string, abortController: AbortController): Options {
+export function sideCallOptions(systemPrompt: string, abortController: AbortController, overrides: Partial<Options> = {}): Options {
   fs.mkdirSync(EMPTY_CWD, { recursive: true });
   return {
     model: HAIKU_MODEL,
@@ -45,6 +45,7 @@ export function sideCallOptions(systemPrompt: string, abortController: AbortCont
     includePartialMessages: false,
     // The chats' own claude, not the copy bundled with the agent SDK.
     pathToClaudeCodeExecutable: resolveClaudeBin(),
+    ...overrides,
   };
 }
 
@@ -53,8 +54,13 @@ export function sideCallOptions(systemPrompt: string, abortController: AbortCont
  * the result message gives it. Text from any earlier turn is chat on the way
  * to the answer, not part of it. Empty when the call ends without one.
  */
-export async function sideCallText(prompt: string, systemPrompt: string, abortController: AbortController): Promise<string> {
-  const response = query({ prompt, options: sideCallOptions(systemPrompt, abortController) });
+export async function sideCallText(
+  prompt: string,
+  systemPrompt: string,
+  abortController: AbortController,
+  overrides?: Partial<Options>,
+): Promise<string> {
+  const response = query({ prompt, options: sideCallOptions(systemPrompt, abortController, overrides) });
   for await (const message of response) {
     if (message.type === 'result') return message.subtype === 'success' ? message.result : '';
   }

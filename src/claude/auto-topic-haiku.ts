@@ -111,6 +111,9 @@ async function summarize(
       buildInstructions(previousTopic, project) + input,
       'You are a topic summarizer.',
       controller,
+      // Thinking, on by default, took a topic 4–12 s and pushed one in three
+      // past the timeout. Off, one comes back in 2–3 s.
+      { thinking: { type: 'disabled' } },
     );
 
     return sanitizeTwoPartTopic(collected);

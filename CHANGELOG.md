@@ -37,6 +37,11 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Fixed
 
+- **A message's topic no longer gets lost to a slow Haiku call.** The topic
+  call ran with thinking on, which took 4–12 s and pushed about one call in
+  three past its 10 s limit, leaving the topic and the thread name as they
+  were. With thinking off it answers in about 2 s.
+
 - **A new project's trust dialog reaches the chat again.** Claude Code
   2.1.345 writes the dialog's footer in lower case (`enter to confirm · esc
   to cancel`), which the bot didn't read as key hints. The dialog then read
