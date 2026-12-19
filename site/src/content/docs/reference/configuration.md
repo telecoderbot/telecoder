@@ -72,6 +72,7 @@ See [Sharing a bot](../guides/sharing.md) for how the pieces fit together.
 | `CONTEXT_SHOW_USAGE` | — | Show the context-use line after each turn (a bar, the percentage, tokens used and turns), whatever the `/verbosity` tier; unset, the tier decides, and shows it from verbose up. It closes the footer when that's on |
 | `CONTEXT_NOTIFY_COMPACTION` | — | Say so in the chat when Claude Code compacts the conversation by itself. Unset, the tier decides, and every tier says so; `false` turns the notice off |
 | `STATUS_LINE_DEFAULT` | `true` | The footer that closes every reply, with its topic line, for chats that haven't used `/footer`. Its last-prompts and `claude --resume` lines stay opt-in |
+| `STATUS_LINE_RECAP_DEFAULT` | `true` | The footer's recap of what you asked lately (what the conversation is on, and what you asked or decided last), in place of the topic, for chats that haven't set it with `/footer`. Written by a Haiku call per message while it's shown |
 | `PROMPT_SUGGESTIONS_DEFAULT` | `false` | Predicted next-prompt buttons for chats that haven't used `/suggestions` |
 | `NOTIFICATION_ENABLED` | `true` | After a turn that took at least `NOTIFICATION_THRESHOLD_SECONDS`, send a short `✅ Done (1m 12s)` message, so that Telegram notifies you. The quiet `/verbosity` tier leaves it out |
 | `NOTIFICATION_THRESHOLD_SECONDS` | `60` | How long a turn has to take to get the Done message. A background task that ran at least this long also notifies when it ends; a shorter one is noted silently, unless it failed |

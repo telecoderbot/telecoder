@@ -22,7 +22,8 @@ import { contextTokens } from '../../../providers/types.js';
 import { isPremiumModel, PREMIUM_MODEL_ICON } from '../../../claude/model-catalog.js';
 import { getPtyProvider } from '../../../providers/claude-provider.js';
 import { EntityText, joinMessages, type EntityMessage } from '../../../telegram/entities.js';
-import { replyFormatted, editCallbackMessage } from '../../../telegram/send.js';
+import { replyFormatted, editCallbackMessage, editFormatted } from '../../../telegram/send.js';
+import { getRecap, recapPending } from '../../../claude/prompt-recap.js';
 import { taskTracker } from '../../../telegram/task-tracker.js';
 import { promptLabel, cutLabel } from '../../../telegram/prompt-label.js';
 import { getSuggestionsSettings, setSuggestionsEnabled } from '../../../telegram/suggestions-settings.js';
@@ -273,7 +274,14 @@ function buildStatusLine(
 ): EntityMessage {
   const sections: EntityMessage[] = [];
 
-  if (!brief && sessionKey && userPreferences.getShowTopicInStatusLine(chatId)) {
+  // The recap says what the conversation is on, as the topic does, and what
+  // the user just asked, so it takes the topic's place while there is one.
+  const recap = !brief && sessionKey && userPreferences.getShowRecapInStatusLine(chatId)
+    ? getRecap(sessionKey)
+    : undefined;
+  if (recap) {
+    sections.push(new EntityText().italic(`💬 ${recap.on}`).newline().italic(`↳ ${recap.now}`).build());
+  } else if (!brief && sessionKey && userPreferences.getShowTopicInStatusLine(chatId)) {
     const topic = getSessionTopic(sessionKey);
     if (topic) sections.push(new EntityText().italic(`💬 ${topic}`).build());
   }
@@ -380,9 +388,20 @@ export async function sendStatusLine(
 ): Promise<void> {
   try {
     if (userPreferences.getShowStatusLine(chatId)) {
-      await replyFormatted(ctx, buildStatusLine(chatId, sessionKey, usage, lastPrompt, brief), {
+      const sent = await replyFormatted(ctx, buildStatusLine(chatId, sessionKey, usage, lastPrompt, brief), {
         disable_notification: true,
       });
+      // A quick reply can close before the recap of its prompt is back. The
+      // footer goes out without one then, and gets it when it comes.
+      const pending = brief || !userPreferences.getShowRecapInStatusLine(chatId) ? undefined : recapPending(sessionKey);
+      if (pending) {
+        void pending.then(async () => {
+          if (!getRecap(sessionKey)) return;
+          await editFormatted(ctx.api, chatId, sent.message_id, buildStatusLine(chatId, sessionKey, usage, lastPrompt));
+        }).catch((err) => {
+          console.debug('[StatusLine] Recap edit failed:', err instanceof Error ? err.message : err);
+        });
+      }
       return;
     }
     const footer = usageFooter(chatId, usage);
@@ -397,6 +416,7 @@ function buildStatusLineMenu(chatId: number, sessionKey: string): { text: Entity
   const showTopic = userPreferences.getShowTopicInStatusLine(chatId);
   const showSession = userPreferences.getShowSessionInStatusLine(chatId);
   const showPrompt = userPreferences.getShowPromptInStatusLine(chatId);
+  const showRecap = userPreferences.getShowRecapInStatusLine(chatId);
 
   const keyboard: { text: string; callback_data: string }[][] = [
     [
@@ -406,6 +426,10 @@ function buildStatusLineMenu(chatId: number, sessionKey: string): { text: Entity
     [
       { text: showTopic ? '✓ Show topic: On' : 'Show topic: On', callback_data: 'footer:topic:on' },
       { text: !showTopic ? '✓ Show topic: Off' : 'Show topic: Off', callback_data: 'footer:topic:off' },
+    ],
+    [
+      { text: showRecap ? '✓ Show recap: On' : 'Show recap: On', callback_data: 'footer:recap:on' },
+      { text: !showRecap ? '✓ Show recap: Off' : 'Show recap: Off', callback_data: 'footer:recap:off' },
     ],
     [
       { text: showPrompt ? '✓ Show last prompts: On' : 'Show last prompts: On', callback_data: 'footer:prompt:on' },
@@ -423,9 +447,15 @@ function buildStatusLineMenu(chatId: number, sessionKey: string): { text: Entity
     .add('📍 ').bold('Footer').newline(2)
     .add('Footer: ').bold(onOff(enabled)).newline()
     .add('Show topic: ').bold(onOff(showTopic)).newline()
+    .add('Show recap: ').bold(onOff(showRecap)).newline()
     .add('Show last prompts: ').bold(onOff(showPrompt)).newline()
     .add('Show session: ').bold(onOff(showSession)).newline(2)
     .italic('Sends a small italic line after each turn so you can see the current state without scrolling.')
+    .add(' ')
+    .italic(
+      'Show recap puts what the conversation is on and what you asked last in place of the topic, ' +
+      'in your own words, so a "yeah" still says what it agreed to.',
+    )
     .add(' ')
     .italic(
       `Show last prompts lists the last ${STATUS_LINE_PROMPTS} you sent, so an "ok" still shows what it answered. ` +
@@ -473,6 +503,10 @@ export async function handleFooterCallback(ctx: Context): Promise<void> {
     const newState = action === 'session:on';
     userPreferences.setShowSessionInStatusLine(chatId, newState);
     toastText = `Show session ${newState ? 'ON' : 'OFF'}`;
+  } else if (action === 'recap:on' || action === 'recap:off') {
+    const newState = action === 'recap:on';
+    userPreferences.setShowRecapInStatusLine(chatId, newState);
+    toastText = `Show recap ${newState ? 'ON' : 'OFF'}`;
   } else if (action === 'prompt:on' || action === 'prompt:off') {
     const newState = action === 'prompt:on';
     userPreferences.setShowPromptInStatusLine(chatId, newState);

@@ -864,6 +864,19 @@ export function readRecentExchanges(
 }
 
 /**
+ * The last `n` turns of a session's conversation, alternating between the user
+ * and the assistant, as readRecentExchanges reads them but with a trailing
+ * prompt that has no reply yet kept.
+ */
+export function readRecentTurns(
+  workingDirectory: string,
+  sessionId: string,
+  n: number,
+): { role: 'user' | 'assistant'; text: string }[] {
+  return readTurns(workingDirectory, sessionId).slice(-n);
+}
+
+/**
  * The last exchange of a transcript already in hand — a branch's, say — paired
  * the way /history pairs them, so the two show the same thing.
  */

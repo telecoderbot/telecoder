@@ -48,6 +48,7 @@ const userPreferencesSchema = z.object({
   showTopicInStatusLine: z.boolean().optional(),
   showSessionInStatusLine: z.boolean().optional(),
   showPromptInStatusLine: z.boolean().optional(),
+  showRecapInStatusLine: z.boolean().optional(),
   lastUpdated: z.string(),
 });
 
@@ -288,8 +289,8 @@ class UserPreferencesManager {
     this.unset(scope, 'verbosity');
   }
 
-  // The status line and its topic line are on until a chat turns them off;
-  // the prompts and the resume command are off until it turns them on.
+  // The status line, its topic line and its recap are on until a chat turns
+  // them off; the prompts and the resume command are off until it turns them on.
   getShowStatusLine(scope: SettingsScope): boolean {
     return this.get(scope, 'showStatusLine') ?? config.STATUS_LINE_DEFAULT;
   }
@@ -320,6 +321,15 @@ class UserPreferencesManager {
 
   setShowPromptInStatusLine(scope: SettingsScope, enabled: boolean): void {
     this.patch(scope, { showPromptInStatusLine: enabled });
+  }
+
+  // On by default like the topic, which it stands in for when there's one.
+  getShowRecapInStatusLine(scope: SettingsScope): boolean {
+    return this.get(scope, 'showRecapInStatusLine') ?? config.STATUS_LINE_RECAP_DEFAULT;
+  }
+
+  setShowRecapInStatusLine(scope: SettingsScope, enabled: boolean): void {
+    this.patch(scope, { showRecapInStatusLine: enabled });
   }
 
   /**

@@ -7,6 +7,15 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Added
 
+- **The footer recaps what you asked lately, in your own words.** In place
+  of the topic it shows what the conversation is on and what you asked or
+  decided last (`💬 Checkout redesign` / `↳ You agreed to drop the coupon
+  field`), so a reply to a "yeah" still says what the "yeah" agreed to.
+  A Haiku call per message reads your last ten prompts, with the question
+  before each short one, and writes it in 2–3 s; a reply that closes first
+  gets it by an edit. On by default (`STATUS_LINE_RECAP_DEFAULT`), with
+  *Show recap* in `/footer`.
+
 - **`/threads` shows which threads need you.** Every thread of a private
   chat, grouped: ❓ waiting on you (a question, permission prompt, Claude
   Code dialog, secret request, poll or a message set aside), ⏳ working,

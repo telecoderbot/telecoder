@@ -13,6 +13,7 @@ import { config } from '../../../config.js';
 import { sessionManager } from '../../../claude/session-manager.js';
 import { queueRequest } from '../../../claude/request-queue.js';
 import { summarizeTopicWithHaiku } from '../../../claude/auto-topic-haiku.js';
+import { recapTurns, requestRecap } from '../../../claude/prompt-recap.js';
 import { readLastAiTitle } from '../../../claude/session-jsonl.js';
 import { namesThread } from '../../../telegram/thread-titles.js';
 import { userPreferences } from '../../../providers/user-preferences.js';
@@ -37,6 +38,7 @@ export async function replyFeatureDisabled(ctx: Context, feature: string): Promi
  * telecoder_set_topic.
  */
 export function fireAutoTopic(ctx: Context, sessionKey: string, userMessage: string): void {
+  fireRecap(sessionKey, userMessage);
   if (!config.AUTO_TOPIC_HAIKU) return;
   // Fire if the topic will be visible somewhere — the status line or the
   // thread's name. Skipping when nothing displays it avoids wasted Haiku calls.
@@ -78,6 +80,22 @@ export function fireAutoTopic(ctx: Context, sessionKey: string, userMessage: str
   })();
 }
 
+/**
+ * Start the footer's recap of what the user asked lately, alongside the turn,
+ * when the footer will show it. Unlike the topic it runs on a "yeah" too:
+ * that's where a recap helps most, saying what the "yeah" agreed to.
+ */
+function fireRecap(sessionKey: string, userMessage: string): void {
+  const { chatId } = parseSessionKey(sessionKey);
+  if (!userPreferences.getShowStatusLine(chatId) || !userPreferences.getShowRecapInStatusLine(chatId)) return;
+  const session = sessionManager.getSession(sessionKey);
+  if (!session) return;
+  try {
+    void requestRecap(sessionKey, recapTurns(session.workingDirectory, session.claudeSessionId, userMessage));
+  } catch (err) {
+    console.debug('[Recap] Could not start:', err instanceof Error ? err.message : err);
+  }
+}
 
 /**
  * Queue a turn and turn any failure into a user-facing error.

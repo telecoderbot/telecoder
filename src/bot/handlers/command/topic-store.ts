@@ -16,6 +16,7 @@ import * as path from 'path';
 import { sessionManager } from '../../../claude/session-manager.js';
 import { sessionHistory } from '../../../claude/session-history.js';
 import { readLastAiTitle } from '../../../claude/session-jsonl.js';
+import { clearRecap } from '../../../claude/prompt-recap.js';
 import { syncThreadTitle } from '../../../telegram/thread-titles.js';
 import { isHomeProject } from '../../../utils/home-project.js';
 
@@ -31,6 +32,7 @@ const lastTopicSetAt: Map<string, number> = new Map();
  */
 export function clearTopic(sessionKey: string): void {
   setSessionTopic(sessionKey, '');
+  clearRecap(sessionKey);
 }
 
 /**
@@ -41,6 +43,8 @@ export function clearTopic(sessionKey: string): void {
  * session JSONL — better a stale session label than a blank topic line on resume.
  */
 export function restoreTopic(sessionKey: string, topic: string | undefined): void {
+  // The recap was about the conversation before; the next prompt makes one.
+  clearRecap(sessionKey);
   if (!topic) {
     const session = sessionManager.getSession(sessionKey);
     if (session?.claudeSessionId) {

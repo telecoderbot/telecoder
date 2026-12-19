@@ -194,7 +194,11 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
   without breaking its bold, links or code blocks
 - A footer closing every reply: topic, project, effort, model and context use,
   on by default and sent silently; `/footer` turns it off or adds your last prompts
-  and a `claude --resume` command. The context figure turns 🟡 from 100k tokens or half
+  and a `claude --resume` command. In place of the topic it shows a recap of what you
+  asked lately, in your own words: what the conversation is on, and what you asked or
+  decided last, so a "yeah" still says what it agreed to. A quick Haiku call per
+  message writes it; Claude Code's own `/recap` (goal and next step, in Claude's words)
+  works too. The context figure turns 🟡 from 100k tokens or half
   the window (a good time to `/refocus` or `/compact` at the next break), 🟠 from 200k or
   70%, and 🔴 from 300k or 80%; on a 1M window the token counts come first
 - A live status message while Claude works: what's running and for how long, in the reply

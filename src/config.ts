@@ -223,6 +223,12 @@ const envSchema = z.object({
     .string()
     .default('true')
     .transform((val) => val.toLowerCase() === 'true'),
+  // The footer's recap of what the user asked lately, for chats that haven't
+  // set it with /footer. A Haiku side call per prompt while it's shown.
+  STATUS_LINE_RECAP_DEFAULT: z
+    .string()
+    .default('true')
+    .transform((val) => val.toLowerCase() === 'true'),
   MAX_MESSAGE_LENGTH: z
     .string()
     .default('4000')
