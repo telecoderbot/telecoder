@@ -134,9 +134,19 @@ export async function closeTurn(
   // Not every response carries a usage: a cancelled turn's doesn't. The line
   // then shows what the session last had, rather than no model and no context.
   const usage = response.usage ?? getCachedUsage(sessionKey);
-  await sendStatusLine(ctx, chatId, sessionKey, usage, prompt, options);
+  await sendStatusLine(ctx, chatId, sessionKey, usage, prompt, { replyTo: promptMessageId(ctx), ...options });
   // The reply buried the card; tasks still running get it back below.
   bringCardDown(sessionKey);
+}
+
+/**
+ * The user's message a turn answers, for the status line to reply to. None
+ * for a turn a button started, whose update carries no message, or one the
+ * bot sent itself.
+ */
+function promptMessageId(ctx: Context): number | undefined {
+  const message = ctx.message;
+  return message && !message.from?.is_bot ? message.message_id : undefined;
 }
 
 /**

@@ -27,8 +27,8 @@ const fx = vi.hoisted(() => {
   const nodePath = process.getBuiltinModule('path');
   process.env.TELECODER_TEST_HOME = nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'telecoder-turn-close-'));
   return {
-    /** What the bot put in the chat, in order: a message sent, or one edited. */
-    posts: [] as { method: string; text: string }[],
+    /** What the bot put in the chat, in order: a message sent, or one edited, and what it replied to. */
+    posts: [] as { method: string; text: string; replyTo?: number }[],
     /** What reached the provider, which is to say Claude. */
     prompts: [] as string[],
     /** What the next download writes to disk. */
@@ -184,10 +184,12 @@ beforeAll(async () => {
     has_main_web_app: false,
   } as never;
   bot.api.config.use(async (_prev, method, payload) => {
-    const { text, entities } = payload as { text?: unknown; entities?: MessageEntity[] };
+    const { text, entities, reply_parameters } = payload as {
+      text?: unknown; entities?: MessageEntity[]; reply_parameters?: { message_id: number };
+    };
     if ((method === 'sendMessage' || method === 'editMessageText') && typeof text === 'string') {
       // Its bold, italic and code marked, so a line reads as one string.
-      fx.posts.push({ method, text: marked(text, entities) });
+      fx.posts.push({ method, text: marked(text, entities), replyTo: reply_parameters?.message_id });
     }
     if (method === 'sendMessage') {
       return { ok: true, result: { message_id: fx.nextId++, date: 0, chat: { id: CHAT, type: 'private' } } } as never;
@@ -249,6 +251,12 @@ describe('a turn', () => {
     // One of them, and nothing after it.
     expect(posted.filter((t) => t.includes('📁'))).toHaveLength(1);
   });
+
+  it('ends with the status line as a reply to the message that started it', async () => {
+    const id = nextMessageId;
+    await endOfTurn(() => receive({ text: 'why does checkout fail?' }));
+    expect(fx.posts.at(-1)!.replyTo).toBe(id);
+  });
 });
 
 describe('a scheduled fire', () => {
@@ -260,5 +268,7 @@ describe('a scheduled fire', () => {
     // result would outweigh it, and the prompts would all be the schedule's.
     expect(posted.at(-1)).toBe(STATS);
     expect(posted.filter((t) => t.includes('📁'))).toHaveLength(1);
+    // Nobody's message to go back to.
+    expect(fx.posts.at(-1)!.replyTo).toBeUndefined();
   });
 });

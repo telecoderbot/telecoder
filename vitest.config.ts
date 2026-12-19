@@ -35,6 +35,9 @@ export default defineConfig({
       // question in place of their prompt and timed out. The guard's own
       // tests set the floor they need.
       MEMORY_GUARD_MIN_AVAILABLE_MB: '0',
+      // The footer's recap off. On, every test that runs the message handler
+      // started a real Haiku side call for it. Its own tests turn it on.
+      STATUS_LINE_RECAP_DEFAULT: 'false',
     },
     include: ['tests/**/*.test.ts'],
     coverage: {

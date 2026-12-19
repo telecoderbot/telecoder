@@ -198,7 +198,8 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
   asked lately, in your own words: what the conversation is on, and what you asked or
   decided last, so a "yeah" still says what it agreed to. A quick Haiku call per
   message writes it; Claude Code's own `/recap` (goal and next step, in Claude's words)
-  works too. The context figure turns 🟡 from 100k tokens or half
+  works too. The footer replies to the message that started the turn, so tapping its
+  quote jumps back to what you asked. The context figure turns 🟡 from 100k tokens or half
   the window (a good time to `/refocus` or `/compact` at the next break), 🟠 from 200k or
   70%, and 🔴 from 300k or 80%; on a 1M window the token counts come first
 - A live status message while Claude works: what's running and for how long, in the reply

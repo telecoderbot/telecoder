@@ -14,7 +14,9 @@ reasoning — the commit bodies are the long form, this is the index.
   A Haiku call per message reads your last ten prompts, with the question
   before each short one, and writes it in 2–3 s; a reply that closes first
   gets it by an edit. The subject line stays the same until you move on to
-  something else. On by default (`STATUS_LINE_RECAP_DEFAULT`), with
+  something else. The footer is sent as a reply to the message that started
+  the turn, so tapping its quote jumps back to it: Telegram has no links to
+  a message in a private chat. On by default (`STATUS_LINE_RECAP_DEFAULT`), with
   *Show recap* in `/footer`.
 
 - **`/threads` shows which threads need you.** Every thread of a private

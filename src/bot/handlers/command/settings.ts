@@ -368,6 +368,12 @@ export interface StatusLineOptions {
    * schedule's own.
    */
   brief?: boolean;
+  /**
+   * The user's message that started the turn. The status line goes out as a
+   * reply to it, so the quote on top of it jumps back to what the recap is
+   * about: Telegram has no links to a message in a private chat.
+   */
+  replyTo?: number;
 }
 
 /**
@@ -384,12 +390,16 @@ export async function sendStatusLine(
   sessionKey: string,
   usage?: AgentUsage,
   lastPrompt?: string,
-  { brief = false }: StatusLineOptions = {},
+  { brief = false, replyTo }: StatusLineOptions = {},
 ): Promise<void> {
   try {
     if (userPreferences.getShowStatusLine(chatId)) {
       const sent = await replyFormatted(ctx, buildStatusLine(chatId, sessionKey, usage, lastPrompt, brief), {
         disable_notification: true,
+        // A deleted message is no reason to leave the turn without its footer.
+        ...(replyTo !== undefined && !brief
+          ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } }
+          : {}),
       });
       // A quick reply can close before the recap of its prompt is back. The
       // footer goes out without one then, and gets it when it comes.
