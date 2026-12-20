@@ -146,7 +146,7 @@ export function getAvailableCommands(): EntityMessage {
       '• `/botversion` - Show the running version and whether it\'s the latest',
       `• \`/botrestart\` - Restart the bot process${adminTag}`,
       ...(isCheckout()
-        ? [`• \`/botrebuild\` - Rebuild and restart with auto-resume; \`/botrebuild idle\` waits for each bot to finish first${adminTag}`]
+        ? [`• \`/botrebuild\` - Rebuild and restart with auto-resume; \`/botrebuild pull\` pulls the tracked branch first, \`/botrebuild idle\` waits for each bot to finish first${adminTag}`]
         : []),
       `• \`/botupdate\` - ${isCheckout() ? 'Update the Claude Code CLI' : 'Update TeleCoder or the Claude Code CLI'}${adminTag}`,
       '• `/cancel` - Stop the current request and drop anything queued',

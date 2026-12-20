@@ -42,6 +42,7 @@ import {
 import { launcherRestartHint } from '../../../utils/stale-launcher.js';
 import { describeRunningBuild, getLatestBuild, getRunningBuild } from '../../../utils/build-info.js';
 import { checkCode, checkRemote, describeCodeCheck, describeRemoteCheck } from '../../../utils/version-check.js';
+import { pullTrackedBranch, type PullResult } from '../../../utils/git-pull.js';
 import { isCheckout, detectPackageRunner, getInstalledVersion } from '../../../utils/install-mode.js';
 import {
   compareInstalled,
@@ -236,7 +237,17 @@ async function offerPackageUpdate(ctx: Context): Promise<void> {
   });
 }
 
-/** `npm install -g telecoder@latest`, then say how to start running it. */
+/**
+ * Restart onto the update just installed. Every instance runs from the same
+ * package, so in a multi-instance setup that's all of them.
+ */
+function restartNowButton(): { text: string; callback_data: string } {
+  return isMainThread
+    ? { text: '🔄 Restart now', callback_data: 'botrestart:one' }
+    : { text: '🔄 Restart all instances now', callback_data: 'botrestart:all' };
+}
+
+/** `npm install -g telecoder@latest`, then offer the restart that runs it. */
 async function updateTeleCoder(ctx: Context): Promise<void> {
   const runner = detectPackageRunner();
   if (runner !== 'global') {
@@ -262,8 +273,8 @@ async function updateTeleCoder(ctx: Context): Promise<void> {
     const b = new EntityText().bold('⬆️ TeleCoder Update').newline(2);
     if (raw) b.pre(raw.slice(-1500)).newline(2);
     b.add(installed ? `v${installed} is installed. ` : 'Installed. ')
-      .add('It runs from the next restart: /botrestart.');
-    await replyParts(ctx, b.build());
+      .add('It runs from the next restart.');
+    await replyParts(ctx, b.build(), { reply_markup: { inline_keyboard: [[restartNowButton()]] } });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';
     const b = new EntityText().add('❌ Update failed:').newline(2).pre(message.slice(-1500));
@@ -778,54 +789,121 @@ async function refuseRebuildOutsideCheckout(ctx: Context): Promise<boolean> {
 
 export async function handleBotRebuild(ctx: Context): Promise<void> {
   if (await refuseRebuildOutsideCheckout(ctx)) return;
-  const args = ctx.message?.text?.split(/\s+/).slice(1).join(' ').trim();
+  const words = (ctx.message?.text ?? '').toLowerCase().split(/\s+/).slice(1).filter(Boolean);
+  const pull = words.includes('pull');
+  const rest = words.filter((w) => w !== 'pull').join(' ');
 
-  // Legacy direct invocation: /botrebuild all
-  if (args?.toLowerCase() === 'all') {
-    await performRebuild(ctx, 'all');
-    return;
-  }
-  if (args?.toLowerCase() === 'one' || args?.toLowerCase() === 'this') {
-    await performRebuild(ctx, 'one');
-    return;
-  }
-  if (args?.toLowerCase() === 'idle' || args?.toLowerCase() === 'all idle') {
-    await performRebuild(ctx, 'idle');
-    return;
+  // /botrebuild pull [all|one|idle]: bring the tracked branch in first.
+  let lead: EntityMessage | undefined;
+  if (pull) {
+    lead = await pullForRebuild(ctx);
+    if (!lead) return;
   }
 
+  // Direct invocations: /botrebuild all | one | this | idle | all idle
+  const scope: RebuildScope | undefined =
+    rest === 'all' ? 'all'
+      : rest === 'one' || rest === 'this' ? 'one'
+        : rest === 'idle' || rest === 'all idle' ? 'idle'
+          : undefined;
+  if (scope) {
+    if (lead) await replyFormatted(ctx, lead);
+    await performRebuild(ctx, scope);
+    return;
+  }
+
+  await sendRebuildMenu(ctx, lead, !pull);
+}
+
+/** Menus whose ⬇️ Pull row may still be added: `chatId:messageId`, while the remote check runs. */
+const rebuildMenusAwaitingRemote = new Set<string>();
+
+/**
+ * The "which instances?" menu. With `offerPull`, the remote is asked in the
+ * background and, when it has commits this checkout lacks, a ⬇️ Pull row is
+ * added on top: asking first would hold the menu back for the ssh round trip,
+ * or for the full timeout when the remote can't be reached.
+ */
+async function sendRebuildMenu(ctx: Context, lead: EntityMessage | undefined, offerPull: boolean): Promise<void> {
   // Single-instance mode: only one process exists, so skip the this-vs-all
   // distinction and just confirm.
-  if (isMainThread) {
-    await ctx.reply('🔄 Rebuild and restart the bot?', {
-      reply_markup: {
-        inline_keyboard: [
-          [
-            { text: '✅ Rebuild', callback_data: 'botrebuild:one' },
-            { text: '❌ Cancel', callback_data: 'botrebuild:cancel' },
-          ],
-        ],
-      },
-    });
-    return;
+  const question = isMainThread ? '🔄 Rebuild and restart the bot?' : '🔄 Rebuild and restart which?';
+  const keyboard = isMainThread
+    ? [[
+      { text: '✅ Rebuild', callback_data: 'botrebuild:one' },
+      { text: '❌ Cancel', callback_data: 'botrebuild:cancel' },
+    ]]
+    : [
+      [{ text: '🔧 This instance only', callback_data: 'botrebuild:one' }],
+      [{ text: '🌐 All instances', callback_data: 'botrebuild:all' }],
+      [{ text: '⏳ All instances, each once it is idle', callback_data: 'botrebuild:idle' }],
+      [{ text: '❌ Cancel', callback_data: 'botrebuild:cancel' }],
+    ];
+  const text = new EntityText();
+  if (lead) text.append(lead).newline(2);
+  const sent = await replyFormatted(ctx, text.add(question).build(), { reply_markup: { inline_keyboard: keyboard } });
+  if (!offerPull) return;
+
+  const key = `${sent.chat.id}:${sent.message_id}`;
+  rebuildMenusAwaitingRemote.add(key);
+  void checkRemote(PROJECT_ROOT)
+    .then(async (remote) => {
+      if (remote.kind !== 'behind' || !rebuildMenusAwaitingRemote.has(key)) return;
+      await ctx.api.editMessageReplyMarkup(sent.chat.id, sent.message_id, {
+        reply_markup: {
+          inline_keyboard: [[{ text: `⬇️ Pull ${remote.ref} first`, callback_data: 'botrebuild:pull' }], ...keyboard],
+        },
+      });
+    })
+    .catch(() => {})
+    .finally(() => rebuildMenusAwaitingRemote.delete(key));
+}
+
+/**
+ * Pull the tracked branch for a rebuild. The line to put above the menu when
+ * the build should go ahead, or undefined after saying why it shouldn't.
+ */
+async function pullForRebuild(ctx: Context): Promise<EntityMessage | undefined> {
+  const chatId = ctx.chat?.id;
+  const ack = await ctx.reply('⬇️ Pulling…');
+  let result: PullResult;
+  try {
+    result = await pullTrackedBranch(PROJECT_ROOT);
+  } finally {
+    if (chatId !== undefined) await ctx.api.deleteMessage(chatId, ack.message_id).catch(() => {});
   }
 
-  // Multi-instance (worker) mode: offer this/all/cancel
-  await ctx.reply('🔄 Rebuild and restart which?', {
-    reply_markup: {
-      inline_keyboard: [
-        [{ text: '🔧 This instance only', callback_data: 'botrebuild:one' }],
-        [{ text: '🌐 All instances', callback_data: 'botrebuild:all' }],
-        [{ text: '⏳ All instances, each once it is idle', callback_data: 'botrebuild:idle' }],
-        [{ text: '❌ Cancel', callback_data: 'botrebuild:cancel' }],
-      ],
-    },
-  });
+  switch (result.kind) {
+    case 'untracked':
+      await ctx.reply("⚠️ This checkout isn't on a branch that tracks a remote, so there's nothing to pull. Nothing was built.");
+      return undefined;
+    case 'failed': {
+      const what = result.step === 'pull'
+        ? `❌ Couldn't pull ${result.ref}, so nothing was built. Only a fast-forward is done here: a pull that needs a merge, or would overwrite uncommitted changes, is left to you.`
+        : `❌ Pulled ${result.ref}, but npm install failed, so nothing was built. The pulled code is on disk; the running bot is unchanged.`;
+      await replyParts(ctx, new EntityText().add(what).newline(2).pre(result.message.slice(-1500)).build());
+      return undefined;
+    }
+    case 'up-to-date':
+      return new EntityText().add(`✅ ${result.ref} has nothing newer.`).build();
+    case 'pulled': {
+      const b = new EntityText().add(`⬇️ Pulled ${result.count} commit${result.count === 1 ? '' : 's'} from ${result.ref}:`);
+      for (const subject of result.subjects) b.newline().add(`• ${subject}`);
+      const more = result.count - result.subjects.length;
+      if (more > 0) b.newline().add(`… and ${more} more`);
+      if (result.installed) b.newline(2).add('Dependencies changed, so npm install ran.');
+      return b.build();
+    }
+  }
 }
 
 export async function handleBotRebuildCallback(ctx: Context): Promise<void> {
   const data = ctx.callbackQuery?.data;
   if (!data) return;
+
+  // A menu that's been answered mustn't get its ⬇️ Pull row back.
+  const menu = ctx.callbackQuery?.message;
+  if (menu) rebuildMenusAwaitingRemote.delete(`${menu.chat.id}:${menu.message_id}`);
 
   await ctx.answerCallbackQuery();
 
@@ -842,6 +920,12 @@ export async function handleBotRebuildCallback(ctx: Context): Promise<void> {
   }
 
   if (await refuseRebuildOutsideCheckout(ctx)) return;
+
+  if (data === 'botrebuild:pull') {
+    const lead = await pullForRebuild(ctx);
+    if (lead) await sendRebuildMenu(ctx, lead, false);
+    return;
+  }
 
   if (data === 'botrebuild:all') {
     await performRebuild(ctx, 'all');

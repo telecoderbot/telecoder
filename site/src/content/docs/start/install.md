@@ -41,7 +41,8 @@ telecoder doctor   # checks Node, the claude CLI and its login, and your config
 
 Open your bot in Telegram → `/start`
 
-`/botupdate` installs the latest release; `/botrebuild` is for source checkouts only.
+`/botupdate` installs the latest release and offers to restart onto it. `/botrebuild` is for
+source checkouts only, where `/botrebuild pull` brings in the branch first.
 
 ## Run it in the background
 

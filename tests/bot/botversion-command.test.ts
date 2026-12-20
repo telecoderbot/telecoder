@@ -25,6 +25,8 @@ const fx = vi.hoisted(() => {
     build: null as string | null,
     code: { kind: 'current' } as Record<string, unknown>,
     remote: { kind: 'same', ref: 'origin/main' } as Record<string, unknown>,
+    pull: { kind: 'up-to-date', ref: 'origin/main' } as Record<string, unknown>,
+    pulls: 0,
     launcherStale: false,
   };
 });
@@ -69,6 +71,13 @@ vi.mock('../../src/utils/version-check.js', async (importOriginal) => {
     checkRemote: async () => fx.remote,
   };
 });
+
+vi.mock('../../src/utils/git-pull.js', () => ({
+  pullTrackedBranch: async () => {
+    fx.pulls++;
+    return fx.pull;
+  },
+}));
 
 vi.mock('../../src/worker-restart.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/worker-restart.js')>();
@@ -170,6 +179,8 @@ beforeEach(() => {
   fx.build = 'abc1234 fix: a thing (built 2m ago)';
   fx.code = { kind: 'current' };
   fx.remote = { kind: 'same', ref: 'origin/main' };
+  fx.pull = { kind: 'up-to-date', ref: 'origin/main' };
+  fx.pulls = 0;
   fx.launcherStale = false;
   pending = [];
 });
@@ -200,7 +211,7 @@ describe('/botversion', () => {
     expect((await version()).text).toBe(
       'Running: abc1234 fix: a thing (built 2m ago)\n'
       + '⚠️ The code here has 5 newer commits. /botrebuild picks them up.\n'
-      + "⚠️ origin/main has commits this checkout doesn't. git pull, then /botrebuild.",
+      + "⚠️ origin/main has commits this checkout doesn't. /botrebuild pull brings them in and builds them.",
     );
   });
 
@@ -249,6 +260,54 @@ describe('/botversion', () => {
     const [commands] = setMyCommands.mock.calls[0] as [{ command: string }[]];
 
     expect(commands.map((c) => c.command)).toContain('botversion');
+  });
+});
+
+describe('/botrebuild and the branch it tracks', () => {
+  const edits = () => fx.calls.filter((c) => c.method === 'editMessageReplyMarkup');
+  const firstRow = (payload: Record<string, unknown>) =>
+    (payload.reply_markup as { inline_keyboard: { text: string; callback_data: string }[][] }).inline_keyboard[0];
+
+  it('adds a ⬇️ Pull row to the menu when the branch has newer commits', async () => {
+    fx.remote = { kind: 'behind', ref: 'origin/main' };
+
+    await send('/botrebuild');
+
+    expect(replies().at(-1)!.payload.text).toMatch(/^🔄 Rebuild and restart/);
+    await vi.waitFor(() => expect(edits()).toHaveLength(1), WAIT);
+    expect(firstRow(edits()[0].payload)).toEqual([{ text: '⬇️ Pull origin/main first', callback_data: 'botrebuild:pull' }]);
+    expect(fx.pulls).toBe(0);
+  });
+
+  it('leaves the menu alone when there is nothing newer', async () => {
+    await send('/botrebuild');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(edits()).toEqual([]);
+  });
+
+  it('pulls on the tap and asks again, naming what came in', async () => {
+    fx.pull = { kind: 'pulled', ref: 'origin/main', count: 12, subjects: ['fix: b', 'feat: a'], installed: true };
+
+    await tap('botrebuild:pull');
+
+    expect(fx.pulls).toBe(1);
+    const menu = replies().at(-1)!.payload;
+    expect(menu.text).toMatch(
+      /^⬇️ Pulled 12 commits from origin\/main:\n• fix: b\n• feat: a\n… and 10 more\n\nDependencies changed, so npm install ran\.\n\n🔄 Rebuild and restart/,
+    );
+    expect(firstRow(menu)[0].callback_data).not.toBe('botrebuild:pull');
+  });
+
+  it('stops at a pull git refused, and builds nothing', async () => {
+    fx.pull = { kind: 'failed', step: 'pull', ref: 'origin/main', message: 'fatal: Not possible to fast-forward, aborting.' };
+
+    await send('/botrebuild pull');
+
+    const last = replies().at(-1)!.payload;
+    expect(last.text).toContain("❌ Couldn't pull origin/main, so nothing was built.");
+    expect(last.text).toContain('Not possible to fast-forward');
+    expect(last.reply_markup).toBeUndefined();
   });
 });
 

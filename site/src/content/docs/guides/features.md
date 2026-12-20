@@ -172,8 +172,11 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
   finish: no turn running, no background task or shell command out, no reply still on its
   way, no thread name still to update. One message keeps the tally, with buttons to
   restart the rest now or call it off
-- On an npm install, `/botupdate` upgrades TeleCoder itself and `/botversion` checks for a newer
-  release
+- On an npm install, `/botupdate` upgrades TeleCoder itself, with a button to restart onto it,
+  and `/botversion` checks for a newer release
+- On a checkout, `/botrebuild` offers to pull the branch it tracks first when that has newer
+  commits (`/botrebuild pull` does it directly): a fast-forward only, so a change of yours
+  that the pull would overwrite stops it rather than get merged
 
 ## Sharing and permissions
 

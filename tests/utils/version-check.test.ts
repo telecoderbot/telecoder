@@ -450,7 +450,7 @@ describe('putting the result in words', () => {
       '⚠️ The code here has 5 newer commits. /botrebuild picks them up.',
     );
     expect(describeRemoteCheck({ kind: 'behind', ref: 'origin/main' })).toBe(
-      "⚠️ origin/main has commits this checkout doesn't. git pull, then /botrebuild.",
+      "⚠️ origin/main has commits this checkout doesn't. /botrebuild pull brings them in and builds them.",
     );
   });
 

@@ -104,7 +104,7 @@ export async function checkCode(
 }
 
 /** The current branch's upstream, or null on a detached HEAD or with none configured. */
-async function trackedBranch(root: string): Promise<{ remote: string; remoteRef: string; ref: string } | null> {
+export async function trackedBranch(root: string): Promise<{ remote: string; remoteRef: string; ref: string } | null> {
   const branch = await git(root, ['symbolic-ref', '-q', 'HEAD']);
   if (!branch) return null;
   const upstream = await git(root, [
@@ -115,7 +115,7 @@ async function trackedBranch(root: string): Promise<{ remote: string; remoteRef:
 }
 
 /** An environment where asking for a passphrase or a host key fails instead of waiting for an answer. */
-async function promptFreeEnv(root: string): Promise<NodeJS.ProcessEnv> {
+export async function promptFreeEnv(root: string): Promise<NodeJS.ProcessEnv> {
   const ssh = process.env.GIT_SSH_COMMAND || await git(root, ['config', '--get', 'core.sshCommand']) || 'ssh';
   return {
     ...process.env,
@@ -190,7 +190,7 @@ export function describeRemoteCheck(check: RemoteCheck): string | null {
     case 'ahead':
       return `⬆️ This checkout is ${plural(check.commits, 'commit')} ahead of ${check.ref}.`;
     case 'behind':
-      return `⚠️ ${check.ref} has commits this checkout doesn't. git pull, then /botrebuild.`;
+      return `⚠️ ${check.ref} has commits this checkout doesn't. /botrebuild pull brings them in and builds them.`;
     case 'diverged':
       return `⚠️ This checkout and ${check.ref} have diverged.`;
   }
