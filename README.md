@@ -106,9 +106,9 @@ upgrades from chat. To run from a git checkout instead, see
 ## Project status
 
 In active development, and used every day for my own work, including building TeleCoder
-itself. The latest release is 1.4.0, on [npm](https://www.npmjs.com/package/telecoder) and
+itself. The latest release is 1.5.0, on [npm](https://www.npmjs.com/package/telecoder) and
 tagged here; the [changelog](CHANGELOG.md) lists what's in each release. The code is about
-57k lines of TypeScript, plus 42k lines of tests (224 test files, 2,982 tests), and CI runs
+59k lines of TypeScript, plus 44k lines of tests (233 test files, 3,103 tests), and CI runs
 the type check, tests and build on every push. Nineteen end-to-end scenarios drive a real
 bot through a real Telegram account.
 
@@ -120,8 +120,8 @@ hosted version.
 TeleCoder began as a fork of [Claudegram](https://github.com/NachoSEO/claudegram) by
 [@NachoSEO](https://github.com/NachoSEO), MIT-licensed, whose last commit was in March 2026.
 Claudegram's copyright notice is kept in [LICENSE](LICENSE). Since April 2026 TeleCoder has
-been developed independently by [@rikwandersdev](https://github.com/rikwandersdev): 640+ commits, adding
-about 160k lines and removing 49k. The history since the fork is all in this repository, which
+been developed independently by [@rikwandersdev](https://github.com/rikwandersdev): 660+ commits, adding
+about 163k lines and removing 54k. The history since the fork is all in this repository, which
 was created in July 2026 when the project was renamed, so its GitHub creation date is later than
 its first commits.
 

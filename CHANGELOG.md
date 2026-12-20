@@ -3,9 +3,49 @@
 Notable changes per release. Each entry links the commit that carries the full
 reasoning — the commit bodies are the long form, this is the index.
 
-## Unreleased
+## [1.5.0] — 2026-12-20
+
+Upgrading from 1.3.0: 1.4.0 was tagged but never published to npm, so on npm
+this release comes straight after 1.3.0. Read [1.4.0](#140--2026-12-12)'s
+notes too: plan mode now asks before an edit, and `CLAUDE_USE_BUNDLED_EXECUTABLE`
+can go. Favorites in a chat with threads were kept per thread; they are now one
+list per chat, and the lists already saved are merged into it, so none are lost.
+TeleCoder is tested with Claude Code 2.1.345.
 
 ### Added
+
+- **`/dir <path> new` sets where new threads start.** In a chat with threads,
+  `/dir` moves only the thread it's sent in, and new threads could start
+  nowhere but the bot's `HOME_PROJECT`. `/dir sjs new` now also makes that
+  project where new threads in the chat start, `/dir new` alone does so for
+  the project you're in, and the confirmation of a `/dir` in a thread offers
+  📌 *Start new threads here*. Threads you already have keep their projects.
+  The choice is per bot; choosing the home project drops it again.
+
+- **`/botrebuild` can pull first.** On a git checkout, when the branch it
+  tracks has commits the checkout doesn't, the menu gains ⬇️ *Pull
+  origin/main first*, and `/botrebuild pull` (with `one`, `all` or `idle` if
+  you like) pulls straight away. It lists what came in, runs `npm install`
+  when the dependencies changed, and only fast-forwards: a pull that needs a
+  merge, or would overwrite an uncommitted change, stops with git's message
+  and builds nothing.
+
+- **`/botupdate` offers the restart.** On an npm install, the reply after
+  updating TeleCoder carries 🔄 *Restart now* (all instances, in a
+  multi-instance setup), instead of leaving it to a separate `/botrestart`.
+
+- **The background card moves instead of stacking.** Something worth a
+  notification on a card with nothing posted below it posts the card again
+  and deletes the old one, so the phone still buzzes but the chat keeps one
+  card. Running tasks are listed last, marked ⏳.
+
+- **Context health gets an orange step.** Yellow now comes at 100k tokens or
+  half the window, when a `/refocus` or `/compact` at the next clean break
+  pays off; orange at 200k or 70%; red stays at 300k or 80%.
+
+- **`/refocus` and `/spinoff` keep the question a short reply answers.** A
+  task like "yes make it" only makes sense next to what it answers, so the
+  summary keeps that question or proposal in full.
 
 - **The footer recaps what you asked lately, in your own words.** In place
   of the topic it shows what the conversation is on and what you asked or
@@ -48,6 +88,27 @@ reasoning — the commit bodies are the long form, this is the index.
   a fix is on its way.
 
 ### Fixed
+
+- **Favorites are one list per chat.** They were meant to be, but in a chat
+  with threads each thread had its own, so a favorite saved in one thread
+  wasn't there in the next.
+
+- **Haiku's side calls get no tools.** A thread was once named "I'll search
+  for information about…": the topic call could set about the task in the
+  message instead of naming it, since the option it ran with lists the tools
+  that run without asking rather than taking any away. The side calls (topic,
+  charter and thread judges) now run without tools, and only their final
+  answer counts.
+
+- **A long message drawn over many rows is seen in the input box.** Claude
+  Code draws a paste of up to 800 characters as text, and with eight rows of
+  it the box's top border fell outside the rows the bot looked in, so the
+  message was reported as not taken, every time it was sent again.
+
+- **A typed answer to Claude Code's question works again on 2.1.345.** The
+  question's last row became "Type something else", which the bot didn't
+  know as the row for a typed answer: it pressed it as a button and the
+  dialog stayed open.
 
 - **A message's topic no longer gets lost to a slow Haiku call.** The topic
   call ran with thinking on, which took 4–12 s and pushed about one call in
