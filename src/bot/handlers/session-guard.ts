@@ -15,7 +15,7 @@ import { sessionHistory } from '../../claude/session-history.js';
 import { EntityText, type EntityMessage } from '../../telegram/entities.js';
 import { replyFormatted } from '../../telegram/send.js';
 import { taskListDisplay } from '../../telegram/task-list.js';
-import { homeProject } from '../../utils/home-project.js';
+import { startProject } from '../../utils/home-project.js';
 
 /** Shown when a handler needs a working directory and no session supplies one. */
 export const NO_PROJECT_MESSAGE: EntityMessage = new EntityText()
@@ -40,13 +40,13 @@ export function whereChatIs(sessionKey: string): { projectPath: string; sessionI
 
 /**
  * The project folder a chat works in, for a handler that only reads it: the
- * live conversation's, else the one it left off in, else the bot's home
- * project. A fresh thread on a home-project bot has no session until its
- * first message, and a restart drops every session; neither should leave a
+ * live conversation's, else the one it left off in, else where new threads
+ * start (see startProject). A fresh thread has no session until its first
+ * message, and a restart drops every session; neither should leave a
  * command that just looks at the folder asking for /dir. Loads nothing.
  */
 export function projectFor(sessionKey: string): string | undefined {
-  return whereChatIs(sessionKey)?.projectPath ?? homeProject();
+  return whereChatIs(sessionKey)?.projectPath ?? startProject(sessionKey);
 }
 
 /**
@@ -73,13 +73,15 @@ export async function requireActiveSession(ctx: Context, sessionKey: string): Pr
  * For the paths where the user is mid-conversation — a typed message, a photo,
  * a voice note — and a restart shouldn't be their problem. Announces the
  * restore so the recovered context isn't invisible. With nothing to restore, a
- * bot with a home project starts a fresh conversation there. Returns null
+ * chat or bot with a start project (see startProject) begins a fresh
+ * conversation there. Returns null
  * after replying, so callers just early-return.
  */
 export async function requireSession(ctx: Context, sessionKey: string): Promise<Session | null> {
   const { session: restoredSession, restored } = sessionManager.getOrRestoreSession(sessionKey);
-  // A bot made for one project starts there instead of asking for /dir.
-  const home = restoredSession ? undefined : homeProject();
+  // A chat that chose where new threads start, or a bot made for one project,
+  // starts there instead of asking for /dir.
+  const home = restoredSession ? undefined : startProject(sessionKey);
   const session = restoredSession ?? (home ? sessionManager.createSession(sessionKey, home) : undefined);
   if (!session) {
     await replyFormatted(ctx, NO_PROJECT_MESSAGE);

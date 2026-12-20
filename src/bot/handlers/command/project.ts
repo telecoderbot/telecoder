@@ -15,13 +15,17 @@ import { projectFavorites } from '../../../providers/project-favorites.js';
 import { EntityText, type EntityMessage } from '../../../telegram/entities.js';
 import { replyFormatted, editCallbackMessage } from '../../../telegram/send.js';
 import { getWorkspaceRoot, isPathWithinRoot } from '../../../utils/workspace-guard.js';
-import { getSessionKeyFromCtx } from '../../../utils/session-key.js';
+import { getSessionKeyFromCtx, parseSessionKey } from '../../../utils/session-key.js';
+import { userPreferences } from '../../../providers/user-preferences.js';
+import { homeProject, startProject } from '../../../utils/home-project.js';
+import { projectFor, NO_PROJECT_MESSAGE } from '../session-guard.js';
 import { sendForceReplyPrompt } from '../../../telegram/force-reply-tracker.js';
 import {
   parseCallback,
   projectStatusSuffix,
   resumeCommandMessage,
   withBackToPrevious,
+  type BackToPreviousReply,
 } from './shared.js';
 import { clearTopic } from './topic.js';
 
@@ -63,10 +67,10 @@ async function selectProjectFromCallback(ctx: Context, sessionKey: string, proje
   state.page = 0;
 
   const newConv = sessionManager.getSession(sessionKey)?.conversationId;
-  const back = withBackToPrevious(
-    projectOpenedMessage('✅ Project: ', path.basename(projectPath), sessionKey),
+  const back = withStartHereButton(
+    withBackToPrevious(projectOpenedMessage('✅ Project: ', path.basename(projectPath), sessionKey), sessionKey, newConv),
     sessionKey,
-    newConv,
+    projectPath,
   );
 
   await editCallbackMessage(ctx, back.text, back.options);
@@ -87,6 +91,54 @@ function projectOpenedMessage(lead: string, name: string, sessionKey: string): E
     .build();
 }
 
+const START_HERE_CALLBACK = 'dir:startnew';
+
+/**
+ * Make `projectPath` where new threads in the chat start. The bot's home
+ * project is where they start anyway, so choosing it drops the choice.
+ */
+function setStartProject(sessionKey: string, projectPath: string): void {
+  const { chatId } = parseSessionKey(sessionKey);
+  userPreferences.setNewThreadProject(chatId, path.resolve(projectPath) === homeProject() ? undefined : path.resolve(projectPath));
+}
+
+/**
+ * The confirmation for a thread that moved to `projectPath`, with a button to
+ * start new threads there too, unless they already do. A chat without
+ * threads has no new threads to start, so it gets no button.
+ */
+function withStartHereButton(reply: BackToPreviousReply, sessionKey: string, projectPath: string): BackToPreviousReply {
+  if (parseSessionKey(sessionKey).threadId === undefined) return reply;
+  if (startProject(sessionKey) === path.resolve(projectPath)) return reply;
+  const rows = reply.options.reply_markup?.inline_keyboard ?? [];
+  return {
+    text: reply.text,
+    options: {
+      reply_markup: {
+        inline_keyboard: [...rows, [{ text: '📌 Start new threads here', callback_data: START_HERE_CALLBACK }]],
+      },
+    },
+  };
+}
+
+/** "📌 New threads in this chat start in **<name>**." */
+function startHereMessage(projectPath: string): EntityMessage {
+  return new EntityText().add('📌 New threads in this chat start in ').bold(path.basename(projectPath)).add('.').build();
+}
+
+/**
+ * Split the trailing `new` off a /dir argument: `/dir sjs new` opens sjs here
+ * and makes it where new threads start. A folder that is really called
+ * `… new` wins, so the word only counts when the whole thing isn't one.
+ */
+function splitNewWord(args: string, resolve: (p: string) => string): { target: string; forNewThreads: boolean } {
+  const words = args.split(/\s+/);
+  if (words[words.length - 1].toLowerCase() !== 'new' || fs.existsSync(resolve(args))) {
+    return { target: args, forNewThreads: false };
+  }
+  return { target: words.slice(0, -1).join(' '), forNewThreads: true };
+}
+
 export async function handleDirCallback(ctx: Context): Promise<void> {
   const cb = parseCallback(ctx, 'dir:');
   if (!cb) return;
@@ -98,6 +150,23 @@ export async function handleDirCallback(ctx: Context): Promise<void> {
   if (action === 'manual') {
     await ctx.answerCallbackQuery();
     await sendProjectManualPrompt(ctx);
+    return;
+  }
+
+  if (action === 'startnew') {
+    const projectPath = sessionManager.getSession(sessionKey)?.workingDirectory;
+    if (!projectPath) {
+      await ctx.answerCallbackQuery({ text: 'No current project' });
+      return;
+    }
+    setStartProject(sessionKey, projectPath);
+    await ctx.answerCallbackQuery();
+    const rows = ctx.callbackQuery?.message?.reply_markup?.inline_keyboard ?? [];
+    const kept = rows
+      .map((row) => row.filter((b) => !('callback_data' in b) || b.callback_data !== START_HERE_CALLBACK))
+      .filter((row) => row.length > 0);
+    await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: kept } }).catch(() => {});
+    await replyFormatted(ctx, startHereMessage(projectPath));
     return;
   }
 
@@ -472,6 +541,17 @@ function syncProjectStateToSession(sessionKey: string): void {
   }
 }
 
+/**
+ * A /dir argument as a path: absolute and `~` paths as typed (they may leave
+ * the workspace, since the user typed a full path), anything else under the
+ * workspace root.
+ */
+function resolveDirArg(arg: string): string {
+  if (arg.startsWith('~')) return path.resolve(path.join(process.env.HOME || '', arg.slice(1)));
+  if (arg.startsWith('/')) return path.resolve(arg);
+  return path.join(getWorkspaceRoot(), arg);
+}
+
 export async function handleDir(ctx: Context): Promise<void> {
   const keyInfo = getSessionKeyFromCtx(ctx);
   if (!keyInfo) return;
@@ -486,20 +566,21 @@ export async function handleDir(ctx: Context): Promise<void> {
     return;
   }
 
-  let projectPath: string;
-  const workspaceRoot = getWorkspaceRoot();
+  const { target, forNewThreads } = splitNewWord(args, resolveDirArg);
 
-  if (args.startsWith('/') || args.startsWith('~')) {
-    // Absolute/home-relative paths are allowed to escape the workspace root —
-    // the user has explicitly typed a full path.
-    projectPath = args;
-    if (projectPath.startsWith('~')) {
-      projectPath = path.join(process.env.HOME || '', projectPath.slice(1));
+  // `/dir new` on its own: new threads start where this one is.
+  if (!target) {
+    const current = projectFor(sessionKey);
+    if (!current) {
+      await replyFormatted(ctx, NO_PROJECT_MESSAGE);
+      return;
     }
-    projectPath = path.resolve(projectPath);
-  } else {
-    projectPath = path.join(workspaceRoot, args);
+    setStartProject(sessionKey, current);
+    await replyFormatted(ctx, startHereMessage(current));
+    return;
   }
+
+  const projectPath = resolveDirArg(target);
 
   if (!fs.existsSync(projectPath)) {
     await replyFormatted(
@@ -522,8 +603,19 @@ export async function handleDir(ctx: Context): Promise<void> {
   clearConversation(sessionKey);
   clearTopic(sessionKey);
 
+  if (forNewThreads) setStartProject(sessionKey, projectPath);
+
   const newConv = sessionManager.getSession(sessionKey)?.conversationId;
-  const back = withBackToPrevious(projectOpenedMessage('✅ Project: ', args, sessionKey), sessionKey, newConv);
+  const opened = projectOpenedMessage('✅ Project: ', target, sessionKey);
+  const back = withStartHereButton(
+    withBackToPrevious(
+      forNewThreads ? new EntityText().append(opened).add('\n\n').append(startHereMessage(projectPath)).build() : opened,
+      sessionKey,
+      newConv,
+    ),
+    sessionKey,
+    projectPath,
+  );
   await replyFormatted(ctx, back.text, back.options);
 
   const s = sessionManager.getSession(sessionKey);

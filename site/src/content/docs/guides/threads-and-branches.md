@@ -19,8 +19,21 @@ Two ways to get threads:
 - **A group with topics.** Each topic is a session. Handy for
   [sharing a bot](sharing.md).
 
-A new thread starts a new conversation. On a bot with a home project (every bot made with
-`/newbot`) it starts there; otherwise pick one with `/dir` first.
+A new thread starts a new conversation. `/dir` moves only the thread you're in, since
+each thread is its own conversation in its own project.
+
+### Where new threads start
+
+- **The chat's choice.** `/dir <path> new` moves this thread and starts every new thread in
+  this chat there too; `/dir new` alone does that for the project you're in. The
+  confirmation of a `/dir` in a thread also offers 📌 **Start new threads here**. Threads
+  you already have stay where they are.
+- **Otherwise the bot's home project** (`HOME_PROJECT`, set on every bot made with
+  `/newbot`). Choosing the home project with `new` takes the chat's choice away again.
+- **With neither**, pick one with `/dir` first.
+
+The favorites `/dir` shows are one list per chat, the same in every thread and on every
+bot.
 
 ### Thread names
 

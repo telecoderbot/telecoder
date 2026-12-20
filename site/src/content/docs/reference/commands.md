@@ -11,7 +11,7 @@ Every command TeleCoder registers. `/commands` lists them in Telegram, and Teleg
 | Command | Description |
 |---------|-------------|
 | `/start` | Welcome message |
-| `/dir` | Set working directory (interactive picker) — admin-only |
+| `/dir` | Set this thread's working directory: a path, or a picker with your favorites. Add `new` (`/dir sjs new`) to start new threads in this chat there too; `/dir new` alone does that for the project you're in. Favorites are one list per chat. [Where new threads start](../guides/threads-and-branches.md#where-new-threads-start) — admin-only |
 | `/newbot [project]` | Create a bot for a project (this chat's if none is given) without BotFather. Needs Bot Management Mode on the bot you send it to ([details](../guides/multiple-bots.md)) — admin-only |
 | `/projectcommands` | List every slash command available here — project, built-in skills, plugins — and the ones TeleCoder shadows, which `/cc` still reaches |
 | `/clear [name]` | Start a new conversation in the same project, at once, as Claude Code's `/clear` does. The previous one stays in `/resume`, with a ↩️ button back to it. A name becomes the new conversation's topic. `/reset` and `/new` are the same command, as in Claude Code |

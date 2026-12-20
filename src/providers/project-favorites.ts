@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { z } from 'zod';
 import { ensureStateDir, getStateDir, readJsonFile, writeJsonFile } from '../utils/json-store.js';
+import { parseSessionKey } from '../utils/session-key.js';
 
 const favoriteSchema = z.object({
   path: z.string(),
@@ -17,9 +18,33 @@ export type Favorite = z.infer<typeof favoriteSchema>;
 const FAVORITES_DIR = getStateDir();
 const FAVORITES_FILE = path.join(FAVORITES_DIR, 'project-favorites.json');
 
+/** The chat a session key belongs to: every thread of a chat shares one list. */
+function chatKeyOf(sessionKey: string): string {
+  return String(parseSessionKey(sessionKey).chatId);
+}
+
 /**
- * One list per chat, shared by every bot: the same person moves their bots across
- * the same projects. Each bot is its own process, so the file is the only copy
+ * Lists saved per thread, before the list was per chat, folded into their
+ * chat's: the chat's own first, then each thread's in turn, no path twice.
+ */
+function foldThreadLists(sessions: Record<string, Favorite[]>): { data: Record<string, Favorite[]>; folded: boolean } {
+  const data: Record<string, Favorite[]> = {};
+  let folded = false;
+  const keys = Object.keys(sessions).sort((a, b) => Number(a.includes(':')) - Number(b.includes(':')));
+  for (const key of keys) {
+    const chatKey = chatKeyOf(key);
+    if (chatKey !== key) folded = true;
+    const list = (data[chatKey] ??= []);
+    for (const fav of sessions[key]) {
+      if (!list.some((f) => f.path === fav.path)) list.push(fav);
+    }
+  }
+  return { data, folded };
+}
+
+/**
+ * One list per chat, shared by every thread in it and by every bot: the same
+ * person moves their bots across the same projects. Each bot is its own process, so the file is the only copy
  * that counts, and it's read before every use. A bot saving from what it loaded
  * earlier would put back whatever the others had changed since.
  *
@@ -41,7 +66,10 @@ class ProjectFavoritesManager {
     // A file that's there but can't be read isn't an empty one: keep what we last
     // read, or the next save would wipe every chat's favorites.
     const loaded = readJsonFile(FAVORITES_FILE, favoritesDataSchema, 'ProjectFavorites');
-    if (loaded) this.data = loaded.sessions;
+    if (!loaded) return;
+    const { data, folded } = foldThreadLists(loaded.sessions);
+    this.data = data;
+    if (folded) this.save();
   }
 
   private save(): void {
@@ -50,7 +78,7 @@ class ProjectFavoritesManager {
 
   list(sessionKey: string): Favorite[] {
     this.refresh();
-    return this.data[sessionKey] ?? [];
+    return this.data[chatKeyOf(sessionKey)] ?? [];
   }
 
   has(sessionKey: string, projectPath: string): boolean {
@@ -61,10 +89,11 @@ class ProjectFavoritesManager {
   add(sessionKey: string, projectPath: string): boolean {
     this.refresh();
     const normalized = path.resolve(projectPath);
-    const existing = this.data[sessionKey] ?? [];
+    const chatKey = chatKeyOf(sessionKey);
+    const existing = this.data[chatKey] ?? [];
     if (existing.some((f) => f.path === normalized)) return false;
     existing.push({ path: normalized, addedAt: new Date().toISOString() });
-    this.data[sessionKey] = existing;
+    this.data[chatKey] = existing;
     this.save();
     return true;
   }
@@ -72,10 +101,11 @@ class ProjectFavoritesManager {
   remove(sessionKey: string, projectPath: string): boolean {
     this.refresh();
     const normalized = path.resolve(projectPath);
-    const existing = this.data[sessionKey] ?? [];
+    const chatKey = chatKeyOf(sessionKey);
+    const existing = this.data[chatKey] ?? [];
     const filtered = existing.filter((f) => f.path !== normalized);
     if (filtered.length === existing.length) return false;
-    this.data[sessionKey] = filtered;
+    this.data[chatKey] = filtered;
     this.save();
     return true;
   }

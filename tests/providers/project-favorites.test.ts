@@ -94,10 +94,10 @@ describe('favorites on one bot', () => {
     const bot = await startBot();
     bot.add(CHAT, '/srv/b');
     bot.add(CHAT, '/srv/a');
-    bot.add('other', '/srv/c');
+    bot.add('43', '/srv/c');
 
     expect(paths(bot.list(CHAT))).toEqual(['/srv/b', '/srv/a']);
-    expect(paths(bot.list('other'))).toEqual(['/srv/c']);
+    expect(paths(bot.list('43'))).toEqual(['/srv/c']);
   });
 
   it('says when there was nothing to do', async () => {
@@ -111,6 +111,40 @@ describe('favorites on one bot', () => {
   it('survives a restart', async () => {
     (await startBot()).add(CHAT, '/srv/a');
     expect(paths((await startBot()).list(CHAT))).toEqual(['/srv/a']);
+  });
+});
+
+describe('favorites in a chat with threads', () => {
+  it('shares one list between every thread of the chat', async () => {
+    const bot = await startBot();
+    bot.add(`${CHAT}:7`, '/srv/a');
+    bot.add(CHAT, '/srv/b');
+
+    expect(paths(bot.list(`${CHAT}:9`))).toEqual(['/srv/a', '/srv/b']);
+    expect(bot.has(`${CHAT}:9`, '/srv/a')).toBe(true);
+    expect(bot.remove(`${CHAT}:9`, '/srv/a')).toBe(true);
+    expect(paths(bot.list(`${CHAT}:7`))).toEqual(['/srv/b']);
+  });
+
+  it('folds lists saved per thread into the chat\'s, the chat\'s own first', async () => {
+    fs.mkdirSync(path.dirname(favoritesFile()), { recursive: true });
+    const fav = (p: string) => ({ path: p, addedAt: '2026-12-01T00:00:00.000Z' });
+    fs.writeFileSync(
+      favoritesFile(),
+      JSON.stringify({
+        sessions: {
+          [`${CHAT}:7`]: [fav('/srv/a'), fav('/srv/b')],
+          [CHAT]: [fav('/srv/c')],
+          [`${CHAT}:9`]: [fav('/srv/b'), fav('/srv/d')],
+          '43:1': [fav('/srv/e')],
+        },
+      }),
+    );
+
+    const bot = await startBot();
+    expect(paths(bot.list(`${CHAT}:5`))).toEqual(['/srv/c', '/srv/a', '/srv/b', '/srv/d']);
+    expect(paths(bot.list('43'))).toEqual(['/srv/e']);
+    expect(Object.keys(JSON.parse(fs.readFileSync(favoritesFile(), 'utf8')).sessions).sort()).toEqual(['42', '43']);
   });
 });
 

@@ -49,6 +49,8 @@ const userPreferencesSchema = z.object({
   showSessionInStatusLine: z.boolean().optional(),
   showPromptInStatusLine: z.boolean().optional(),
   showRecapInStatusLine: z.boolean().optional(),
+  // Where new threads in the chat start (`/dir <path> new`); only on a chat's entry.
+  newThreadProject: z.string().optional(),
   lastUpdated: z.string(),
 });
 
@@ -330,6 +332,24 @@ class UserPreferencesManager {
 
   setShowRecapInStatusLine(scope: SettingsScope, enabled: boolean): void {
     this.patch(scope, { showRecapInStatusLine: enabled });
+  }
+
+  /** The project new threads in the chat start in, if the chat chose one. */
+  getNewThreadProject(chatId: number): string | undefined {
+    return this.data[String(chatId)]?.newThreadProject;
+  }
+
+  /** Start new threads in `projectPath`; undefined goes back to the bot's home project. */
+  setNewThreadProject(chatId: number, projectPath: string | undefined): void {
+    const key = String(chatId);
+    if (projectPath !== undefined) {
+      this.patch(chatId, { newThreadProject: projectPath });
+      return;
+    }
+    if (this.data[key]?.newThreadProject === undefined) return;
+    delete this.data[key].newThreadProject;
+    this.data[key].lastUpdated = new Date().toISOString();
+    this.save();
   }
 
   /**

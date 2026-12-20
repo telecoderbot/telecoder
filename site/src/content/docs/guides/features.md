@@ -61,7 +61,8 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
 - `/rewind` goes back to one of them in the same thread, and can put the files back too
 - `/terminal` continues a session in your terminal
 - Chats carry on by themselves after a restart
-- Project-based working directories, picked with `/dir`
+- Project-based working directories, picked with `/dir` per thread, with a chat-wide
+  start for new threads (`/dir <path> new`) and one favorites list per chat
 - [Threads and branches](threads-and-branches.md)
 
 ## Branches

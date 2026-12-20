@@ -5,6 +5,7 @@ import * as path from 'path';
 
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'telecoder-home-'));
 fs.mkdirSync(path.join(workspace, 'sjs'));
+fs.mkdirSync(path.join(workspace, 'site'));
 
 vi.mock('../../src/config.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/config.js')>();
@@ -20,12 +21,19 @@ vi.mock('../../src/claude/session-manager.js', () => ({
   },
 }));
 
-const { homeProject, isHomeProject } = await import('../../src/utils/home-project.js');
+// Where each chat said new threads start (`/dir <path> new`).
+const newThreadProjects = new Map<number, string>();
+vi.mock('../../src/providers/user-preferences.js', () => ({
+  userPreferences: { getNewThreadProject: (chatId: number) => newThreadProjects.get(chatId) },
+}));
+
+const { homeProject, isHomeProject, startProject } = await import('../../src/utils/home-project.js');
 const { requireSession } = await import('../../src/bot/handlers/session-guard.js');
+
+afterAll(() => fs.rmSync(workspace, { recursive: true, force: true }));
 
 describe('home project', () => {
   beforeAll(() => createSession.mockClear());
-  afterAll(() => fs.rmSync(workspace, { recursive: true, force: true }));
 
   it('resolves HOME_PROJECT against the workspace', () => {
     expect(homeProject()).toBe(path.join(workspace, 'sjs'));
@@ -54,5 +62,31 @@ describe('home project', () => {
 
     expect(createSession).not.toHaveBeenCalled();
     expect(session?.workingDirectory).toBe(path.join(workspace, 'elsewhere'));
+  });
+});
+
+describe('where new threads start', () => {
+  afterAll(() => newThreadProjects.clear());
+
+  it('is the home project when the chat chose nothing', () => {
+    expect(startProject('1:2')).toBe(path.join(workspace, 'sjs'));
+  });
+
+  it("is the chat's choice, in every thread of that chat only", async () => {
+    newThreadProjects.set(1, path.join(workspace, 'site'));
+
+    expect(startProject('1:2')).toBe(path.join(workspace, 'site'));
+    expect(startProject('1')).toBe(path.join(workspace, 'site'));
+    expect(startProject('3:2')).toBe(path.join(workspace, 'sjs'));
+
+    createSession.mockClear();
+    restorable = undefined;
+    await requireSession({ reply: vi.fn() } as never, '1:9');
+    expect(createSession).toHaveBeenCalledWith('1:9', path.join(workspace, 'site'));
+  });
+
+  it('falls back to the home project once the chosen one is gone', () => {
+    newThreadProjects.set(1, path.join(workspace, 'gone'));
+    expect(startProject('1:2')).toBe(path.join(workspace, 'sjs'));
   });
 });
