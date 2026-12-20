@@ -21,9 +21,11 @@
  * Claude Code 2.1.345 changed both ends of that. The question is now a bare
  * "Would you like to proceed?", and the footer reads `ctrl+g to edit in Vim ·
  * …<name>.md · esc to cancel`, the path cut from the left to fit the line, so
- * all that is left of it is the end of the file's name.
+ * all that is left of it is the end of the file's name. 2.1.352 cuts it in
+ * the middle instead, after the `~` (`~…/<name>.md`). Either way, what
+ * follows the `…` is the end of the path, and the plan is looked up by it.
  *
- * Measured against Claude Code 2.1.332 and 2.1.345.
+ * Measured against Claude Code 2.1.332, 2.1.345 and 2.1.352.
  */
 
 import * as fs from 'fs/promises';
@@ -45,7 +47,7 @@ const PLAN_APPROVAL = /^Claude has written up a plan\b.*\bproceed\?$/i;
 const BARE_APPROVAL = /^Would you like to proceed\?$/i;
 /** Rows only a plan's approval has. */
 const PLAN_ROW = /^(?:Yes, manually approve edits|Tell Claude what to change)$/;
-/** Where the footer starts the plan's name it had to cut from the left. */
+/** Where the footer cut out the part of the plan's path it had no room for. */
 const ELIDED = '…';
 
 /** A line that ends in the path of a Markdown file. */
@@ -108,7 +110,7 @@ export function planFileOn(screenText: string): string | null {
     for (let p = parts.length - 1; p >= 0; p--) {
       const match = PLAN_FILE.exec(parts[p].trimEnd());
       if (!match) continue;
-      if (ROOTED.test(match[1]) || match[1].startsWith(ELIDED)) return match[1];
+      if (ROOTED.test(match[1]) || match[1].includes(ELIDED)) return match[1];
       // A path wrapped onto lines of its own has the line to itself.
       return (parts.length === 1 ? rejoined(lines, i, question) : null) ?? match[1];
     }
@@ -139,12 +141,12 @@ async function realPathOrNull(target: string): Promise<string | null> {
 
 /**
  * Read the plan at `drawn`, a path as the dialog shows it: under `~`, absolute,
- * or relative to the project. Null when there is nothing there to show, or the
+ * relative to the project, or cut short with a `…`. Null when there is nothing there to show, or the
  * path leads anywhere but one of `roots`, links followed.
  */
 export async function readPlan(drawn: string, cwd: string, roots = planRoots(cwd)): Promise<string | null> {
-  const expanded = drawn.startsWith(ELIDED)
-    ? await elidedPlan(drawn.slice(ELIDED.length), roots)
+  const expanded = drawn.includes(ELIDED)
+    ? await elidedPlan(drawn.slice(drawn.lastIndexOf(ELIDED) + ELIDED.length), roots)
     : drawn.startsWith('~/') ? path.join(os.homedir(), drawn.slice(2)) : path.resolve(cwd, drawn);
   if (!expanded) return null;
   const real = await realPathOrNull(expanded);

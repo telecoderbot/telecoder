@@ -10,7 +10,7 @@ this release comes straight after 1.3.0. Read [1.4.0](#140--2026-12-12)'s
 notes too: plan mode now asks before an edit, and `CLAUDE_USE_BUNDLED_EXECUTABLE`
 can go. Favorites in a chat with threads were kept per thread; they are now one
 list per chat, and the lists already saved are merged into it, so none are lost.
-TeleCoder is tested with Claude Code 2.1.345.
+TeleCoder is tested with Claude Code 2.1.352.
 
 ### Added
 
@@ -134,6 +134,12 @@ TeleCoder is tested with Claude Code 2.1.345.
   recaptured on 2.1.345. A turn in auto mode can now end on Claude Code
   offering to learn your environment; that reaches the chat as a dialog
   like any other.
+
+- **Claude's plan is posted again on Claude Code 2.1.352.** 2.1.352 cuts the
+  plan's path in the middle instead (`~…/name.md`), which the bot took for a
+  path in the project, so the approval buttons came with "I couldn't read
+  Claude's plan". The end of the name after the `…` now finds the plan in
+  Claude Code's plans folder, and the TUI fixtures are recaptured on 2.1.352.
 
 - **A subagent Claude waited on no longer stays "running" for good.** The
   background card counted every subagent as a background task and waited

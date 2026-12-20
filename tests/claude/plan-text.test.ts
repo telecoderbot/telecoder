@@ -108,6 +108,11 @@ describe('planFileOn', () => {
       .toBe('…plan-this-create-a-breezy-umbrella-of-fb37aec5-dd62-471f-b86d-b2f2b9123b44.md');
   });
 
+  it('reads a path 2.1.352 cut in the middle, after the ~', () => {
+    expect(planFileOn(planScreen345(' ctrl+g to edit in Vim · ~…/plan-this-of-79504054.md · esc to cancel')))
+      .toBe('~…/plan-this-of-79504054.md');
+  });
+
   it('reads a whole path 2.1.345 had room for', () => {
     expect(planFileOn(planScreen345(' ctrl+g to edit in Vim · ~/.claude/plans/p.md · esc to cancel')))
       .toBe('~/.claude/plans/p.md');
@@ -166,6 +171,12 @@ describe('with a project on disk', () => {
       expect(await readPlan('…is-of-fb37aec5.md', cwd)).toBe('The plan.');
       expect(await readPlan('…of-nothing.md', cwd)).toBeNull();
       expect(await readPlan('…', cwd)).toBeNull();
+    });
+
+    it('finds a plan by what follows a cut in the middle of its path, as 2.1.352 draws it', async () => {
+      fs.writeFileSync(path.join(home, '.claude', 'plans', 'plan-this-of-79504054.md'), 'The plan.');
+      expect(await readPlan('~…/plan-this-of-79504054.md', cwd)).toBe('The plan.');
+      expect(await readPlan('~…/plan-that-of-79504054.md', cwd)).toBeNull();
     });
 
     it('reads one kept in the project, by a relative or a full path', async () => {

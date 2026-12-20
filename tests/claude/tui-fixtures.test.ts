@@ -117,8 +117,9 @@ describe('TUI fixtures', () => {
     expect(modal).not.toBeNull();
     expect(asksToApprovePlan(modal!)).toBe(true);
     expect(modal!.options.length).toBeGreaterThanOrEqual(3);
-    // The whole path, or since 2.1.345 the end of a name too long for the footer.
-    expect(planFileOn(text)).toMatch(/(?:\.claude\/plans\/|^…).+\.md$/);
+    // The whole path, or since 2.1.345 a path cut short with a `…`: from the
+    // left on 2.1.345, after the `~` on 2.1.352.
+    expect(planFileOn(text)).toMatch(/(?:\.claude\/plans\/|…).+\.md$/);
   });
 
   it('ask-user-question: the question with its two answers', async () => {
