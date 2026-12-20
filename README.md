@@ -108,7 +108,7 @@ upgrades from chat. To run from a git checkout instead, see
 In active development, and used every day for my own work, including building TeleCoder
 itself. The latest release is 1.5.0, on [npm](https://www.npmjs.com/package/telecoder) and
 tagged here; the [changelog](CHANGELOG.md) lists what's in each release. The code is about
-59k lines of TypeScript, plus 44k lines of tests (233 test files, 3,103 tests), and CI runs
+59k lines of TypeScript, plus 44k lines of tests (234 test files, 3,109 tests), and CI runs
 the type check, tests and build on every push. Nineteen end-to-end scenarios drive a real
 bot through a real Telegram account.
 
