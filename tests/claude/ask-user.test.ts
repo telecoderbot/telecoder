@@ -11,6 +11,7 @@ import {
   createPendingQuestion,
   resolvePendingQuestion,
   resolvePendingQuestionWithText,
+  cancelPendingQuestion,
   answerOrHangUp,
   closeAnsweredQuestion,
   closeWithdrawnQuestion,
@@ -77,11 +78,12 @@ describe('buildAskUserKeyboard', () => {
   // The width rules themselves are the shared builder's, and tested there.
   // What belongs to a question is that each button carries its own id and the
   // index of the option it stands for.
-  it('keys each button to its option index on this question', () => {
+  it('keys each button to its option index on this question, with Cancel under them', () => {
     const keyboard = buildAskUserKeyboard('abcd', [{ label: 'Yes' }, { label: 'No' }]);
     expect(keyboard).toEqual([
       [{ text: 'A · Yes', callback_data: 'q:abcd:0' }],
       [{ text: 'B · No', callback_data: 'q:abcd:1' }],
+      [{ text: '🛑 Cancel', callback_data: 'q:abcd:x' }],
     ]);
   });
 
@@ -93,6 +95,7 @@ describe('buildAskUserKeyboard', () => {
     expect(keyboard.map((row) => row.map((b) => b.text))).toEqual([
       ['A', 'B', 'C', 'D'],
       ['E', 'F'],
+      ['🛑 Cancel'],
     ]);
     expect(keyboard[1][1].callback_data).toBe('q:ff:5');
   });
@@ -443,5 +446,27 @@ describe('resolvePendingQuestionWithText', () => {
     const { id } = createPendingQuestion(['A', 'B'], undefined, 'chat-t3', [7]);
     expect(resolvePendingQuestionWithText(id, 'me', 99)).toBe('forbidden');
     expect(resolvePendingQuestionWithText(id, 'me', 7)).toBe('resolved');
+  });
+});
+
+describe('cancelPendingQuestion', () => {
+  it('answers a cancellable question with a cancelled answer and closes it', async () => {
+    const { id, promise } = createPendingQuestion(['A', 'B'], undefined, 'chat-c1', undefined, { cancellable: true });
+    expect(cancelPendingQuestion(id, 5)).toBe('resolved');
+    await expect(promise).resolves.toEqual({ label: '', index: -1, cancelled: true });
+    expect(hasPendingQuestionForSession('chat-c1')).toBe(false);
+    expect(resolvePendingQuestion(id, 0)).toBe('expired');
+  });
+
+  it('is expired on a question with no Cancel button, which stays open', () => {
+    const { id } = createPendingQuestion(['A', 'B'], undefined, 'chat-c2');
+    expect(cancelPendingQuestion(id)).toBe('expired');
+    expect(resolvePendingQuestion(id, 1)).toBe('resolved');
+  });
+
+  it('keeps the responder check of a restricted question', () => {
+    const { id } = createPendingQuestion(['A', 'B'], undefined, 'chat-c3', [7], { cancellable: true });
+    expect(cancelPendingQuestion(id, 99)).toBe('forbidden');
+    expect(cancelPendingQuestion(id, 7)).toBe('resolved');
   });
 });

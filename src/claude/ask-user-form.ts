@@ -30,6 +30,8 @@
  *   qf:<id>:o:<q>:<idx>   pick option idx on question q
  *   qf:<id>:g:<q>         go to question q
  *   qf:<id>:s             submit
+ *   qf:<id>:x             cancel: close the form and stop the turn, as Esc
+ *                         does at Claude Code's own dialog
  */
 
 import * as crypto from 'crypto';
@@ -42,8 +44,10 @@ import {
 } from '../telegram/lettered-options.js';
 import { describeResponderRefusal } from '../telegram/admin-mention.js';
 import {
+  CANCEL_QUESTION_BUTTON,
   answerOrHangUp,
   buildAskUserExpiredNote,
+  closeCancelledQuestion,
   closeExpiredQuestion,
   closeWithdrawnQuestion,
   noteAwaitingUser,
@@ -96,8 +100,11 @@ export interface FormView {
   cur: number;
 }
 
+/** What a form's wait ends in: every answer, a Cancel tap, or `null` when the clock ran out. */
+export type FormOutcome = FormAnswer[] | 'cancelled' | null;
+
 interface FormState extends FormView {
-  resolve: (answers: FormAnswer[] | null) => void;
+  resolve: (outcome: FormOutcome) => void;
   timer: NodeJS.Timeout;
   endWait: (timedOut?: boolean) => void;
   /** The body as last rendered, so an expiry can be written under it. */
@@ -281,6 +288,7 @@ export function buildFormKeyboard(view: FormView): Keyboard {
     })),
   );
   if (allAnswered(view)) rows.push([{ text: '✅ Submit', callback_data: `qf:${view.id}:s` }]);
+  rows.push([{ text: CANCEL_QUESTION_BUTTON, callback_data: `qf:${view.id}:x` }]);
   return rows;
 }
 
@@ -321,7 +329,7 @@ function clearPending(id: string, timedOut = false): FormState | undefined {
 
 /**
  * Register a form. The promise resolves with every answer once the user taps
- * Submit, or `null` when the clock runs out first. `form` is the live state
+ * Submit, `'cancelled'` on a tap on Cancel, or `null` when the clock runs out first. `form` is the live state
  * the caller posts and, on expiry, closes; the registry drops it on resolve.
  */
 export function createPendingForm(
@@ -330,10 +338,10 @@ export function createPendingForm(
   timeoutMs: number = questionTimeoutMs(),
   sessionKey?: string,
   allowedResponderIds?: number[],
-): { id: string; promise: Promise<FormAnswer[] | null>; form: FormView & { readonly lastText: string } } {
+): { id: string; promise: Promise<FormOutcome>; form: FormView & { readonly lastText: string } } {
   const id = crypto.randomBytes(4).toString('hex');
-  let resolveFn!: (answers: FormAnswer[] | null) => void;
-  const promise = new Promise<FormAnswer[] | null>((resolve) => {
+  let resolveFn!: (outcome: FormOutcome) => void;
+  const promise = new Promise<FormOutcome>((resolve) => {
     resolveFn = resolve;
   });
   const timer = setTimeout(() => {
@@ -365,7 +373,8 @@ export function hasPendingForm(id: string): boolean {
 export type FormTap =
   | { kind: 'option'; question: number; index: number }
   | { kind: 'goto'; question: number }
-  | { kind: 'submit' };
+  | { kind: 'submit' }
+  | { kind: 'cancel' };
 
 /** Decode a `qf:` callback, or undefined for one that is not well formed. */
 export function parseFormCallback(data: string): { id: string; tap: FormTap } | undefined {
@@ -387,6 +396,8 @@ export function parseFormCallback(data: string): { id: string; tap: FormTap } | 
     }
     case 's':
       return parts.length === 3 ? { id, tap: { kind: 'submit' } } : undefined;
+    case 'x':
+      return parts.length === 3 ? { id, tap: { kind: 'cancel' } } : undefined;
     default:
       return undefined;
   }
@@ -397,7 +408,9 @@ export type FormTapOutcome =
   | { kind: 'forbidden'; allowed: number[] | undefined }
   /** The form changed; redraw it. `toast` is a short note for the tapper. */
   | { kind: 'redraw'; text: string; keyboard: Keyboard; toast?: string }
-  | { kind: 'submitted'; text: string; answers: FormAnswer[] };
+  | { kind: 'submitted'; text: string; answers: FormAnswer[] }
+  /** Cancel was tapped: the waiting side closes the message and stops the turn. */
+  | { kind: 'cancelled' };
 
 /**
  * Apply one tap to a form. The option tap names its question, not "the
@@ -425,6 +438,10 @@ export function tapForm(id: string, tap: FormTap, responderId?: number): FormTap
     case 'goto':
       if (tap.question >= 0 && tap.question < n) entry.cur = tap.question;
       break;
+    case 'cancel':
+      clearPending(id);
+      entry.resolve('cancelled');
+      return { kind: 'cancelled' };
     case 'submit': {
       if (allAnswered(entry)) {
         clearPending(id);
@@ -457,7 +474,7 @@ export function typeFormAnswer(
   id: string,
   text: string,
   responderId?: number,
-): Exclude<FormTapOutcome, { kind: 'submitted' }> | { kind: 'none-open' } {
+): Exclude<FormTapOutcome, { kind: 'submitted' | 'cancelled' }> | { kind: 'none-open' } {
   const entry = openForm(id, responderId);
   if (!('questions' in entry)) return entry;
   if (entry.cur === -1) return { kind: 'none-open' };
@@ -494,7 +511,9 @@ function nextUnanswered(answers: (FormPick | undefined)[], from: number): number
 /**
  * Post a form and wait for Submit: the whole of what the IPC handler does
  * once it has a chat to post into. Returns the text the model reads as its
- * tool result, or null when `signal` hung up first and the form was withdrawn.
+ * tool result, null when `signal` hung up first and the form was withdrawn,
+ * or `'cancelled'` once the user tapped Cancel and the form is closed, for the
+ * caller to stop the turn.
  */
 export async function runAskUserForm(opts: {
   api: Api;
@@ -506,7 +525,7 @@ export async function runAskUserForm(opts: {
   signal?: AbortSignal;
   onPosted?: () => Promise<void>;
   onSettled?: () => Promise<void>;
-}): Promise<string | null> {
+}): Promise<string | null | 'cancelled'> {
   const { id, promise, form } = createPendingForm(opts.questions, opts.context, undefined, opts.sessionKey);
   const { text, keyboard } = renderForm(form);
   // Plain text, no parse_mode, for the reasons the single question gives: the
@@ -530,6 +549,10 @@ export async function runAskUserForm(opts: {
     clearPending(id);
     await closeWithdrawnQuestion(opts.api, sent, form.lastText);
     return null;
+  }
+  if (answers === 'cancelled') {
+    await closeCancelledQuestion(opts.api, sent, form.lastText);
+    return 'cancelled';
   }
   if (!answers) {
     await closeExpiredQuestion(opts.api, sent, form.lastText, buildAskUserExpiredNote());
@@ -598,6 +621,12 @@ export async function handleAskUserFormCallback(ctx: Context): Promise<void> {
       text: describeResponderRefusal(outcome.allowed, ctx.from?.id),
       show_alert: true,
     });
+    return;
+  }
+
+  if (outcome.kind === 'cancelled') {
+    // runAskUserForm closes the message and stops the turn.
+    await ctx.answerCallbackQuery({ text: 'Cancelled' }).catch(() => {});
     return;
   }
 

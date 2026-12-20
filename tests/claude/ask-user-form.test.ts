@@ -125,6 +125,7 @@ describe('buildFormKeyboard', () => {
         { text: '▶ 1', callback_data: 'qf:f1:g:0' },
         { text: '2', callback_data: 'qf:f1:g:1' },
       ],
+      [{ text: '🛑 Cancel', callback_data: 'qf:f1:x' }],
     ]);
   });
 
@@ -136,6 +137,7 @@ describe('buildFormKeyboard', () => {
         { text: '2 ✓', callback_data: 'qf:f1:g:1' },
       ],
       [{ text: '✅ Submit', callback_data: 'qf:f1:s' }],
+      [{ text: '🛑 Cancel', callback_data: 'qf:f1:x' }],
     ]);
   });
 });
@@ -145,6 +147,7 @@ describe('parseFormCallback', () => {
     expect(parseFormCallback('qf:ab12:o:1:2')).toEqual({ id: 'ab12', tap: { kind: 'option', question: 1, index: 2 } });
     expect(parseFormCallback('qf:ab12:g:0')).toEqual({ id: 'ab12', tap: { kind: 'goto', question: 0 } });
     expect(parseFormCallback('qf:ab12:s')).toEqual({ id: 'ab12', tap: { kind: 'submit' } });
+    expect(parseFormCallback('qf:ab12:x')).toEqual({ id: 'ab12', tap: { kind: 'cancel' } });
   });
 
   it('refuses anything else', () => {
@@ -152,6 +155,7 @@ describe('parseFormCallback', () => {
     expect(parseFormCallback('qf:ab12:o:x:1')).toBeUndefined();
     expect(parseFormCallback('qf:ab12:z')).toBeUndefined();
     expect(parseFormCallback('qf:ab12:s:1')).toBeUndefined();
+    expect(parseFormCallback('qf:ab12:x:1')).toBeUndefined();
   });
 });
 
@@ -165,12 +169,12 @@ describe('a form, tap by tap', () => {
     if (out.kind !== 'redraw') throw new Error();
     expect(out.text).toContain('✅ A. Patch');
     expect(out.text).toContain('▶ 2. Which model?');
-    expect(out.keyboard.at(-1)?.[0].text).not.toBe('✅ Submit');
+    expect(out.keyboard.flat().map((b) => b.text)).not.toContain('✅ Submit');
 
     out = tapForm(id, { kind: 'option', question: 1, index: 2 });
     if (out.kind !== 'redraw') throw new Error();
     expect(out.text.startsWith('📋 2 questions · all answered')).toBe(true);
-    expect(out.keyboard.at(-1)).toEqual([{ text: '✅ Submit', callback_data: `qf:${id}:s` }]);
+    expect(out.keyboard.at(-2)).toEqual([{ text: '✅ Submit', callback_data: `qf:${id}:s` }]);
 
     // Back to the first question, change the answer.
     out = tapForm(id, { kind: 'goto', question: 0 });
@@ -396,6 +400,20 @@ describe('runAskUserForm', () => {
     await expect(run).resolves.toBe('User answered:\n1. Which approach? → in their own words: a third way\n2. Which model? → Opus');
     // Closed to typed answers once it is done.
     expect((await typeMessage('later')).passed).toBe(true);
+  });
+
+  it('closes on Cancel, before every question is answered, and stops taking messages for it', async () => {
+    const api = fakeApi();
+    const run = runAskUserForm({ api: api as unknown as Api, chatId: 42, sessionKey: '42', questions: QUESTIONS });
+    await vi.waitFor(() => expect(isOpenQuestionMessage(42, 7)).toBe(true));
+    const id = api.sendMessage.mock.calls[0][2].reply_markup.inline_keyboard[0][0].callback_data.split(':')[1];
+    tapForm(id, { kind: 'option', question: 0, index: 0 });
+    expect(tapForm(id, { kind: 'cancel' })).toEqual({ kind: 'cancelled' });
+    await expect(run).resolves.toBe('cancelled');
+    expect(api.editMessageText.mock.calls.at(-1)![2]).toMatch(/🛑 Cancelled\. Claude stopped/);
+    expect(hasPendingQuestionForSession('42')).toBe(false);
+    expect(tapForm(id, { kind: 'submit' })).toEqual({ kind: 'expired' });
+    expect((await typeMessage('hello')).passed).toBe(true);
   });
 
   it('withdraws the form when claude hangs up, and stops taking messages for it', async () => {

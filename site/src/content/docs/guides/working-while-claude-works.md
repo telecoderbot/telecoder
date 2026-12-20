@@ -77,6 +77,12 @@ of several questions, it answers the question on screen and moves on to the next
 several questions open, reply to the one you mean. In a group, reply to the question
 rather than @mentioning the bot.
 
+To leave the question unanswered instead, tap **🛑 Cancel** under it. That works like Esc
+at Claude Code's own question dialog: the question closes, Claude's turn stops, and your
+next message is a new prompt. Messages already waiting behind the turn still go through
+afterwards, unlike with `/cancel`, which drops them. Claude Code's own question dialog
+gets an **Esc — cancel** button that does the same.
+
 ## Answering Claude Code's dialogs
 
 Claude Code's own dialogs arrive as buttons too: a permission prompt, a menu like `/mcp`

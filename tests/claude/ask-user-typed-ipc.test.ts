@@ -1,6 +1,6 @@
 /**
- * A single telecoder_ask_user question answered in the user's own words, and
- * one claude stopped waiting on, driven through the real IPC server and
+ * A single telecoder_ask_user question answered in the user's own words, one
+ * the user cancelled, and one claude stopped waiting on, driven through the real IPC server and
  * ask_user handler with a stand-in for Telegram.
  */
 
@@ -11,6 +11,11 @@ import type { Context } from 'grammy';
 vi.mock('../../src/claude/monitor-relay.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/claude/monitor-relay.js')>()),
   settleBeforePost: vi.fn(),
+}));
+const cancelRequest = vi.fn(async (_sessionKey: string) => true);
+vi.mock('../../src/claude/request-queue.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/claude/request-queue.js')>()),
+  cancelRequest: (sessionKey: string) => cancelRequest(sessionKey),
 }));
 vi.mock('../../src/telegram/message-sender.js', () => ({
   messageSender: {
@@ -23,7 +28,7 @@ vi.mock('../../src/telegram/message-sender.js', () => ({
 const { startIpcServer, getIpcPort, getIpcToken, registerSessionChat, unregisterSessionChat } =
   await import('../../src/claude/ipc-server.js');
 await import('../../src/claude/mcp-bridge.js');
-const { hasPendingQuestionForSession } = await import('../../src/claude/ask-user.js');
+const { hasPendingQuestionForSession, cancelPendingQuestion } = await import('../../src/claude/ask-user.js');
 const { captureTypedAnswers, isOpenQuestionMessage, _resetTypedAnswersForTests } =
   await import('../../src/claude/typed-answer.js');
 
@@ -85,6 +90,7 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  cancelRequest.mockClear();
   unregisterSessionChat('s3');
   _resetTypedAnswersForTests();
 });
@@ -107,6 +113,32 @@ describe('a question answered in the user\'s own words', () => {
     expect([chatId, messageId]).toEqual([CHAT, QUESTION_MSG]);
     expect(text).toMatch(/✅ Answered: ✏️ neither, skip the cache$/);
     expect((await userSends('next prompt')).passed).toBe(true);
+  });
+});
+
+describe('a question the user cancels', () => {
+  it('closes, stops the turn before claude reads the result, and frees the next message', async () => {
+    const api = fakeApi();
+    registerSessionChat('s3', String(CHAT), { chat: { id: CHAT }, api });
+
+    const { answer } = ask();
+    await vi.waitFor(() => expect(isOpenQuestionMessage(CHAT, QUESTION_MSG)).toBe(true));
+    const keyboard = (api.sendMessage.mock.lastCall as unknown as [number, string, {
+      reply_markup: { inline_keyboard: { text: string; callback_data: string }[][] };
+    }])[2].reply_markup.inline_keyboard;
+    const cancel = keyboard.at(-1)![0];
+    expect(cancel.text).toBe('🛑 Cancel');
+
+    expect(cancelPendingQuestion(cancel.callback_data.split(':')[1], CHAT)).toBe('resolved');
+    expect(await answer).toEqual({
+      success: false,
+      message: 'The user cancelled the question, which stops your turn. Wait for their next message.',
+    });
+    expect(cancelRequest).toHaveBeenCalledWith(String(CHAT));
+    expect((api.editMessageText.mock.lastCall as unknown as [number, number, string])[2])
+      .toMatch(/🛑 Cancelled\. Claude stopped, so send what you want instead\.$/);
+    expect(hasPendingQuestionForSession(String(CHAT))).toBe(false);
+    expect((await userSends('do this instead')).passed).toBe(true);
   });
 });
 

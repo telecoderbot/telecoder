@@ -40,7 +40,16 @@ export interface AskUserAnswer {
   index: number;
   /** The user typed this answer rather than tapping an option (see typed-answer.ts). */
   typed?: true;
+  /**
+   * The user tapped Cancel instead of answering, which stops the turn as Esc
+   * does at Claude Code's own question dialog. Only a question created
+   * `cancellable` gets one; label and index are then empty.
+   */
+  cancelled?: true;
 }
+
+/** The button under a telecoder_ask_user question that cancels it, as Esc does in the terminal. */
+export const CANCEL_QUESTION_BUTTON = '🛑 Cancel';
 
 /**
  * Max characters of `context` we render into the question message. Keeps the
@@ -115,15 +124,21 @@ export function buildAskUserMessageText(
 
 /**
  * The inline keyboard for a question, for the IPC handler in mcp-bridge.ts —
- * rendered like every other lettered picker, through {@link buildLetteredKeyboard}.
+ * rendered like every other lettered picker, through {@link buildLetteredKeyboard}
+ * — and a Cancel button under the options, `q:<id>:x`. Claude Code's own
+ * question dialog is left with Esc, which stops the turn; without the button
+ * the only way out of one of these was /cancel, since any message answers it.
  */
 export function buildAskUserKeyboard(
   id: string,
   options: LetteredOption[],
 ): { text: string; callback_data: string }[][] {
-  return buildLetteredKeyboard(
-    options.map((o, idx) => ({ label: o.label, callbackData: `q:${id}:${idx}` })),
-  );
+  return [
+    ...buildLetteredKeyboard(
+      options.map((o, idx) => ({ label: o.label, callbackData: `q:${id}:${idx}` })),
+    ),
+    [{ text: CANCEL_QUESTION_BUTTON, callback_data: `q:${id}:x` }],
+  ];
 }
 
 /**
@@ -223,6 +238,16 @@ export async function closeAnsweredQuestion(
   await closeQuestion(api, message, appendAnsweredFooter(text, label), entities);
 }
 
+/** Close a question the user cancelled; the caller stops the turn. Same fallbacks. */
+export async function closeCancelledQuestion(
+  api: Pick<Api, 'editMessageText' | 'editMessageReplyMarkup'>,
+  message: { chat: { id: number }; message_id: number },
+  text: string,
+  entities?: MessageEntity[],
+): Promise<void> {
+  await closeQuestion(api, message, appendFooter(text, '🛑 Cancelled. Claude stopped, so send what you want instead.'), entities);
+}
+
 /** Close a question claude stopped waiting on (see {@link answerOrHangUp}). Same fallbacks. */
 export async function closeWithdrawnQuestion(
   api: Pick<Api, 'editMessageText' | 'editMessageReplyMarkup'>,
@@ -299,6 +324,8 @@ interface PendingEntry {
    * closes it when the exchange is over.
    */
   ownerCloses?: boolean;
+  /** Its keyboard has a Cancel button (see {@link cancelPendingQuestion}). */
+  cancellable?: boolean;
   /** Ends the session's wait on the user (waiting-on-user.ts). */
   endWait: EndWait;
 }
@@ -340,7 +367,7 @@ export function createPendingQuestion(
   timeoutMs: number = questionTimeoutMs(),
   sessionKey?: string,
   allowedResponderIds?: number[],
-  opts?: { ownerCloses?: boolean; waitKind?: WaitKind },
+  opts?: { ownerCloses?: boolean; cancellable?: boolean; waitKind?: WaitKind },
 ): { id: string; promise: Promise<AskUserAnswer | null> } {
   const id = crypto.randomBytes(4).toString('hex');
   let resolveFn!: (answer: AskUserAnswer | null) => void;
@@ -360,6 +387,7 @@ export function createPendingQuestion(
     sessionKey,
     ...(allowedResponderIds && allowedResponderIds.length > 0 ? { allowedResponderIds } : {}),
     ...(opts?.ownerCloses ? { ownerCloses: true } : {}),
+    ...(opts?.cancellable ? { cancellable: true } : {}),
     endWait: sessionKey ? startWaiting(sessionKey, opts?.waitKind ?? 'question') : () => {},
   });
   if (sessionKey) {
@@ -416,6 +444,20 @@ export function resolvePendingQuestionWithText(
   const entry = claimPending(id, responderId);
   if (typeof entry === 'string') return entry;
   entry.resolve({ label: text, index: -1, typed: true });
+  return 'resolved';
+}
+
+/**
+ * Cancel a question from its Cancel button: the asker gets a `cancelled`
+ * answer, closes the message and stops the turn. Same outcomes, and the same
+ * responder check, as {@link resolvePendingQuestion}. A question created
+ * without `cancellable` has no such button, so a tap claiming one is expired.
+ */
+export function cancelPendingQuestion(id: string, responderId?: number): ResolveOutcome {
+  if (!pending.get(id)?.cancellable) return 'expired';
+  const entry = claimPending(id, responderId);
+  if (typeof entry === 'string') return entry;
+  entry.resolve({ label: '', index: -1, cancelled: true });
   return 'resolved';
 }
 

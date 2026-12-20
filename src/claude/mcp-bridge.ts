@@ -31,6 +31,7 @@ import {
   buildAskUserExpiredNote,
   answerOrHangUp,
   closeAnsweredQuestion,
+  closeCancelledQuestion,
   closeExpiredQuestion,
   closeWithdrawnQuestion,
   questionTimeoutMinutes,
@@ -122,12 +123,13 @@ registerIpcHandler('/mcp/ask_user', async (turn, body, signal) => {
       onPosted: () => messageSender.noteQuestionPosted(ctx, turn.sessionKey),
       onSettled: () => messageSender.noteQuestionAnswered(ctx, turn.sessionKey),
     });
+    if (message === 'cancelled') return stopForCancelledQuestion(turn.sessionKey);
     return message === null ? withdrawnAnswer() : { success: true, message };
   }
   const { question, options } = asked;
 
   const optionLabels = options.map((o) => o.label);
-  const { id, promise } = createPendingQuestion(optionLabels, undefined, turn.sessionKey);
+  const { id, promise } = createPendingQuestion(optionLabels, undefined, turn.sessionKey, undefined, { cancellable: true });
 
   // The turn's prose stays in the JSONL log until end-of-turn, so
   // anything the model wrote to set up this question is still undelivered.
@@ -189,6 +191,10 @@ registerIpcHandler('/mcp/ask_user', async (turn, body, signal) => {
       message: `User did not respond within ${questionTimeoutMinutes()} minutes. Proceed using your best judgment or ask again.`,
     };
   }
+  if (answer.cancelled) {
+    await closeCancelledQuestion(ctx.api, sent, messageText);
+    return stopForCancelledQuestion(turn.sessionKey);
+  }
   if (answer.typed) {
     // A tap closes its question in bot.ts; a typed answer has no tap to do it.
     await closeAnsweredQuestion(ctx.api, sent, messageText, shownTypedAnswer(answer.label));
@@ -196,6 +202,27 @@ registerIpcHandler('/mcp/ask_user', async (turn, body, signal) => {
   }
   return { success: true, message: `User selected: ${answer.label}` };
 });
+
+/**
+ * The user tapped Cancel under a question: stop the turn, as Esc does at
+ * Claude Code's own question dialog, so their next message is a new prompt
+ * rather than an answer. Before the tool result goes back, or claude would
+ * carry on with it before the stop lands. Messages queued behind the turn
+ * are kept, unlike /cancel: they are what the user wants to say instead.
+ *
+ * Imported lazily: pty-provider loads this module at its own module scope.
+ */
+async function stopForCancelledQuestion(sessionKey: string): Promise<{ success: false; message: string }> {
+  const { cancelRequest } = await import('./request-queue.js');
+  if (!(await cancelRequest(sessionKey))) {
+    const { getPtyProvider } = await import('../providers/claude-provider.js');
+    getPtyProvider().interruptOwnTurn(sessionKey);
+  }
+  return {
+    success: false,
+    message: 'The user cancelled the question, which stops your turn. Wait for their next message.',
+  };
+}
 
 /** What claude reads for a question it stopped waiting on, should the reply still reach it. */
 function withdrawnAnswer(): { success: false; message: string } {

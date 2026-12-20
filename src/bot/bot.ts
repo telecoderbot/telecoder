@@ -103,6 +103,7 @@ import { albumParts, createAlbumMiddleware } from './middleware/album-collector.
 import { handleAlbum } from './handlers/album.handler.js';
 import { countUpdatesInFlight } from '../restart-when-idle.js';
 import {
+  cancelPendingQuestion,
   resolvePendingQuestion,
   getQuestionResponders,
   getQuestionOptionLabel,
@@ -144,17 +145,19 @@ async function handleAskUserCallback(ctx: Context): Promise<void> {
   const parts = data.split(':');
   if (parts.length !== 3) return;
   const [, id, idxStr] = parts;
+  // Cancel (`q:<id>:x`): the asker closes the message and stops the turn.
+  const cancel = idxStr === 'x';
   const idx = parseInt(idxStr, 10);
-  if (Number.isNaN(idx)) return;
+  if (!cancel && Number.isNaN(idx)) return;
 
   // Read the label before resolving — resolving drops the entry. It comes from
   // the registry rather than off the tapped button because the button may be a
   // bare letter: a keyboard whose labels are too wide for Telegram renders as
   // `A` `B` `C` with the full text in the message body, and "✅ Answered: A"
   // is not an answer anyone can read back later.
-  const optionLabel = getQuestionOptionLabel(id, idx);
+  const optionLabel = cancel ? undefined : getQuestionOptionLabel(id, idx);
   const ownerCloses = questionOwnerCloses(id);
-  const outcome = resolvePendingQuestion(id, idx, ctx.from?.id);
+  const outcome = cancel ? cancelPendingQuestion(id, ctx.from?.id) : resolvePendingQuestion(id, idx, ctx.from?.id);
   if (outcome === 'expired') {
     await ctx.answerCallbackQuery({ text: 'This question already expired.' });
     // A question that timed out is closed by whoever was waiting on it, but a
@@ -175,6 +178,11 @@ async function handleAskUserCallback(ctx: Context): Promise<void> {
       text: describeResponderRefusal(getQuestionResponders(id), ctx.from?.id),
       show_alert: true,
     });
+    return;
+  }
+
+  if (cancel) {
+    await ctx.answerCallbackQuery({ text: 'Cancelled' }).catch(() => {});
     return;
   }
 
