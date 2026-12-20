@@ -27,7 +27,9 @@ each thread is its own conversation in its own project.
 - **The chat's choice.** `/dir <path> new` moves this thread and starts every new thread in
   this chat there too; `/dir new` alone does that for the project you're in. The
   confirmation of a `/dir` in a thread also offers 📌 **Start new threads here**. Threads
-  you already have stay where they are.
+  you already have stay where they are. On a bot without a home project, the first `/dir`
+  in a thread makes the choice by itself, since new threads would otherwise have nowhere to
+  start; later ones leave it alone.
 - **Otherwise the bot's home project** (`HOME_PROJECT`, set on every bot made with
   `/newbot`). Choosing the home project with `new` takes the chat's choice away again.
 - **With neither**, pick one with `/dir` first.

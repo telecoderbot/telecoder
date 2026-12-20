@@ -66,9 +66,14 @@ async function selectProjectFromCallback(ctx: Context, sessionKey: string, proje
   state.current = projectPath;
   state.page = 0;
 
+  const startLine = noteStartProject(sessionKey, projectPath, false);
   const newConv = sessionManager.getSession(sessionKey)?.conversationId;
   const back = withStartHereButton(
-    withBackToPrevious(projectOpenedMessage('✅ Project: ', path.basename(projectPath), sessionKey), sessionKey, newConv),
+    withBackToPrevious(
+      withStartLine(projectOpenedMessage('✅ Project: ', path.basename(projectPath), sessionKey), startLine),
+      sessionKey,
+      newConv,
+    ),
     sessionKey,
     projectPath,
   );
@@ -119,6 +124,32 @@ function withStartHereButton(reply: BackToPreviousReply, sessionKey: string, pro
       },
     },
   };
+}
+
+/**
+ * Record where new threads start after a /dir to `projectPath`, and the line
+ * that says so. Asked for (`new`), it's set. Otherwise it's set only when new
+ * threads in a chat with threads would have nowhere to start, no chat choice
+ * and no home project: the first project you open is then the likely one,
+ * and `/dir <path> new` changes it. Later ones leave it alone, so moving one
+ * thread doesn't move where the others start.
+ */
+function noteStartProject(sessionKey: string, projectPath: string, asked: boolean): EntityMessage | undefined {
+  if (asked) {
+    setStartProject(sessionKey, projectPath);
+    return startHereMessage(projectPath);
+  }
+  if (parseSessionKey(sessionKey).threadId === undefined || startProject(sessionKey) !== undefined) return undefined;
+  setStartProject(sessionKey, projectPath);
+  return new EntityText()
+    .add('📌 New threads in this chat start in ').bold(path.basename(projectPath))
+    .add(' too, since none was set. ').code('/dir <path> new').add(' changes that.')
+    .build();
+}
+
+/** The project-opened message, with the start-project line under it when there is one. */
+function withStartLine(opened: EntityMessage, line: EntityMessage | undefined): EntityMessage {
+  return line ? new EntityText().append(opened).add('\n\n').append(line).build() : opened;
 }
 
 /** "📌 New threads in this chat start in **<name>**." */
@@ -603,13 +634,12 @@ export async function handleDir(ctx: Context): Promise<void> {
   clearConversation(sessionKey);
   clearTopic(sessionKey);
 
-  if (forNewThreads) setStartProject(sessionKey, projectPath);
+  const startLine = noteStartProject(sessionKey, projectPath, forNewThreads);
 
   const newConv = sessionManager.getSession(sessionKey)?.conversationId;
-  const opened = projectOpenedMessage('✅ Project: ', target, sessionKey);
   const back = withStartHereButton(
     withBackToPrevious(
-      forNewThreads ? new EntityText().append(opened).add('\n\n').append(startHereMessage(projectPath)).build() : opened,
+      withStartLine(projectOpenedMessage('✅ Project: ', target, sessionKey), startLine),
       sessionKey,
       newConv,
     ),

@@ -3,6 +3,16 @@
 Notable changes per release. Each entry links the commit that carries the full
 reasoning — the commit bodies are the long form, this is the index.
 
+## Unreleased
+
+### Added
+
+- **The first `/dir` sets where new threads start.** On a bot without a
+  home project, a chat with threads that hasn't chosen a start project had
+  every new thread ask for `/dir`. The first `/dir` in a thread now makes
+  its project the start for new threads too, and says so; later ones leave
+  it alone, and `/dir <path> new` changes it.
+
 ## [1.5.0] — 2026-12-20
 
 Upgrading from 1.3.0: 1.4.0 was tagged but never published to npm, so on npm
