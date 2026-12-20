@@ -23,6 +23,10 @@ export default {
     if (b === a) throw new Error(`The second thread got the first one's id (t${a})`);
     const askedB = await user.send(ask, { thread: b });
     const replyB = await user.waitForReply({ thread: b, after: askedB.id });
+    // The footer is a message of its own, sent as a reply to the prompt, and
+    // can land after the reply's 🌱 Branch: wait for it, or it arrives after
+    // the next question to A and reads as a message outside A.
+    await user.waitFor((m) => m.thread === b && m.text.includes('📁 '), { after: askedB.id, what: `the footer in t${b}` });
     onlyIn(b, askedB.id);
     const textB = user.messages().filter((m) => !m.out && m.id > askedB.id && m.thread === b).map((m) => m.text).join('\n');
     if (textB.includes(word)) throw new Error(`Thread B knew thread A's word: ${replyB.text.slice(0, 120)}`);
