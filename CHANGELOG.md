@@ -46,6 +46,13 @@ TeleCoder is tested with Claude Code 2.1.352.
   half the window, when a `/refocus` or `/compact` at the next clean break
   pays off; orange at 200k or 70%; red stays at 300k or 80%.
 
+- **🛑 Cancel under Claude's questions.** A message sent while a
+  `telecoder_ask_user` question or form is open answers it, so the only way
+  out of one was `/cancel`. Tapping 🛑 *Cancel* now leaves it unanswered and
+  stops the turn, as Esc does at Claude Code's own question dialog, and your
+  next message is a new prompt. Unlike `/cancel`, messages already waiting
+  behind the turn still go through.
+
 - **`/refocus` and `/spinoff` keep the question a short reply answers.** A
   task like "yes make it" only makes sense next to what it answers, so the
   summary keeps that question or proposal in full.
