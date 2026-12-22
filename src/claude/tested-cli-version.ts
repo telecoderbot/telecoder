@@ -13,7 +13,7 @@ import { isAtLeast, parseClaudeVersion } from '../utils/claude-version.js';
  * Raised after `npx tsx scripts/tui-capture.ts` and a green test run; a test
  * holds it to the fixtures' version.
  */
-export const TESTED_CLAUDE_VERSION = '2.1.352';
+export const TESTED_CLAUDE_VERSION = '2.1.355';
 
 export type TestedComparison = 'tested' | 'newer' | 'older' | 'unknown';
 
