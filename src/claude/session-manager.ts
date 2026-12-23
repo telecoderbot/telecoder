@@ -85,15 +85,12 @@ class SessionManager {
     return session;
   }
 
-  updateActivity(sessionKey: string, messagePreview?: string): void {
+  /** The conversation is being used: `messagePreview` is what was just sent in it. */
+  updateActivity(sessionKey: string, messagePreview: string): void {
     const session = this.sessions.get(sessionKey);
     if (session) {
       session.lastActivity = new Date();
-
-      // Update history with last message preview
-      if (messagePreview) {
-        sessionHistory.updateLastMessage(sessionKey, session.conversationId, messagePreview);
-      }
+      sessionHistory.updateLastMessage(sessionKey, session.conversationId, messagePreview);
     }
   }
 

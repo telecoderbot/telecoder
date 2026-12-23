@@ -5,6 +5,8 @@ import { ccrProvider } from './ccr-provider.js';
 import { isValidEffortLevel, type EffortLevel } from '../claude/effort-level.js';
 import { userPreferences } from './user-preferences.js';
 import { isPremiumModel } from '../claude/model-catalog.js';
+import { isCancelled } from '../claude/request-queue.js';
+import { sessionManager } from '../claude/session-manager.js';
 import type { SettingsScope } from '../utils/session-key.js';
 import type { Provider, ProviderName, AgentOptions, AgentResponse, AgentUsage, ModelInfo } from './types.js';
 
@@ -89,8 +91,23 @@ export async function sendToAgent(
   const blocked = await screened(sessionKey, message, options);
   if (blocked) return blocked;
 
+  // What /threads, /threadcleanup, /resume and the restore after a restart go
+  // by: when the conversation was last used, and what was said last. The old
+  // reply goes first, so a restart in the middle of this turn doesn't show it
+  // under the new prompt.
+  sessionManager.updateActivity(sessionKey, message);
+  sessionManager.clearLastAssistantPreview(sessionKey);
+  const conversationId = sessionManager.getSession(sessionKey)?.conversationId;
+
   const providerName = getActiveProviderName(sessionKey);
-  return getProvider(sessionKey).sendToAgent(sessionKey, message, { ...options, providerName });
+  const response = await getProvider(sessionKey).sendToAgent(sessionKey, message, { ...options, providerName });
+
+  // Not onto a conversation the chat moved to meanwhile (/clear, /resume).
+  if (response.text && !isCancelled(sessionKey)
+    && sessionManager.getSession(sessionKey)?.conversationId === conversationId) {
+    sessionManager.updateLastAssistantMessage(sessionKey, response.text);
+  }
+  return response;
 }
 
 export function clearConversation(sessionKey: string): void {

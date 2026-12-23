@@ -16,6 +16,15 @@ reasoning — the commit bodies are the long form, this is the index.
   background work. It takes one restart of the launcher to start using it.
   `CLAUDE_HOST=off` keeps each `claude` inside its bot.
 
+### Fixed
+
+- **A thread's last use is recorded again.** Since the SDK transport was removed
+  in 1.3.0, only starting a conversation counted as using it. `/threadcleanup`
+  could offer a thread in daily use as idle, `/threads` and `/resume` showed and
+  sorted by the wrong times, and the recap after a restart left threads out.
+  Every message counts again, and the last prompt and reply are kept with it. A
+  thread not used since then keeps its old time until its next message.
+
 ## [1.5.0] — 2026-12-20
 
 Upgrading from 1.3.0: 1.4.0 was tagged but never published to npm, so on npm
