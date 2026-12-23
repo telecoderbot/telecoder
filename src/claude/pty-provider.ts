@@ -1,4 +1,5 @@
-import { spawn, type IPty } from 'node-pty';
+import { claudesOutliveRestart, keepWithClaude, leaveClaudeHost, spawnPty, type Pty, type RunningClaude } from './pty-backend.js';
+import { KEPT_VERSION, launchFingerprint, type KeptSession } from './kept-session.js';
 import headless from '@xterm/headless';
 import { watchData, watchRegister, watchUnregister } from './pty-watch.js';
 import * as fs from 'fs';
@@ -29,6 +30,7 @@ import {
   registerActiveTurn,
   registerIpcHandler,
   registerSessionChat,
+  sessionAliasesOf,
   unregisterActiveTurn,
   unregisterSessionChat,
   type ActiveTurn,
@@ -36,8 +38,8 @@ import {
 // Side-effect import: registers /mcp/* IPC handlers that bridge the standalone
 // MCP subprocess back to bot-side state (Telegram API, session topic, …).
 import './mcp-bridge.js';
-import { noteSessionCrons, forgetWakeups } from './session-wakeups.js';
-import { onAsyncToolArmed, watchForWakeup, markTurnStart, markTurnEnd, markSelfTurnInterrupted, teardown as teardownMonitorRelay, relayPushNotification, classifyAsyncTool, movedToBackground, noteClaudeTaskId, onTaskStopped, onAsyncToolReturned, subagentOutcome, type AsyncToolKind } from './monitor-relay.js';
+import { noteSessionCrons, forgetWakeups, restoreWakeups, wakeupsToKeep } from './session-wakeups.js';
+import { onAsyncToolArmed, watchForWakeup, markTurnStart, markTurnEnd, markSelfTurnInterrupted, teardown as teardownMonitorRelay, keepRelay, restoreRelay, suspendRelays, whenRepliesSent, relayPushNotification, classifyAsyncTool, movedToBackground, noteClaudeTaskId, onTaskStopped, onAsyncToolReturned, subagentOutcome, type AsyncToolKind } from './monitor-relay.js';
 import { isSubagentTool } from './subagent-tools.js';
 import { relayUpdateBanner, scrapeUpdateBanner } from './update-banner-relay.js';
 import { gateToolCall, isPermissionGateEnabled, ALLOW_MARKER, DENY_MARKER_START, DENY_MARKER_END } from './permission-gate.js';
@@ -50,6 +52,7 @@ import {
   buildMcpConfigJson,
   buildMcpEnv,
   buildPtySystemPromptNote,
+  MCP_SERVER_JS,
   loadsUserSetup,
   NATIVE_SCHEDULING_BLOCKED,
   userSetupIsolationArgs,
@@ -142,6 +145,8 @@ const REWIND_PROMPT_WAIT_MS = 2_000;
 /** Rows of input box a restored prompt nobody saw is assumed to fill, for the clear before the next message. */
 const MAX_RESTORED_PROMPT_ROWS = 16;
 const IDLE_MS = 1200;
+/** How often what the Claude host keeps of each claude is brought up to date. See _keep. */
+const KEEP_EVERY_MS = 2_000;
 
 /**
  * Short window we wait *after* the Stop hook fires before extracting the
@@ -421,7 +426,7 @@ function resolveCwd(sessionKey: string): string {
 
 
 interface PtySession {
-  term: IPty;
+  term: Pty;
   xterm: headless.Terminal;
   cwd: string;
   /**
@@ -442,6 +447,14 @@ interface PtySession {
    * bypass or out of it since gets a new claude at its next turn.
    */
   bypassLaunch: boolean;
+  /** What it was launched with (launchFingerprint). */
+  launch: string;
+  /**
+   * It has outlived a restart onto a build or settings that would launch it
+   * differently: a new Claude Code, another MCP tool, a token changed in .env. Replaced at a turn that finds it with
+   * nothing to lose.
+   */
+  outdated: boolean;
   /**
    * The session this claude is in. It starts as `startedAs`, and Claude Code's
    * own /clear, /resume and /branch move it on (session-switch.ts): the log to
@@ -652,6 +665,46 @@ interface PtySession {
   btwOpen: boolean;
 }
 
+/** A claude nothing has happened in yet, as far as the turn driving goes. */
+function newSessionState() {
+  const now = Date.now();
+  return {
+    lastChunkAt: now,
+    lastUsedAt: now,
+    screenSeen: null,
+    screenChangedAt: now,
+    endOfTurnResolver: null,
+    endOfTurnRejector: null,
+    idleTimer: null,
+    hardTimer: null,
+    stream: null,
+    lastTip: null,
+    lastBackgroundHint: false,
+    stopReceived: false,
+    inflightTools: 0,
+    submitTimeMs: 0,
+    jsonlMtimeAtSubmit: 0,
+    jsonlSizeAtSubmit: 0,
+    promptMarkerAtSubmit: undefined,
+    submittedSlashCommand: false,
+    switchedThisTurn: null,
+    submittedPasteId: undefined,
+    lastTypedPrompt: undefined,
+    boxMayHold: undefined,
+    updateBannerChecked: false,
+    turnRelay: null,
+    pausedTurn: null,
+    relayingModal: false,
+    dialogAnsweredAt: null,
+    dialogClosedThisTurn: false,
+    rewound: null,
+    appliedMode: null,
+    inTurn: false,
+    typing: false,
+    btwOpen: false,
+  };
+}
+
 function transcriptSavingDisabled(screenText: string): boolean {
   return /transcript saving is off/i.test(screenText);
 }
@@ -717,7 +770,8 @@ export class PtyProvider implements Provider {
   }
 
   getSessionPid(sessionKey: string): number | undefined {
-    return this.sessions.get(sessionKey)?.term.pid;
+    // 0 is a claude the host is still starting, and never a pid to act on.
+    return this.sessions.get(sessionKey)?.term.pid || undefined;
   }
 
   /**
@@ -1281,6 +1335,7 @@ export class PtyProvider implements Provider {
     abortSignal?.addEventListener('abort', abortHandler);
 
     session.inTurn = true;
+    this._keep(sessionKey, session);
     try {
       if (await this._awaitReady(session, sessionKey, options, abortSignal) === 'aborted') {
         return this._getScreenText(session);
@@ -1429,6 +1484,7 @@ export class PtyProvider implements Provider {
       unregisterActiveTurn(session.startedAs);
       // Re-enable monitor-event relay; the turn pipeline is done forwarding.
       markTurnEnd(sessionKey);
+      if (this.sessions.get(sessionKey) === session) this._keep(sessionKey, session);
     }
   }
 
@@ -1447,7 +1503,8 @@ export class PtyProvider implements Provider {
     if (existing) {
       if (existing.cwd === requiredCwd && existing.executable === executable
         && existing.userSetup === loadsUserSetup()
-        && this._keepsLaunch(existing, sessionKey, bypassLaunch)) {
+        && this._keepsLaunch(existing, sessionKey, bypassLaunch)
+        && this._keepsBuild(existing, sessionKey)) {
         // Reuse the live pty so claude keeps prior turns in context.
         existing.lastUsedAt = Date.now();
         existing.onProgress = options?.onProgress;
@@ -1460,8 +1517,9 @@ export class PtyProvider implements Provider {
         return existing;
       }
       // Workspace or backend changed under us, the bot gained its first guest
-      // (or lost its last), or the chat moved into bypass or out of it since
-      // this pty started — restart cleanly. The new claude resumes the session.
+      // (or lost its last), the chat moved into bypass or out of it, or an
+      // update changed what claude is launched with since this pty started —
+      // restart cleanly. The new claude resumes the session.
       this._cleanupSession(sessionKey);
     }
 
@@ -1507,6 +1565,91 @@ export class PtyProvider implements Provider {
       sessionManager.setClaudeSessionId(sessionKey, claudeSessionId, providerName);
     }
 
+    const userSetup = loadsUserSetup();
+    const args = [
+      // Only for a chat in bypass: the flag keeps bypass's rules in plan mode
+      // too. Any other mode is reached by cycling from claude's own launch
+      // mode (see launchesBypassed and _applyPermissionMode).
+      ...(bypassLaunch ? ['--dangerously-skip-permissions'] : []),
+      ...(resuming ? ['--resume', claudeSessionId] : ['--session-id', claudeSessionId]),
+      ...this._launchArgs(sessionKey, claudeSessionId, userSetup),
+    ];
+
+    const term = spawnPty(executable, args, {
+      name: 'xterm-256color',
+      cols: COLS,
+      rows: ROWS,
+      cwd: requiredCwd,
+      env: this._launchEnv(sessionKey, claudeSessionId),
+    });
+
+    const xterm = new Terminal({
+      cols: COLS,
+      rows: ROWS,
+      scrollback: 1000,
+      allowProposedApi: true,
+    });
+
+    const session: PtySession = {
+      ...newSessionState(),
+      onProgress: options?.onProgress,
+      onTip: options?.onTip,
+      onBackgroundHint: options?.onBackgroundHint,
+      awaitingResumeReplay: resuming,
+      idUnclaimed,
+      term,
+      xterm,
+      cwd: requiredCwd,
+      executable,
+      userSetup,
+      bypassLaunch,
+      launch: this._launchNow(sessionKey, executable, userSetup),
+      outdated: false,
+      claudeSessionId,
+      startedAs: claudeSessionId,
+    };
+
+    this._wire(sessionKey, session);
+    return session;
+  }
+
+  /** Make a claude the chat's: follow its output and its exit from here on. */
+  private _wire(sessionKey: string, session: PtySession): void {
+    const { term } = session;
+    term.onData((chunk: string) => this._onData(session, chunk));
+
+    term.onExit(({ exitCode, signal }) => {
+      // Not when the bot is shutting down: the turn ends with it, as it always
+      // has, rather than as an error posted to the chat on the way out.
+      if (session.endOfTurnRejector && !this.closing) {
+        session.endOfTurnRejector(new Error(`claude exited (code=${exitCode}, signal=${signal}) mid-turn`));
+      }
+      // Identity check: /clear or a workspace switch synchronously kills
+      // this term, removes us from the map, and may immediately spawn a
+      // replacement at the same sessionKey. By the time *this* late onExit
+      // fires, the replacement is the live session — don't wipe it out.
+      watchUnregister(sessionKey, session.xterm);
+      if (this.sessions.get(sessionKey) === session) {
+        this.sessions.delete(sessionKey);
+        unregisterSessionChat(session.startedAs);
+        forgetSessionAliases(session.startedAs);
+        // claude went down on its own — a crash, an OOM kill — so nothing has
+        // been through _cleanupSession. Its background tasks went with it, and
+        // the respawn reports them stopped by task id alone, which the relay
+        // can't match to what it armed: left in place they'd count as running
+        // for good.
+        teardownMonitorRelay(sessionKey);
+        forgetWakeups(sessionKey);
+      }
+    });
+
+    this.sessions.set(sessionKey, session);
+    watchRegister(sessionKey, session.cwd, session.xterm);
+    this._keep(sessionKey, session);
+  }
+
+  /** The arguments every claude of this chat gets, new or resumed, whatever its mode. */
+  private _launchArgs(sessionKey: string, claudeSessionId: string, userSetup: boolean): string[] {
     const ipcPort = getIpcPort();
     const settingsJson = buildSettingsJson(ipcPort);
     const mcpConfigJson = buildMcpConfigJson(buildMcpEnv({
@@ -1524,14 +1667,8 @@ export class PtyProvider implements Provider {
     // survives because the next spawn resumes the same session id.
     const effort = userPreferences.getEffort(sessionKey);
     const model = userPreferences.getModel(sessionKey);
-    const userSetup = loadsUserSetup();
 
-    const args = [
-      // Only for a chat in bypass: the flag keeps bypass's rules in plan mode
-      // too. Any other mode is reached by cycling from claude's own launch
-      // mode (see launchesBypassed and _applyPermissionMode).
-      ...(bypassLaunch ? ['--dangerously-skip-permissions'] : []),
-      ...(resuming ? ['--resume', claudeSessionId] : ['--session-id', claudeSessionId]),
+    return [
       ...(effort ? ['--effort', effort] : []),
       ...(model ? ['--model', model] : []),
       // The account's own Claude Code setup (~/.claude, its MCP servers and
@@ -1571,151 +1708,66 @@ export class PtyProvider implements Provider {
         ? []
         : ['--disallowedTools', NATIVE_SCHEDULING_BLOCKED.join(',')]),
     ];
+  }
 
+  /** The environment every claude of this chat gets. */
+  private _launchEnv(sessionKey: string, claudeSessionId: string): NodeJS.ProcessEnv {
     // Five minutes past the question timeout, and never under the 15 min it
     // has always been, so the bot's own question timer is the one that fires.
     const mcpCallMs = String(Math.max(15 * 60 * 1000, questionTimeoutMs() + 5 * 60 * 1000));
-    const term = spawn(executable, args, {
-      name: 'xterm-256color',
-      cols: COLS,
-      rows: ROWS,
-      cwd: requiredCwd,
-      env: {
-        ...envWithoutParentSession(),
-        TERM: 'xterm-256color',
-        // The IPC server's token, for the hooks and the MCP subprocess (which
-        // inherits claude's env). Here and nowhere in `args`, which `ps` shows.
-        [IPC_TOKEN_ENV]: getIpcToken(),
-        // The session this claude starts in, for its hooks to say which
-        // claude they ran in once Claude Code has moved it to another one.
-        [IPC_STARTED_AS_ENV]: claudeSessionId,
-        // Belt and braces alongside the stripped markers above: whatever else
-        // the bot inherited, this pty must write its session log — the bot has
-        // no other way to read the model's reply.
-        CLAUDE_CODE_FORCE_SESSION_PERSISTENCE: '1',
-        // Claude code's default MCP tool-call timeout is 60s. telecoder_ask_user
-        // long-polls for up to QUESTION_TIMEOUT_MINUTES waiting on a Telegram
-        // button tap; without this override claude aborts the call at 60s,
-        // fires postToolUseFailure with an empty tool_response (rendered as
-        // "(no output)" in the action log), and the model gives up on the tool.
-        MCP_TOOL_TIMEOUT: mcpCallMs,
-        // And claude (2.1.311 at least) moves an MCP call still running after
-        // 120s to the background, and the turn goes on without it: a question
-        // left unanswered for two minutes ended its turn there, its answer to
-        // come back later as a task notification. Not before the call would
-        // time out. A time rather than 0, which would also stop claude moving
-        // a call aside when a message arrives mid-call, to let it through.
-        CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: mcpCallMs,
-        // Suppress claude's "How is Claude doing this session?" feedback
-        // survey. It renders as plain text in the PTY ("1: Bad  2: Fine ..."),
-        // which has no clickable buttons in Telegram and just clutters the
-        // chat — there's no real user at a TUI to respond.
-        CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY: '1',
-        // Keep claude on its classic renderer. Every reader of this screen —
-        // the input box, the spinner, the dialogs — is built for it, and
-        // 2.1.310 can switch a launch to its fullscreen one without being
-        // asked: an upsell trial, a fresh install or a remote feature gate
-        // all turn it on. Fullscreen draws on the alternate screen, puts a
-        // dialog in a pane of its own, and makes `/mcp`'s tool list taller
-        // than the dialog parser reads, so a probe pty that came up that way
-        // was offered "Enter — select" on a list whose cursor it couldn't
-        // see. Claude checks this ahead of every one of those switches.
-        CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN: '1',
-        // Enable Claude Code's speculative next-prompt feature when the chat
-        // has opted in. Suggestion is rendered as ghost text in the input box;
-        // the scraper picks it up at end-of-turn (see prompt-suggestion-scraper).
-        // Spawn-time only — toggling /suggestions mid-session has no effect
-        // until the PTY is respawned.
-        ...(isSuggestionsEnabled(sessionKey) ? { CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: '1' } : {}),
-      },
-    });
-
-    const xterm = new Terminal({
-      cols: COLS,
-      rows: ROWS,
-      scrollback: 1000,
-      allowProposedApi: true,
-    });
-
-    const session: PtySession = {
-      term,
-      xterm,
-      cwd: requiredCwd,
-      executable,
-      userSetup,
-      bypassLaunch,
-      claudeSessionId,
-      startedAs: claudeSessionId,
-      lastChunkAt: Date.now(),
-      lastUsedAt: Date.now(),
-      screenSeen: null,
-      screenChangedAt: Date.now(),
-      endOfTurnResolver: null,
-      endOfTurnRejector: null,
-      idleTimer: null,
-      hardTimer: null,
-      onProgress: options?.onProgress,
-      stream: null,
-      onTip: options?.onTip,
-      lastTip: null,
-      onBackgroundHint: options?.onBackgroundHint,
-      lastBackgroundHint: false,
-      stopReceived: false,
-      inflightTools: 0,
-      submitTimeMs: 0,
-      jsonlMtimeAtSubmit: 0,
-      jsonlSizeAtSubmit: 0,
-      promptMarkerAtSubmit: undefined,
-      submittedSlashCommand: false,
-      switchedThisTurn: null,
-      submittedPasteId: undefined,
-      lastTypedPrompt: undefined,
-      boxMayHold: undefined,
-      awaitingResumeReplay: resuming,
-      idUnclaimed,
-      updateBannerChecked: false,
-      turnRelay: null,
-      pausedTurn: null,
-      relayingModal: false,
-      dialogAnsweredAt: null,
-      dialogClosedThisTurn: false,
-      rewound: null,
-      appliedMode: null,
-      inTurn: false,
-      typing: false,
-      btwOpen: false,
+    return {
+      ...envWithoutParentSession(),
+      TERM: 'xterm-256color',
+      // The IPC server's token, for the hooks and the MCP subprocess (which
+      // inherits claude's env). Here and nowhere in `args`, which `ps` shows.
+      [IPC_TOKEN_ENV]: getIpcToken(),
+      // The session this claude starts in, for its hooks to say which
+      // claude they ran in once Claude Code has moved it to another one.
+      [IPC_STARTED_AS_ENV]: claudeSessionId,
+      // Belt and braces alongside the stripped markers above: whatever else
+      // the bot inherited, this pty must write its session log — the bot has
+      // no other way to read the model's reply.
+      CLAUDE_CODE_FORCE_SESSION_PERSISTENCE: '1',
+      // Claude code's default MCP tool-call timeout is 60s. telecoder_ask_user
+      // long-polls for up to QUESTION_TIMEOUT_MINUTES waiting on a Telegram
+      // button tap; without this override claude aborts the call at 60s,
+      // fires postToolUseFailure with an empty tool_response (rendered as
+      // "(no output)" in the action log), and the model gives up on the tool.
+      MCP_TOOL_TIMEOUT: mcpCallMs,
+      // And claude (2.1.311 at least) moves an MCP call still running after
+      // 120s to the background, and the turn goes on without it: a question
+      // left unanswered for two minutes ended its turn there, its answer to
+      // come back later as a task notification. Not before the call would
+      // time out. A time rather than 0, which would also stop claude moving
+      // a call aside when a message arrives mid-call, to let it through.
+      CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: mcpCallMs,
+      // Suppress claude's "How is Claude doing this session?" feedback
+      // survey. It renders as plain text in the PTY ("1: Bad  2: Fine ..."),
+      // which has no clickable buttons in Telegram and just clutters the
+      // chat — there's no real user at a TUI to respond.
+      CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY: '1',
+      // Keep claude on its classic renderer. Every reader of this screen —
+      // the input box, the spinner, the dialogs — is built for it, and
+      // 2.1.310 can switch a launch to its fullscreen one without being
+      // asked: an upsell trial, a fresh install or a remote feature gate
+      // all turn it on. Fullscreen draws on the alternate screen, puts a
+      // dialog in a pane of its own, and makes `/mcp`'s tool list taller
+      // than the dialog parser reads, so a probe pty that came up that way
+      // was offered "Enter — select" on a list whose cursor it couldn't
+      // see. Claude checks this ahead of every one of those switches.
+      CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN: '1',
+      // Enable Claude Code's speculative next-prompt feature when the chat
+      // has opted in. Suggestion is rendered as ghost text in the input box;
+      // the scraper picks it up at end-of-turn (see prompt-suggestion-scraper).
+      // Spawn-time only — toggling /suggestions mid-session has no effect
+      // until the PTY is respawned.
+      ...(isSuggestionsEnabled(sessionKey) ? { CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: '1' } : {}),
     };
+  }
 
-    term.onData((chunk: string) => this._onData(session, chunk));
-
-    term.onExit(({ exitCode, signal }) => {
-      // Not when the bot is shutting down: the turn ends with it, as it always
-      // has, rather than as an error posted to the chat on the way out.
-      if (session.endOfTurnRejector && !this.closing) {
-        session.endOfTurnRejector(new Error(`claude exited (code=${exitCode}, signal=${signal}) mid-turn`));
-      }
-      // Identity check: /clear or a workspace switch synchronously kills
-      // this term, removes us from the map, and may immediately spawn a
-      // replacement at the same sessionKey. By the time *this* late onExit
-      // fires, the replacement is the live session — don't wipe it out.
-      watchUnregister(sessionKey, session.xterm);
-      if (this.sessions.get(sessionKey) === session) {
-        this.sessions.delete(sessionKey);
-        unregisterSessionChat(session.startedAs);
-        forgetSessionAliases(session.startedAs);
-        // claude went down on its own — a crash, an OOM kill — so nothing has
-        // been through _cleanupSession. Its background tasks went with it, and
-        // the respawn reports them stopped by task id alone, which the relay
-        // can't match to what it armed: left in place they'd count as running
-        // for good.
-        teardownMonitorRelay(sessionKey);
-        forgetWakeups(sessionKey);
-      }
-    });
-
-    this.sessions.set(sessionKey, session);
-    watchRegister(sessionKey, requiredCwd, xterm);
-    return session;
+  /** What a claude of this chat would be launched with now. See launchFingerprint. */
+  private _launchNow(sessionKey: string, executable: string, userSetup: boolean): string {
+    return launchFingerprint(executable, this._launchArgs(sessionKey, '', userSetup), this._launchEnv(sessionKey, ''), MCP_SERVER_JS);
   }
 
   private _onData(session: PtySession, chunk: string) {
@@ -2248,6 +2300,17 @@ export class PtyProvider implements Provider {
   }
 
   /**
+   * Whether a claude that outlived an update may stay for this turn. One this
+   * build would launch differently is replaced, and the new one resumes the
+   * conversation, but not over background work, which would die with it.
+   */
+  private _keepsBuild(session: PtySession, sessionKey: string): boolean {
+    if (!session.outdated || hasBackgroundWork(sessionKey, session.term.pid)) return true;
+    console.log(`[PtyProvider] ${sessionKey}: this claude was launched before an update or a change of settings — starting a new one`);
+    return false;
+  }
+
+  /**
    * Put the session in this chat's mode, before anything is submitted.
    *
    * Only bypass is a launch flag (see launchesBypassed). Every other mode is
@@ -2585,6 +2648,7 @@ export class PtyProvider implements Provider {
     this.heldRenames.delete(sessionKey);
     const release = this._takeKeyboard(sessionKey);
     session.inTurn = true;
+    this._keep(sessionKey, session);
     try {
       await this._typeRename(session, command);
     } finally {
@@ -3141,7 +3205,7 @@ export class PtyProvider implements Provider {
    */
   async closeAll(waitMs = CLOSE_WAIT_MS): Promise<void> {
     this.closing = true;
-    const running = new Set<IPty>();
+    const running = new Set<Pty>();
     const exits = [...this.sessions.keys()].map((sessionKey) => {
       const { term } = this.sessions.get(sessionKey)!;
       running.add(term);
@@ -3163,6 +3227,111 @@ export class PtyProvider implements Provider {
       console.warn(`[PtyProvider] claude (pid ${term.pid}) still running ${waitMs / 1000}s after hangup, killing it`);
       try { term.kill('SIGKILL'); } catch { /* already gone */ }
     }
+  }
+
+  /**
+   * Have the Claude host keep what the next bot needs to go on with this
+   * claude. Called where it matters that the host knows at once, and for every
+   * claude each KEEP_EVERY_MS for the rest.
+   */
+  private _keep(sessionKey: string, session: PtySession): void {
+    if (!claudesOutliveRestart()) return;
+    const kept: KeptSession = {
+      version: KEPT_VERSION,
+      sessionKey,
+      cwd: session.cwd,
+      executable: session.executable,
+      userSetup: session.userSetup,
+      bypassLaunch: session.bypassLaunch,
+      claudeSessionId: session.claudeSessionId,
+      startedAs: session.startedAs,
+      aliases: sessionAliasesOf(session.startedAs),
+      launch: session.launch,
+      busy: this._atKeyboard(sessionKey, session),
+      idUnclaimed: session.idUnclaimed,
+      awaitingResumeReplay: session.awaitingResumeReplay,
+      updateBannerChecked: session.updateBannerChecked,
+      lastUsedAt: session.lastUsedAt,
+      screenChangedAt: session.screenChangedAt,
+      lastTypedPrompt: session.lastTypedPrompt,
+      boxMayHold: session.boxMayHold,
+      appliedMode: session.appliedMode,
+      pausedTurn: session.pausedTurn,
+      relay: keepRelay(sessionKey),
+      wakeups: wakeupsToKeep(sessionKey),
+    };
+    keepWithClaude(session.term, kept);
+  }
+
+  /** A turn, a `/btw` or a command of the bot's is under way in this claude. */
+  private _atKeyboard(sessionKey: string, session: PtySession): boolean {
+    return session.inTurn || session.btwOpen || this.keyboardLocks.has(sessionKey);
+  }
+
+  /** Keep the host up to date from now on. See _keep. */
+  startKeeping(): void {
+    setInterval(() => {
+      for (const [sessionKey, session] of this.sessions) this._keep(sessionKey, session);
+    }, KEEP_EVERY_MS).unref();
+  }
+
+  /**
+   * Go on with a claude that was running when the bot restarted. The caller has
+   * made its conversation the chat's again (startup/adopt-claudes.ts).
+   */
+  async adopt({ pty, screen }: RunningClaude, kept: KeptSession, telegramCtx: Context): Promise<void> {
+    const { sessionKey } = kept;
+    const xterm = new Terminal({ cols: COLS, rows: ROWS, scrollback: 1000, allowProposedApi: true });
+    const session: PtySession = {
+      ...newSessionState(),
+      term: pty,
+      xterm,
+      cwd: kept.cwd,
+      executable: kept.executable,
+      userSetup: kept.userSetup,
+      bypassLaunch: kept.bypassLaunch,
+      launch: kept.launch,
+      outdated: kept.launch !== this._launchNow(sessionKey, kept.executable, kept.userSetup),
+      claudeSessionId: kept.claudeSessionId,
+      startedAs: kept.startedAs,
+      awaitingResumeReplay: kept.awaitingResumeReplay,
+      idUnclaimed: false,
+      updateBannerChecked: kept.updateBannerChecked,
+      lastUsedAt: kept.lastUsedAt,
+      screenChangedAt: kept.screenChangedAt,
+      lastTypedPrompt: kept.lastTypedPrompt,
+      boxMayHold: kept.boxMayHold,
+      appliedMode: kept.appliedMode,
+      pausedTurn: kept.pausedTurn,
+    };
+    xterm.write(screen);
+    for (const alias of kept.aliases) aliasSession(alias, kept.startedAs);
+    registerSessionChat(kept.startedAs, sessionKey, telegramCtx);
+    if (kept.wakeups) restoreWakeups(sessionKey, kept.wakeups);
+    if (kept.relay) restoreRelay(sessionKey, kept.relay);
+    this._wire(sessionKey, session);
+    // Until xterm has parsed it, the screen reads as empty.
+    await new Promise<void>((resolve) => { xterm.write('', resolve); });
+  }
+
+  /**
+   * The bot is on its way out. Claudes in the Claude host go on without it,
+   * for the next one to adopt, except those in the middle of something of this
+   * bot's, whose turn ends with it. The others end here.
+   */
+  async shutdown(): Promise<void> {
+    if (!claudesOutliveRestart()) return this.closeAll();
+    this.closing = true;
+    for (const [sessionKey, session] of [...this.sessions]) {
+      if (this._atKeyboard(sessionKey, session)) this._cleanupSession(sessionKey);
+    }
+    // A reply on its way out still goes; what comes after it is the next bot's.
+    suspendRelays();
+    const keepAll = () => { for (const [sessionKey, session] of this.sessions) this._keep(sessionKey, session); };
+    keepAll(); // now as well: the wait below can outlast the time a shutdown gets
+    await whenRepliesSent();
+    keepAll();
+    await leaveClaudeHost();
   }
 
   clearConversation(sessionKey: string): void {

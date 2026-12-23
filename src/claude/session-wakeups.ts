@@ -20,7 +20,7 @@
 
 const STALE_AFTER_MS = 2 * 60 * 60_000;
 
-interface Pending {
+export interface Pending {
   count: number;
   notedAt: number;
 }
@@ -48,6 +48,16 @@ export function hasPendingWakeup(sessionKey: string, now = Date.now()): boolean 
 /** How many chats' claudes have a wake-up pending, for /botrebuild's "when idle". */
 export function sessionsWithPendingWakeup(now = Date.now()): number {
   return [...pending.keys()].filter((key) => hasPendingWakeup(key, now)).length;
+}
+
+/** What is pending, for the bot after this one: the claude, and its wake-ups, may outlive a restart. */
+export function wakeupsToKeep(sessionKey: string): Pending | undefined {
+  return hasPendingWakeup(sessionKey) ? pending.get(sessionKey) : undefined;
+}
+
+/** Take over what the bot before this one noted with wakeupsToKeep. */
+export function restoreWakeups(sessionKey: string, kept: Pending): void {
+  pending.set(sessionKey, kept);
 }
 
 /** The chat's claude is gone, and its wake-ups with it. */

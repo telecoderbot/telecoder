@@ -167,6 +167,11 @@ class TaskTracker {
     return false;
   }
 
+  /** Take over the tasks a claude was running when the bot restarted. */
+  restore(sessionKey: string, tasks: TaskState[]): void {
+    for (const task of tasks) this.getOrCreateMap(sessionKey).set(task.id, task);
+  }
+
   clear(sessionKey: string): void {
     this.sessionTasks.delete(sessionKey);
   }

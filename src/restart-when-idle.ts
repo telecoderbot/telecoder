@@ -17,11 +17,11 @@
  *  - the request queue, for turns no update started (/loop runs);
  *  - a turn claude started itself on a background task's result, which
  *    nothing in either of those knows about;
- *  - background tasks still running, whose results would start one of those;
- *  - a shell command claude left running in the background, which dies with
- *    its claude — the same check the PTY idle reaper makes;
- *  - a wake-up still to fire (Claude Code's self-paced /loop), which dies
- *    with its claude too;
+ *  - unless the claudes outlive the restart (claude/pty-backend.ts), what would
+ *    end with them: background tasks still running, whose results would start
+ *    one of those; a shell command claude left running in the background, the
+ *    same check the PTY idle reaper makes; and a wake-up still to fire (Claude
+ *    Code's self-paced /loop);
  *  - the Haiku side-call naming a turn's topic, and a thread rename held for
  *    its cooldown or on its way to Telegram: fire-and-forget after the reply,
  *    so nothing above counts them, and a restart over one loses the name.
@@ -30,6 +30,7 @@
 import { isMainThread, parentPort } from 'worker_threads';
 import type { Api, MiddlewareFn } from 'grammy';
 import { busySessionCount } from './claude/request-queue.js';
+import { claudesOutliveRestart } from './claude/pty-backend.js';
 import { hasSelfStartedTurn, whenRepliesSent } from './claude/monitor-relay.js';
 import { sessionsWithBackgroundShell } from './claude/pty-idle-reaper.js';
 import { sessionsWithPendingWakeup } from './claude/session-wakeups.js';
@@ -92,13 +93,14 @@ export function describeWork(work: WorkSnapshot): string | null {
 }
 
 function currentWork(): WorkSnapshot {
+  const goesOn = claudesOutliveRestart();
   return {
     updates: updatesInFlight,
     turns: busySessionCount(),
     selfStartedTurn: hasSelfStartedTurn(),
-    backgroundTasks: taskTracker.getBackgroundedTotal(),
-    backgroundShells: sessionsWithBackgroundShell(),
-    pendingWakeups: sessionsWithPendingWakeup(),
+    backgroundTasks: goesOn ? 0 : taskTracker.getBackgroundedTotal(),
+    backgroundShells: goesOn ? 0 : sessionsWithBackgroundShell(),
+    pendingWakeups: goesOn ? 0 : sessionsWithPendingWakeup(),
     topicCalls: topicCallsInFlight(),
     threadRenames: renamesOutstanding(),
   };

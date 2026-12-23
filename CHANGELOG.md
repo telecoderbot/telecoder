@@ -3,6 +3,19 @@
 Notable changes per release. Each entry links the commit that carries the full
 reasoning — the commit bodies are the long form, this is the index.
 
+## [Unreleased]
+
+### Added
+
+- **Claude Code keeps running while a bot restarts.** Under the launcher
+  (`instances.json`), each `claude` now runs in a process beside the bots, the
+  Claude host. A restarted bot goes on with the ones that are running:
+  background tasks, shell commands and a self-paced `/loop` survive it, and
+  what Claude reports in between arrives once the bot is back. Only a running
+  turn still ends with the bot, so `/botrebuild idle` no longer waits for
+  background work. It takes one restart of the launcher to start using it.
+  `CLAUDE_HOST=off` keeps each `claude` inside its bot.
+
 ## [1.5.0] — 2026-12-20
 
 Upgrading from 1.3.0: 1.4.0 was tagged but never published to npm, so on npm

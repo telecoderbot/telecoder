@@ -14,6 +14,7 @@ import { getReloadMarkerPath } from '../config.js';
 import { sessionManager } from '../claude/session-manager.js';
 import { sessionHistory } from '../claude/session-history.js';
 import { clearConversation } from '../providers/provider-router.js';
+import { getPtyProvider } from '../providers/claude-provider.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { describeRunningBuild } from '../utils/build-info.js';
 import { setSessionTopic } from '../bot/handlers/command/topic-store.js';
@@ -102,7 +103,12 @@ export async function autoResumeAfterReload(bot: Bot, notified: Set<string>): Pr
     }
 
     try {
-      const session = sessionManager.resumeSession(sessionKey, entry.conversationId);
+      // A claude that kept running through the restart is on its conversation
+      // already (adopt-claudes.ts), and stays.
+      const keptRunning = getPtyProvider().hasLiveSession(sessionKey);
+      const session = keptRunning
+        ? sessionManager.getSession(sessionKey)
+        : sessionManager.resumeSession(sessionKey, entry.conversationId);
       if (!session) {
         console.warn(`[AutoResume] skip ${sessionKey}: sessionManager.resumeSession returned undefined (history entry exists with claudeSessionId=${entry.claudeSessionId})`);
         skipped.resumeReturnedUndefined++;
@@ -110,7 +116,7 @@ export async function autoResumeAfterReload(bot: Bot, notified: Set<string>): Pr
       }
       console.log(`[AutoResume] resuming ${sessionKey}: project=${entry.projectName}, claudeSessionId=${entry.claudeSessionId}, idle=${Math.round(idleMs / 1000)}s`);
 
-      clearConversation(sessionKey);
+      if (!keptRunning) clearConversation(sessionKey);
 
       // Restore the topic in memory, for the status line and the thread name.
       setSessionTopic(sessionKey, entry.topic || '');
@@ -122,7 +128,9 @@ export async function autoResumeAfterReload(bot: Bot, notified: Set<string>): Pr
       // names go out verbatim. Kept compact (no prompt body) so a long stored
       // prompt doesn't blow past the 4096-char limit; the prompt is delivered
       // in its own chunked block below.
-      let header = `✅ Reloaded and session restored: ${projectName}`;
+      let header = keptRunning
+        ? `✅ Reloaded, and Claude kept running: ${projectName}`
+        : `✅ Reloaded and session restored: ${projectName}`;
       if (entry.topic) {
         header += ` (topic: ${entry.topic})`;
       }

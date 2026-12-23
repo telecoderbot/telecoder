@@ -33,6 +33,7 @@ import { PrefsRelay } from './utils/prefs-relay.js';
 import { IdleRestart } from './utils/idle-restart.js';
 import { configFile } from './utils/config-home.js';
 import { PACKAGE_ROOT, isCheckout } from './utils/install-mode.js';
+import { startClaudeHost } from './host/host-process.js';
 import { EXIT_CONFIG, EXIT_TELEGRAM_UNAVAILABLE, configErrorExitCode } from './utils/exit-codes.js';
 
 const projectRoot = PACKAGE_ROOT;
@@ -165,7 +166,25 @@ const isTsx = workerEntry.endsWith('.ts');
 // taken once and never refreshed, and a later build that disagrees with it is
 // a build the launcher hasn't picked up.
 const launcherEntry = fileURLToPath(import.meta.url);
-const launcherCodeAtStartup = fingerprintModuleGraph(launcherEntry);
+// The Claude host's code is as old as the launcher's: it starts and ends with it.
+const claudeHostEntry = path.join(path.dirname(workerEntry), 'host', `claude-host${path.extname(workerEntry)}`);
+function launcherFingerprint(): string {
+  const parts = [fingerprintModuleGraph(launcherEntry), fingerprintModuleGraph(claudeHostEntry)];
+  return parts.includes('') ? '' : parts.join('+');
+}
+const launcherCodeAtStartup = launcherFingerprint();
+
+// The process the bots' claudes run in, which a restart of the bots leaves
+// alone. Started before them; they wait a moment for it to listen.
+const claudeHost = /^(off|false|0|no)$/i.test(process.env.CLAUDE_HOST ?? '')
+  ? null
+  : startClaudeHost(claudeHostEntry, getStateDir());
+
+/** Exit once every claude has ended: a launcher started right after this one would resume the same conversations. */
+async function exitLauncher(code: number): Promise<never> {
+  await claudeHost?.stop();
+  process.exit(code);
+}
 
 const workers: Map<string, Worker> = new Map();
 const pendingRestarts = new Set<string>();
@@ -218,6 +237,7 @@ function scheduleRespawn(inst: ResolvedInstance, delayMs: number): void {
     const current = configuredEntryFor(inst);
     if (!current) {
       console.log(`[Launcher] ${inst.name} is no longer in ${path.basename(configPath)} — not bringing it back`);
+      claudeHost?.release(botIdOf(inst.token));
       releaseName(inst.name);
       shutdownIfNothingLeft(0);
       return;
@@ -288,7 +308,7 @@ function shutdownIfNothingLeft(code: number | null): void {
   // Every worker fired its exit event, so no thread is left to block teardown
   // and a plain exit is safe here — unlike hardExit()'s case below.
   console.log('All workers exited. Shutting down launcher.');
-  process.exit(code ?? 0);
+  void exitLauncher(code ?? 0);
 }
 
 // process.exit() is not an escape hatch from a wedged worker. Node's teardown
@@ -481,6 +501,7 @@ function spawnWorker(inst: ResolvedInstance): Worker {
 
   const workerOptions: ConstructorParameters<typeof Worker>[1] = {
     env,
+    workerData: { claudeHostSocket: claudeHost?.socketPath },
     ...(isTsx ? {
       // When running .ts files directly, use tsx as the loader
       execArgv: ['--import', 'tsx'],
@@ -655,7 +676,7 @@ function spawnWorker(inst: ResolvedInstance): Worker {
     } else if (msg?.type === 'launcher_stale') {
       // Answered from disk each time it's asked: the question only comes up
       // right after a build, and that build is what we're comparing against.
-      const stale = launcherHasChanged(launcherCodeAtStartup, fingerprintModuleGraph(launcherEntry));
+      const stale = launcherHasChanged(launcherCodeAtStartup, launcherFingerprint());
       if (stale) {
         console.warn(`[Launcher] ${inst.name} rebuilt the launcher's own code — this process keeps running the copy it started with until it is restarted`);
       }
@@ -793,6 +814,7 @@ function spawnWorker(inst: ResolvedInstance): Worker {
         `[Launcher] ${inst.name} stopped on a configuration problem (its message is above) — not restarting it. ` +
         `Fix its entry in ${path.basename(configPath)} and it starts again; for a fix in .env, restart the launcher.`
       );
+      claudeHost?.release(botIdOf(inst.token));
       releaseName(inst.name);
       // The last one standing went down on its config: a service unit should
       // stand down too (RestartPreventExitStatus=), not start us into it again.
@@ -832,6 +854,7 @@ function spawnWorker(inst: ResolvedInstance): Worker {
 
     if (delay === null) {
       console.error(`[Launcher] ${inst.name} exited unexpectedly ${streak} times in a row — giving up on it (restart the launcher, or fix its entry in ${path.basename(configPath)}, to bring it back)`);
+      claudeHost?.release(botIdOf(inst.token));
       releaseName(inst.name);
       shutdownIfNothingLeft(code);
       return;
@@ -1029,7 +1052,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       for (const worker of workers.values()) {
         worker.terminate();
       }
-      process.exit(0);
+      void exitLauncher(0);
     }, 5000).unref();
   });
 }

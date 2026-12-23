@@ -305,6 +305,39 @@ export function sealCard(sessionKey: string): void {
   state.dirty = false;
 }
 
+/** What a restarted bot needs to go on with a card: see keepCard. */
+export interface KeptCard {
+  messageId: number | null;
+  anchoredAt: number;
+  running: [string, RunningTask][];
+  events: CardEvent[];
+  sealedId: number | null;
+  sealedEvents: CardEvent[];
+  buried: boolean;
+  /** It has news the chat hasn't been shown yet. */
+  dirty: boolean;
+}
+
+/**
+ * The session's card as it stands, for the bot after this one: the claude and
+ * its tasks may outlive a restart, and the card in the chat should then go on
+ * being edited rather than stay behind saying the tasks run.
+ */
+export function keepCard(sessionKey: string): KeptCard | undefined {
+  const state = cards.get(sessionKey);
+  if (!state) return undefined;
+  const { messageId, anchoredAt, running, events, sealedId, sealedEvents, buried, dirty } = state;
+  return { messageId, anchoredAt, running: [...running], events, sealedId, sealedEvents, buried, dirty };
+}
+
+/** Go on with the card the bot before this one kept. */
+export function restoreCard(sessionKey: string, kept: KeptCard): void {
+  const state = getOrCreate(sessionKey);
+  if (!state) return;
+  Object.assign(state, kept, { running: new Map(kept.running) });
+  if (state.dirty) scheduleFlush(state);
+}
+
 /** Drop all card state for a session (teardown, /reset). */
 export function clearCard(sessionKey: string): void {
   const state = cards.get(sessionKey);

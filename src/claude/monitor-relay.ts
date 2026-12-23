@@ -5,7 +5,7 @@ import { isSubagentTool } from './subagent-tools.js';
 import { buildSyntheticCtx } from './synthetic-ctx.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { sendMarkdown } from '../telegram/send.js';
-import { taskTracker } from '../telegram/task-tracker.js';
+import { taskTracker, type TaskState } from '../telegram/task-tracker.js';
 import {
   setBackgroundCardBot,
   noteTaskArmed,
@@ -13,6 +13,9 @@ import {
   noteMonitorEvent,
   sealCard,
   clearCard,
+  keepCard,
+  restoreCard,
+  type KeptCard,
 } from '../telegram/background-activity-card.js';
 import { config } from '../config.js';
 
@@ -35,8 +38,9 @@ import { config } from '../config.js';
  * for, and often longer than a card can hold. It ends the way a reply of the
  * turn pipeline's does too, with the status line under it.
  *
- * State is per-sessionKey and torn down with the session. No persistence:
- * if the bot restarts, the user has to re-arm any monitors they want.
+ * State is per-sessionKey and torn down with the session. When the claude
+ * outlives a restart of the bot (host/claude-host.ts), its state does too: see
+ * keepRelay and restoreRelay.
  *
  * This module is also what feeds `taskTracker`. Nothing else tells the bot a
  * task started or ended — so without this, /tasks and the streaming footer's
@@ -605,6 +609,66 @@ export function closeStaleSelfTurns(isAtPrompt: (sessionKey: string) => boolean,
 /** Resolves once every reply already handed on is in its chat. */
 export async function whenRepliesSent(sessionKey?: string): Promise<void> {
   await Promise.all(statesFor(sessionKey).map((state) => state.replySent));
+}
+
+/**
+ * What the relay knows about a session, for the bot after this one. Read from
+ * `jsonlPosition` on, the log tells the rest: a task that finished while no bot
+ * was there, and what claude said to it.
+ */
+export interface KeptRelay {
+  cwd: string;
+  claudeSessionId: string;
+  jsonlPosition: number;
+  selfTurnOpen: boolean;
+  reply: string[];
+  postedInTurn: boolean;
+  wakeHeader?: string;
+  armedTasks: [string, ArmedTask][];
+  tasks: TaskState[];
+  card?: KeptCard;
+}
+
+export function keepRelay(sessionKey: string): KeptRelay | undefined {
+  const state = states.get(sessionKey);
+  if (!state) return undefined;
+  const { cwd, claudeSessionId, jsonlPosition, selfTurnOpen, reply, postedInTurn, wakeHeader, armedTasks } = state;
+  return {
+    cwd,
+    claudeSessionId,
+    jsonlPosition,
+    selfTurnOpen,
+    reply,
+    postedInTurn,
+    wakeHeader,
+    armedTasks: [...armedTasks],
+    tasks: taskTracker.getTasks(sessionKey),
+    card: keepCard(sessionKey),
+  };
+}
+
+/** Go on where the bot before this one stopped, starting with what the log says happened since. */
+export function restoreRelay(sessionKey: string, kept: KeptRelay): void {
+  taskTracker.restore(sessionKey, kept.tasks);
+  if (kept.card) restoreCard(sessionKey, kept.card);
+  const state = watchedState(sessionKey, kept.cwd, kept.claudeSessionId, false);
+  // Making the state put it at the end of the log.
+  state.jsonlPosition = kept.jsonlPosition;
+  state.selfTurnOpen = kept.selfTurnOpen;
+  state.reply = kept.reply;
+  state.postedInTurn = kept.postedInTurn;
+  state.wakeHeader = kept.wakeHeader;
+  state.armedTasks = new Map(kept.armedTasks);
+  handleChange(state);
+}
+
+/** Read no more: this bot is on its way out, and the next one reads on from here. */
+export function suspendRelays(): void {
+  for (const state of states.values()) {
+    stopWatcher(state);
+    if (state.pendingRead) clearTimeout(state.pendingRead);
+    state.pendingRead = null;
+  }
 }
 
 export function teardown(sessionKey: string): void {

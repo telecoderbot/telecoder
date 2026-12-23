@@ -36,6 +36,21 @@ a row the launcher gives up on it until its entry changes or the launcher restar
 that exits because Telegram didn't answer isn't counted as crashing: it is started again
 after 5, 15 and 60 seconds and then every five minutes, for as long as the outage lasts.
 
+Restarting a bot, or all of them, leaves Claude Code running. Each thread's `claude` runs
+in a process of its own beside the bots, the Claude host, and the restarted bot goes on
+with it: background tasks keep running, a self-paced `/loop` keeps its next wake-up, and
+what Claude reports in the seconds without a bot arrives once it's back. Only a turn that
+is running ends with the bot, so `/botrebuild idle` waits for turns and not for background
+work. After an update or a change of settings that alters how `claude` is started, a
+thread gets a new `claude` with its next message, in the same conversation, once it has
+no background work.
+
+Stopping or restarting the launcher itself does end every `claude`, and so does a crash of
+the Claude host, after which bots use it again from their next restart. `/botversion` and
+`/botstatus` say when an update changed the launcher or the host and needs that restart.
+`CLAUDE_HOST=off` runs each `claude` inside its bot, as for a bot that runs on its own:
+those end when the bot restarts, and conversations carry on with the next message.
+
 A bot can also create bots, so a new one for a project costs a tap rather than a
 BotFather chat. Turn on Bot Management Mode for one bot in [@BotFather](https://t.me/BotFather)'s
 Mini App, then send it `/newbot <project>`, or ask Claude for a bot for a project in

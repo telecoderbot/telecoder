@@ -43,21 +43,30 @@ function cellStyle(cell: Cell): string {
 export interface RenderOptions {
   /** Show at most this many columns of each row. Default: all of them. */
   maxCols?: number;
+  /** End each row at its last cell with anything in it, rather than fill it out with spaces. */
+  trim?: boolean;
 }
 
 /**
  * The visible rows, top to bottom, each exactly as wide as the screen (or
- * `maxCols`), ending with its colours reset.
+ * `maxCols`) unless trimmed, ending with its colours reset.
  */
-export function renderRows(term: Terminal, { maxCols }: RenderOptions = {}): string[] {
+export function renderRows(term: Terminal, { maxCols, trim }: RenderOptions = {}): string[] {
   const buffer = term.buffer.active;
-  const cols = Math.min(term.cols, maxCols ?? term.cols);
+  const maxWidth = Math.min(term.cols, maxCols ?? term.cols);
   const rows: string[] = [];
   for (let y = 0; y < term.rows; y++) {
     const line = buffer.getLine(buffer.baseY + y);
     let out = '';
     let style = '';
     let cell: Cell | undefined;
+    let cols = maxWidth;
+    while (trim && cols > 0) {
+      cell = line?.getCell(cols - 1, cell);
+      // The second half of a wide character is empty too, and not blank.
+      if (cell && (cell.getChars() || cell.getWidth() === 0 || cellStyle(cell))) break;
+      cols--;
+    }
     for (let x = 0; x < cols; x++) {
       cell = line?.getCell(x, cell);
       if (!cell) {
@@ -86,11 +95,13 @@ export function renderRows(term: Terminal, { maxCols }: RenderOptions = {}): str
 
 /**
  * The screen as one string that, written to a cleared terminal at least as
- * large, shows the same picture with the cursor in the same place.
+ * large, shows the same picture with the cursor in the same place. Cells never
+ * written stay unwritten there, so what reads the text of a row (tui-state.ts)
+ * finds it ending where it did.
  */
 export function screenSnapshot(term: Terminal): string {
   const buffer = term.buffer.active;
-  const rows = renderRows(term);
+  const rows = renderRows(term, { trim: true });
   let out = '\x1b[0m\x1b[2J';
   rows.forEach((row, y) => {
     out += `\x1b[${y + 1};1H${row}`;

@@ -60,7 +60,9 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
 - `/prompts` lists the prompts you sent, and branches from any of them
 - `/rewind` goes back to one of them in the same thread, and can put the files back too
 - `/terminal` continues a session in your terminal
-- Chats carry on by themselves after a restart
+- Chats carry on by themselves after a restart, and with several bots (or one in an
+  `instances.json`) Claude Code [keeps running through it](multiple-bots.md), background
+  tasks included
 - Project-based working directories, picked with `/dir` per thread, with a chat-wide
   start for new threads (`/dir <path> new`) and one favorites list per chat
 - [Threads and branches](threads-and-branches.md)
@@ -172,8 +174,9 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
   Telegram is back
 - `/botrestart` and `/botupdate` from chat; the background service brings the bot back
 - `/botrebuild idle` builds once and restarts each bot as soon as it has nothing left to
-  finish: no turn running, no background task or shell command out, no reply still on its
-  way, no thread name still to update. One message keeps the tally, with buttons to
+  finish: no turn running, no reply still on its way, no thread name still to update.
+  Background tasks and shell commands keep running through the restart, so they don't hold
+  it up (with `CLAUDE_HOST=off` they do). One message keeps the tally, with buttons to
   restart the rest now or call it off
 - On an npm install, `/botupdate` upgrades TeleCoder itself, with a button to restart onto it,
   and `/botversion` checks for a newer release

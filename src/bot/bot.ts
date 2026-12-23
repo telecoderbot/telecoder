@@ -1,4 +1,5 @@
 import { startIpcServer } from '../claude/ipc-server.js';
+import { connectClaudeHost } from '../claude/pty-backend.js';
 import { Bot, type Context } from 'grammy';
 import type { UserFromGetMe } from 'grammy/types';
 import type { MessageEntity } from 'grammy/types';
@@ -6,7 +7,7 @@ import { autoRetry } from '@grammyjs/auto-retry';
 import { sequentialize } from '@grammyjs/runner';
 import { telegramClientOptions, telegramProxyUrl } from '../telegram/client-options.js';
 import { redactSecrets } from '../utils/sanitize.js';
-import { config } from '../config.js';
+import { BOT_ID, config } from '../config.js';
 import { buildSessionKey } from '../utils/session-key.js';
 import { authMiddleware } from './middleware/auth.middleware.js';
 import { adminOnly, adminOrApproverOnly } from './middleware/admin-only.js';
@@ -264,8 +265,8 @@ function getSequentializeKey(ctx: Context): string | undefined {
 export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // Start the IPC server for hook callbacks and the standalone MCP subprocess.
   // Awaited so the bound port is known before anything else tries to spawn a
-  // subprocess that needs to reach us.
-  await startIpcServer();
+  // subprocess that needs to reach us. Under a launcher the Claude host has it.
+  if (!await connectClaudeHost(BOT_ID)) await startIpcServer();
 
   // Support an HTTP or HTTPS proxy for the Telegram API (useful in restricted networks)
   const proxyUrl = telegramProxyUrl();

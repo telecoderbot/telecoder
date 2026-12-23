@@ -26,12 +26,16 @@ sidebar:
   command it named, and the message is deleted; Claude sees only the result.
   Private chats with an admin only
 - **Gate fails closed** — a tool runs only on the bot's explicit
-  allow: if the bot can't be reached (restarting, erroring), the tool is
-  blocked. Background agents and turns Claude starts on its own between your
+  allow: if the bot can't be reached (stopped, erroring), the tool is
+  blocked. While a bot under the launcher restarts, a call waits for it and
+  is judged once it's back. Background agents and turns Claude starts on its own between your
   messages go through the gate too, in the chat the session belongs to
 - **Local IPC token** — the loopback server the hooks and MCP tools talk to
-  requires a random per-process token, passed through the environment only,
+  requires a random token per bot, passed through the environment only,
   so other users on the machine can't drive it
+- **Claude host socket** — under the launcher, bots reach the process their
+  `claude`s run in through a socket in `~/.telecoder/host` that only your user
+  can open
 
 ## What it stores and sends
 

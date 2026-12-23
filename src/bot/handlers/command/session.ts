@@ -13,6 +13,7 @@ import * as path from 'path';
 import { sessionManager } from '../../../claude/session-manager.js';
 import { sessionHistory } from '../../../claude/session-history.js';
 import { clearConversation, getCachedUsage } from '../../../providers/provider-router.js';
+import { getPtyProvider } from '../../../providers/claude-provider.js';
 import { prewarmClaude } from '../../../claude/prewarm.js';
 import { messageSender } from '../../../telegram/message-sender.js';
 import { EntityText, type EntityMessage } from '../../../telegram/entities.js';
@@ -144,7 +145,9 @@ export async function continueLastSession(ctx: Context): Promise<void> {
     return;
   }
 
-  clearConversation(sessionKey);
+  // Its claude may have kept running through the restart (startup/adopt-claudes.ts),
+  // and is then in this conversation already.
+  if (!getPtyProvider().hasLiveSession(sessionKey)) clearConversation(sessionKey);
   const entry = sessionHistory.getLastSession(sessionKey);
   restoreTopic(sessionKey, entry?.topic);
 

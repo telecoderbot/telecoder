@@ -35,6 +35,7 @@ import { stripParentClaudeSession } from './utils/claude-env.js';
 import { syncBotNameOnStartup } from './telegram/botname-settings.js';
 import { autoResumeAfterReload } from './startup/auto-resume.js';
 import { autoContinueOnStartup } from './startup/auto-continue.js';
+import { adoptRunningClaudes } from './startup/adopt-claudes.js';
 import { notifyInterruptedSessions, notifyRestartComplete } from './startup/notices.js';
 import { tickWasStalled } from './utils/host-stall.js';
 import { EXIT_TELEGRAM_UNAVAILABLE } from './utils/exit-codes.js';
@@ -139,11 +140,12 @@ async function main() {
   // ourselves rather than waiting to be terminated. A worker.terminate() only
   // lands when the thread next runs JS, so a worker blocked in native code
   // would never die, and never be respawned. Until the full shutdown is wired
-  // up below, an exit request ends the claudes started so far and exits.
+  // up below, an exit request ends the claudes started so far and exits, or
+  // leaves them to the Claude host.
   let onExitRequest = (): void => {
     const exit = () => process.exit(typeof process.exitCode === 'number' ? process.exitCode : 0);
     setTimeout(exit, SHUTDOWN_TIMEOUT_MS).unref();
-    getPtyProvider().closeAll().then(exit, exit);
+    getPtyProvider().shutdown().then(exit, exit);
   };
   if (!isMainThread && parentPort) {
     const pp = parentPort;
@@ -233,6 +235,12 @@ async function main() {
       console.warn(`[Watch] "telecoder watch" is unavailable: ${sanitizeError(err)}`);
     });
   }
+  // The relay posts what background work reports between turns, and for a
+  // claude that kept running that may be waiting to go out already.
+  setMonitorRelayBot(bot);
+  // Before any update comes in: a message would start a second claude on a
+  // conversation that already has one.
+  await adoptRunningClaudes(bot.api);
   console.log('📱 Send /start in Telegram to begin');
 
   // Start concurrent runner — updates are processed in parallel,
@@ -303,13 +311,9 @@ async function main() {
   // above so the question lands below whatever they post.
   armReminders();
 
-  // Register the bot reference for the Monitor relay so Monitor
-  // events that fire between user turns can be posted to Telegram.
-  setMonitorRelayBot(bot);
-
-  // And the update-banner relay, so claude code's "Update available" notice
-  // (printed once at PTY startup) is forwarded to the user instead of being
-  // silently consumed by the headless xterm.
+  // Register the bot reference for the update-banner relay, so claude code's
+  // "Update available" notice (printed once at PTY startup) is forwarded to
+  // the user instead of being silently consumed by the headless xterm.
   setUpdateBannerRelayBot(bot);
 
   // Watch for cross-bot branch handoffs landing in our pending-branches file and
@@ -402,10 +406,11 @@ async function main() {
       process.exit(exitCode());
     }, SHUTDOWN_TIMEOUT_MS);
     exitWatchdog.unref();
-    // The claudes too: left to the exit, one goes on for as long as it takes
-    // to notice, while the bot that replaces this one may already have resumed
-    // its conversation in another.
-    await Promise.all([runner.stop(), getPtyProvider().closeAll()]);
+    // The claudes too, unless the Claude host keeps them for the next bot: left
+    // to the exit, one goes on for as long as it takes to notice, while the bot
+    // that replaces this one may already have resumed its conversation in
+    // another.
+    await Promise.all([runner.stop(), getPtyProvider().shutdown()]);
     stopWatchServer();
     process.exit(exitCode());
   };

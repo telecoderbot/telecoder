@@ -31,13 +31,14 @@ Telegram ⇄ grammY bot ⇄ provider router ─┬─ claude: the CLI in a pty �
 |------|--------------|
 | `src/cli.ts`, `src/cli/` | The `telecoder` command: `start`, `init`, `doctor` and `service` |
 | `src/index.ts`, `src/launcher.ts` | Entry points for one bot, or several in worker threads |
+| `src/host/` | The Claude host: the process each `claude` runs in under the launcher, so that it outlives a restart of its bot. It also answers Claude Code's hooks and MCP tools, and holds them while the bot is away |
 | `src/config.ts` | Zod-validated environment config |
 | `src/bot/` | Bot setup, command and message handlers, middleware, group access |
 | `src/providers/` | Provider router, the Claude and CCR providers, switching, per-user preferences |
 | `src/claude/` | PTY provider and TUI parsing, session state and history, permission gate, scope guard, charter judge, scheduler, MCP tools |
 | `src/bin/` | The MCP server process |
 | `src/telegram/` | Streaming, markdown to entities, splitting, task cards |
-| `src/startup/` | Restoring chats after a restart |
+| `src/startup/` | Restoring chats, and taking running `claude`s over, after a restart |
 | `src/audio/` | Voice-note transcription |
 | `src/utils/` | Shared helpers, including download, path and error sanitizing |
 | `tests/` | Vitest suite, mirroring `src/`; `tests/claude/fixtures/tui/` holds screens recorded from a real Claude Code |

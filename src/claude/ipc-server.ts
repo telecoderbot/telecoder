@@ -11,6 +11,10 @@ import { legacyEnv } from '../utils/legacy-env.js';
  *  - the standalone MCP subprocess (bin/mcp-server.ts), which routes tools that
  *    need Telegram-side context (send_file, ask_user, set_topic, …) through here.
  *
+ * Under a launcher the server isn't in this process but in the Claude host
+ * (host/claude-host.ts), whose address stays the same when the bot restarts. It
+ * hands the requests on, and handleIpcRequest below answers them either way.
+ *
  * The server is bound to 127.0.0.1 only. Port is auto-picked at startup unless
  * TELECODER_IPC_PORT is set, and surfaced via getIpcPort() / getIpcUrl() so the
  * spawned subprocesses can be told where to reach us.
@@ -112,6 +116,11 @@ export function aliasSession(claudeSessionId: string, startedAs: string): void {
   else sessionAliases.set(claudeSessionId, startedAs);
 }
 
+/** The sessions the claude started as `startedAs` has moved on to so far. */
+export function sessionAliasesOf(startedAs: string): string[] {
+  return [...sessionAliases].filter(([, target]) => target === startedAs).map(([alias]) => alias);
+}
+
 /** Drop every alias of the claude started as `startedAs`: it has exited. */
 export function forgetSessionAliases(startedAs: string): void {
   for (const [alias, target] of sessionAliases) {
@@ -196,8 +205,8 @@ export const IPC_TOKEN_HEADER = 'X-TeleCoder-Token';
 export const IPC_STARTED_AS_ENV = 'TELECODER_CLAUDE_SESSION_ID';
 export const IPC_STARTED_AS_HEADER = 'X-TeleCoder-Session-Id';
 
-/** Made once per bot process; a restarted bot respawns its ptys with the new one. */
-const ipcToken = randomBytes(32).toString('hex');
+/** Made once per bot process, unless the Claude host has one for this bot. */
+let ipcToken = randomBytes(32).toString('hex');
 
 /** The token to hand a child that calls this server, in its environment only. */
 export function getIpcToken(): string {
@@ -223,21 +232,82 @@ export function getIpcPort(): number {
   return ipcPort;
 }
 
+/** The claudes reach this bot at the Claude host's address, with the token it made for the bot. */
+export function setIpcAddress(port: number, token: string): void {
+  ipcPort = port;
+  ipcToken = token;
+}
+
 export function getIpcUrl(): string {
   return `http://127.0.0.1:${getIpcPort()}`;
 }
 
 function extractSessionId(
   body: Record<string, unknown>,
-  req: http.IncomingMessage,
+  headers: http.IncomingHttpHeaders,
   byClaude = false,
 ): string | undefined {
   // Claude's hook payloads use snake_case `session_id`. MCP bridge calls pass
   // it explicitly in the same field for consistency.
   const fromBody = typeof body.session_id === 'string' && body.session_id ? body.session_id : undefined;
-  const header = req.headers[IPC_STARTED_AS_HEADER.toLowerCase()];
+  const header = headers[IPC_STARTED_AS_HEADER.toLowerCase()];
   const fromHeader = typeof header === 'string' && header ? header : undefined;
   return byClaude ? fromHeader ?? fromBody : fromBody ?? fromHeader;
+}
+
+/**
+ * Answer one call of a hook or an MCP tool. `headers` are the request's, names
+ * in lower case; its token has been checked by whoever took the call.
+ */
+export async function handleIpcRequest(
+  path: string,
+  headers: http.IncomingHttpHeaders,
+  body: string,
+  signal: AbortSignal,
+): Promise<{ status: number; body: unknown }> {
+  let payload: Record<string, unknown>;
+  try {
+    payload = body ? JSON.parse(body) : {};
+  } catch {
+    return { status: 400, body: { error: 'invalid JSON body' } };
+  }
+
+  const registered = handlers.get(path);
+  if (!registered) {
+    // 404 is intentional — callers can probe for endpoint availability.
+    // Hooks ignore body so this won't block claude either way.
+    console.warn(`[IPC] No handler for ${path}`);
+    return { status: 404, body: { error: 'no handler', path } };
+  }
+
+  // An MCP tool called outside TeleCoder's turns runs in the session's
+  // chat, and so does a hook that asks to (the permission gate, which a
+  // background agent or a turn claude started itself must not skip).
+  // Other hooks drive a turn's own UI, and outside one they go on being
+  // acked and ignored.
+  const isTool = path.startsWith('/mcp/');
+  const betweenTurns = registered.betweenTurns ?? isTool;
+  const sessionId = extractSessionId(payload, headers, registered.byClaude);
+  const turn = sessionId ? findTurn(sessionId, betweenTurns) : undefined;
+  if (!turn) {
+    // Don't fail a hook — hooks that fail noisily can block claude. Just
+    // log and ack, unless the route says what no turn means for it. A
+    // tool is told what didn't happen.
+    if (!registered.quietWithoutTurn) {
+      console.warn(`[IPC] ${path} received with no active turn (sessionId=${sessionId ?? 'missing'})`);
+    }
+    const reply = registered.noTurn
+      ? registered.noTurn(payload)
+      : isTool ? { success: false, message: NO_CHAT_MESSAGE } : { ok: true, ignored: true };
+    return { status: 200, body: reply };
+  }
+
+  try {
+    return { status: 200, body: (await registered.fn(turn, payload, signal)) ?? { ok: true } };
+  } catch (err) {
+    console.error(`[IPC] Handler ${path} threw:`, err);
+    return { status: 500, body: { error: err instanceof Error ? err.message : String(err) } };
+  }
 }
 
 export async function startIpcServer(): Promise<{ port: number }> {
@@ -261,67 +331,13 @@ export async function startIpcServer(): Promise<{ port: number }> {
     let body = '';
     req.on('data', chunk => { body += chunk.toString(); });
     req.on('end', async () => {
-      const path = (req.url || '/').split('?')[0];
-
-      let payload: Record<string, unknown>;
-      try {
-        payload = body ? JSON.parse(body) : {};
-      } catch {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'invalid JSON body' }));
-        return;
-      }
-
-      const registered = handlers.get(path);
-      if (!registered) {
-        // 404 is intentional — callers can probe for endpoint availability.
-        // Hooks ignore body so this won't block claude either way.
-        console.warn(`[IPC] No handler for ${path}`);
-        res.writeHead(404, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'no handler', path }));
-        return;
-      }
-
-      // An MCP tool called outside TeleCoder's turns runs in the session's
-      // chat, and so does a hook that asks to (the permission gate, which a
-      // background agent or a turn claude started itself must not skip).
-      // Other hooks drive a turn's own UI, and outside one they go on being
-      // acked and ignored.
-      const isTool = path.startsWith('/mcp/');
-      const betweenTurns = registered.betweenTurns ?? isTool;
-      const sessionId = extractSessionId(payload, req, registered.byClaude);
-      const turn = sessionId ? findTurn(sessionId, betweenTurns) : undefined;
-      if (!turn) {
-        // Don't fail a hook — hooks that fail noisily can block claude. Just
-        // log and ack, unless the route says what no turn means for it. A
-        // tool is told what didn't happen.
-        if (!registered.quietWithoutTurn) {
-          console.warn(`[IPC] ${path} received with no active turn (sessionId=${sessionId ?? 'missing'})`);
-        }
-        const reply = registered.noTurn
-          ? registered.noTurn(payload)
-          : isTool ? { success: false, message: NO_CHAT_MESSAGE } : { ok: true, ignored: true };
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(reply));
-        return;
-      }
-
       const hangUp = new AbortController();
       res.on('close', () => {
         if (!res.writableFinished) hangUp.abort();
       });
-
-      try {
-        const result = await registered.fn(turn, payload, hangUp.signal);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(result ?? { ok: true }));
-      } catch (err) {
-        console.error(`[IPC] Handler ${path} threw:`, err);
-        res.writeHead(500, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-          error: err instanceof Error ? err.message : String(err),
-        }));
-      }
+      const reply = await handleIpcRequest((req.url || '/').split('?')[0], req.headers, body, hangUp.signal);
+      res.writeHead(reply.status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(reply.body));
     });
   });
 

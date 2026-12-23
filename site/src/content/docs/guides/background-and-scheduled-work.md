@@ -29,6 +29,10 @@ line Claude Code's terminal shows under the call.
 When a background task reports back, Claude can pick it up by itself, and its answer
 arrives like any other reply.
 
+Under the launcher ([several bots](multiple-bots.md), or one bot in an `instances.json`),
+background tasks keep running while the bot restarts. A bot that runs on its own takes
+them down with it.
+
 ## Scheduled prompts
 
 ```
@@ -51,8 +55,9 @@ interval runs it once straight away, as Claude Code does; a time of day waits un
   moving, later when it's quiet, and not at all once it's done. Each run comes to the
   chat as a reply headed *⏰ Claude resuming /loop wakeup*; a run with nothing to say
   posts nothing. The wake-up lives in this thread's `claude`, so the bot keeps that
-  running until it fires, but a restart of the bot ends the loop. Such a loop isn't in
-  `/loops`: tell Claude to stop it.
+  running until it fires. It survives a restart of the bot under the launcher
+  ([Multiple bots](multiple-bots.md)); a bot that runs on its own loses it. Such a loop
+  isn't in `/loops`: tell Claude to stop it.
 - **Options**: `--max-runs N` (default 50, at most 500) and `--label "..."`.
 - **Limits**: at least a minute apart, and 10 per thread. A schedule turns itself off
   after three failures in a row.
