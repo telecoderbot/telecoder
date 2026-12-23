@@ -1,24 +1,54 @@
-<!-- Source of site/public/og.png, the link-preview card. Render at 1200x630, e.g.:
-     firefox --headless --window-size=1200,630 --screenshot site/public/og.png file://$PWD/scripts/og-card.html -->
-<!DOCTYPE html><html><head><meta charset="utf-8">
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+<!-- Source of site/public/og.png, the link-preview card. It repeats the top of the homepage
+     (site/src/pages/index.astro) in its light colours: link previews have no light/dark
+     variants, every app shows this one image. Keep the wording in step with the homepage.
+     Render from the repo root. The window is taller than the card because headless Chrome
+     takes its own chrome off the height; sharp crops it to 1200x630:
+     google-chrome --headless=new --hide-scrollbars --window-size=1200,800 --virtual-time-budget=5000 \
+       --screenshot=/tmp/og.png "file://$PWD/scripts/og-card.html"
+     (cd site && node -e "require('sharp')('/tmp/og.png').extract({left:0,top:0,width:1200,height:630}).png().toFile('public/og.png')") -->
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Color+Emoji&family=Space+Grotesk:wght@400;500;600;700&display=block" rel="stylesheet">
 <style>
+:root{--bg:#fbfaf8;--surface:#f2efea;--raised:#fff;--line:#e2ded7;--text:#191c22;--muted:#5c6470;--agent:#b4502f;--you:#0b6fa4;--you-bubble:#d9ecf7}
+*{box-sizing:border-box}
 html,body{margin:0;width:1200px;height:630px;overflow:hidden}
-body{background:radial-gradient(900px 500px at 85% 0%,#1b2d40 0%,transparent 60%),radial-gradient(600px 400px at 0% 100%,#2a1d19 0%,transparent 60%),#0f1319;font-family:'Space Grotesk',sans-serif;color:#e8e6e3;position:relative}
-.w{position:absolute;left:85px;top:98px;right:85px}
-.lock{display:flex;align-items:center;gap:18px;font-size:32px;font-weight:500}
-.mark{width:60px;height:60px;border-radius:12px;background:#161c24;border:1px solid rgba(232,230,227,.1);display:flex;align-items:center;justify-content:center}
-.tele{color:#5fb0f5}
-h1{margin:34px 0 0;font-size:84px;line-height:1.02;font-weight:700;letter-spacing:-1px}
-h1 .c{color:#e08a6b}
-p{margin:30px 0 0;font-size:25px;line-height:1.5;color:#939aa6;max-width:800px}
-.b{display:flex;gap:12px;margin-top:30px}
-.b span{font-family:'IBM Plex Mono',monospace;font-size:17px;padding:10px 20px;border-radius:100px;background:#161c24;border:1px solid rgba(232,230,227,.12)}
-.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#5cb85c;margin-right:10px;vertical-align:middle}
-.url{position:absolute;right:85px;bottom:55px;font-family:'IBM Plex Mono',monospace;font-size:20px;color:#5fb0f5}
-</style></head><body><div class="w">
-<div class="lock"><div class="mark"><svg width="38" height="38" viewBox="0 0 64 64"><path d="M15 18 29 32 15 46" fill="none" stroke="#5fb0f5" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M34 18 48 32 34 46" fill="none" stroke="#e08a6b" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg></div><span><span class="tele">Tele</span>Coder</span></div>
-<h1><span class="c">Claude Code</span><br>in <span class="tele">Telegram</span></h1>
-<p>The real Claude Code on your own machine, in Telegram's native apps. A thread per conversation, forks and the full CLI.</p>
-<div class="b"><span><i class="dot"></i>Open source</span><span>MIT</span><span>Self-hosted</span><span>npm install -g telecoder</span></div>
-</div><div class="url">telecoder.dev</div></body></html>
+body{background:var(--bg);color:var(--text);font-family:'Space Grotesk','Noto Color Emoji',sans-serif;position:relative}
+svg path{fill:none;stroke-width:7;stroke-linecap:round;stroke-linejoin:round}
+.you{stroke:var(--you)}.agent{stroke:var(--agent)}
+.tele{color:var(--you)}.claude{color:var(--agent)}
+.pitch{position:absolute;left:64px;top:64px;width:580px}
+.lock{display:flex;align-items:center;gap:12px;font-size:36px;font-weight:700;letter-spacing:-.5px}
+.lock svg{width:56px;height:56px;margin-left:-10px}
+h1{margin:34px 0 0;font-size:90px;line-height:1;font-weight:700;letter-spacing:-3.5px;white-space:nowrap}
+.lede{margin:24px 0 0;font-size:27px;line-height:1.4;color:var(--muted);width:530px}
+.install{position:absolute;left:64px;bottom:64px;font:500 25px 'IBM Plex Mono',monospace;padding:14px 22px;border-radius:12px;background:var(--surface);border:1px solid var(--line)}
+.install i{font-style:normal;color:var(--muted);margin-right:12px}
+.tg{position:absolute;left:684px;top:64px;width:452px;height:502px;border:1px solid var(--line);border-radius:22px;background:var(--surface);overflow:hidden;box-shadow:0 30px 70px -35px rgb(0 0 0/.45);font-size:21px;line-height:1.4}
+.head{display:flex;align-items:center;gap:14px;padding:15px 20px;background:var(--raised);border-bottom:1px solid var(--line)}
+.head svg{width:48px;height:48px;border-radius:50%;background:var(--surface);flex:none}
+.head strong{display:block;font-weight:600;line-height:1.25}
+.head span{font-size:17px;color:var(--muted)}
+.body{padding:18px;display:flex;flex-direction:column;gap:11px}
+.msg{padding:11px 16px;border-radius:16px;max-width:98%}
+.mine{align-self:flex-end;background:var(--you-bubble);border-bottom-right-radius:5px}
+.theirs{align-self:flex-start;background:var(--raised);border-bottom-left-radius:5px}
+.msg b{font-weight:600}.ask{white-space:nowrap;letter-spacing:-.3px}
+.msg code{display:block;margin:9px 0;padding:9px 12px;border-radius:8px;background:var(--surface);font:400 18px 'IBM Plex Mono',monospace}
+.keys{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.keys span{padding:9px 14px;border-radius:9px;background:var(--surface);text-align:center;font-size:19px;font-weight:500;white-space:nowrap}
+.keys .yes{background:var(--agent);color:#fff}
+</style></head><body>
+<div class="pitch">
+<div class="lock"><svg viewBox="0 0 64 64"><path class="you" d="M15 18 29 32 15 46"/><path class="agent" d="M34 18 48 32 34 46"/></svg><span><span class="tele">Tele</span><span class="claude">Coder</span></span></div>
+<h1><span class="claude">Claude Code</span><br>in <span class="tele">Telegram</span></h1>
+<p class="lede">Run TeleCoder on your computer or a server, and use Claude Code through Telegram on all your devices.</p>
+</div>
+<div class="install"><i>$</i>npm install -g telecoder</div>
+<div class="tg">
+<div class="head"><svg viewBox="0 0 64 64"><path class="you" d="M17 21 28 32 17 43"/><path class="agent" d="M33 21 44 32 33 43"/></svg><div><strong>webapp · Dark mode toggle</strong><span>bot</span></div></div>
+<div class="body">
+<div class="msg mine">Add a dark mode toggle to the settings page</div>
+<div class="msg theirs">Done. The toggle follows the system theme until you pick one. All 48 tests pass.</div>
+<div class="msg theirs ask"><b>🔐 Permission requested</b> — git push<code>git push origin dark-mode</code><div class="keys"><span class="yes">✅ Allow once</span><span>❌ Deny</span></div></div>
+</div></div>
+</body></html>
