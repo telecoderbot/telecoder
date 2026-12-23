@@ -157,7 +157,8 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
   a machine short of memory ends the idle claudes first, and asks before starting when that isn't enough: start
   anyway, end the longest-idle claude, check again, wait for room, or drop the message.
   Waiting checks every 30 s and starts Claude the moment it fits. A dropped message,
-  or one nobody answered for, gets ↩️ Send it again, which sends it without retyping. A claude let through a
+  or one nobody answered for, gets ↩️ Send it again, which sends it without retyping. The question is deleted once
+  it is settled, so an old one doesn't read as memory still being short. A claude let through a
   moment ago counts as spent until it shows up in the kernel's figure, so two threads
   started together can't both slip past; `/botstatus` shows the machine's available memory
   and the claudes running

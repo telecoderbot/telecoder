@@ -12,6 +12,7 @@ import * as path from 'path';
 
 const guard = vi.hoisted(() => ({ outcome: { proceed: false, message: '🧠 Dropped.' } }));
 const ran = vi.hoisted(() => [] as string[]);
+let deleteFails = false;
 
 vi.mock('../../src/claude/memory-guard.js', () => ({ guardSpawn: vi.fn(async () => guard.outcome) }));
 vi.mock('../../src/bot/handlers/message/shared.js', () => ({
@@ -28,7 +29,7 @@ vi.mock('../../src/utils/admins.js', () => ({ getAdminIds: () => [1] }));
 
 const { runTurn } = await import('../../src/bot/handlers/message/turn-runner.js');
 const { runUploadTurn, imageAttachment } = await import('../../src/bot/handlers/photo.handler.js');
-const { handleResendCallback, clearKeptMessages, RESEND_LABEL } = await import('../../src/bot/handlers/resend.js');
+const { handleResendCallback, resendKeyboard, clearKeptMessages, RESEND_LABEL } = await import('../../src/bot/handlers/resend.js');
 
 const CHAT = -100123;
 const KEY = `${CHAT}`;
@@ -39,10 +40,11 @@ interface Fake {
   answers: string[];
   edits: string[];
   markupCleared: number;
+  deleted: number;
 }
 
 function fake(fromId: number, data?: string, noticeText = '🧠 Dropped.'): Fake {
-  const f: Fake = { replies: [], answers: [], edits: [], markupCleared: 0 } as unknown as Fake;
+  const f: Fake = { replies: [], answers: [], edits: [], markupCleared: 0, deleted: 0 } as unknown as Fake;
   f.ctx = {
     chat: { id: CHAT, type: 'supergroup' },
     from: { id: fromId },
@@ -51,6 +53,10 @@ function fake(fromId: number, data?: string, noticeText = '🧠 Dropped.'): Fake
     answerCallbackQuery: async (o?: { text?: string }) => { f.answers.push(o?.text ?? ''); },
     editMessageText: async (text: string) => { f.edits.push(text); },
     editMessageReplyMarkup: async () => { f.markupCleared++; },
+    deleteMessage: async () => {
+      if (deleteFails) throw new Error("message can't be deleted");
+      f.deleted++;
+    },
   } as unknown as Context;
   return f;
 }
@@ -67,6 +73,7 @@ async function drop(text: string, from = 7): Promise<string> {
 beforeEach(() => {
   clearKeptMessages();
   ran.length = 0;
+  deleteFails = false;
   guard.outcome = { proceed: false, message: '🧠 Dropped.' };
 });
 
@@ -79,12 +86,33 @@ describe('resending a dropped message', () => {
     const tap = fake(7, data);
     await handleResendCallback(tap.ctx);
     expect(ran).toEqual(['refactor the parser']);
-    expect(tap.edits).toEqual(['🧠 Dropped.\n\n↩️ Sent again.']);
+    expect(tap.deleted).toBe(1); // the guard's notice has nothing left to say
+    expect(tap.edits).toEqual([]);
 
     const again = fake(7, data);
     await handleResendCallback(again.ctx);
     expect(ran).toEqual(['refactor the parser']);
     expect(again.answers[0]).toContain('no longer kept');
+  });
+
+  it('marks the notice as sent again when it cannot be deleted', async () => {
+    const data = await drop('hello');
+    guard.outcome = { proceed: true, message: '' };
+    deleteFails = true;
+    const tap = fake(7, data);
+    await handleResendCallback(tap.ctx);
+    expect(ran).toEqual(['hello']);
+    expect(tap.edits).toEqual(['🧠 Dropped.\n\n↩️ Sent again.']);
+  });
+
+  it('keeps an error it sits under, marked as sent again', async () => {
+    const data = resendKeyboard(KEY, { prompt: 'hello' }, 7).inline_keyboard[0][0].callback_data;
+    guard.outcome = { proceed: true, message: '' };
+    const tap = fake(7, data, '❌ Error: not delivered');
+    await handleResendCallback(tap.ctx);
+    expect(ran).toEqual(['hello']);
+    expect(tap.deleted).toBe(0);
+    expect(tap.edits).toEqual(['❌ Error: not delivered\n\n↩️ Sent again.']);
   });
 
   it('goes through the guard again, which can drop it again with a fresh button', async () => {

@@ -9,7 +9,9 @@
  * the chore this button saves: what went to Claude is kept here, the button
  * carries a short id (callback_data holds 64 bytes), and a tap sends it down
  * the path it came by. That includes the guard, so a machine still short of
- * memory asks again, now with someone there to answer.
+ * memory asks again, now with someone there to answer. The guard's notice is
+ * deleted on the tap, since it has nothing left to say; an error stays, marked
+ * as sent again.
  *
  * An upload is kept as the note it became plus the paths of its images, which
  * stay in the project's uploads folder: a tap re-reads them rather than this
@@ -44,6 +46,8 @@ interface Kept extends Resendable {
   sessionKey: string;
   /** Who sent it. In a group, a bystander's tap shouldn't send someone else's message. */
   senderId?: number;
+  /** Delete the notice on the tap rather than mark it as sent again. */
+  deleteNotice?: boolean;
   createdAt: number;
 }
 
@@ -61,11 +65,16 @@ function prune(): void {
   }
 }
 
-/** Keep `item` for a resend and return the keyboard that offers it. */
-export function resendKeyboard(sessionKey: string, item: Resendable, senderId?: number): ResendKeyboard {
+/** Keep `item` for a resend and return the keyboard that offers it. `deleteNotice` takes the message it sits under away on the tap. */
+export function resendKeyboard(
+  sessionKey: string,
+  item: Resendable,
+  senderId?: number,
+  { deleteNotice = false }: { deleteNotice?: boolean } = {},
+): ResendKeyboard {
   prune();
   const id = randomBytes(6).toString('base64url');
-  store.set(id, { ...item, sessionKey, senderId, createdAt: Date.now() });
+  store.set(id, { ...item, sessionKey, senderId, deleteNotice, createdAt: Date.now() });
   return { inline_keyboard: [[{ text: RESEND_LABEL, callback_data: `${PREFIX}${id}` }]] };
 }
 
@@ -100,14 +109,9 @@ export async function handleResendCallback(ctx: Context): Promise<void> {
   const { sessionKey, prompt } = entry;
 
   await ctx.answerCallbackQuery({ text: 'Sending…' }).catch(() => {});
-  const notice = ctx.callbackQuery?.message && 'text' in ctx.callbackQuery.message ? ctx.callbackQuery.message.text : undefined;
-  try {
-    // The edit takes the button down with it, so the message can't go twice.
-    if (notice) await ctx.editMessageText(`${notice}\n\n↩️ Sent again.`);
-    else await ctx.editMessageReplyMarkup({ reply_markup: undefined });
-  } catch {
-    await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
-  }
+  // Either way the button goes with it, so the message can't go twice.
+  const deleted = entry.deleteNotice === true && await ctx.deleteMessage().then(() => true, () => false);
+  if (!deleted) await markSentAgain(ctx);
 
   // Lazy: the turn runner and the upload path import this file.
   const { requireSession, runQueuedTurn } = await import('./message/shared.js');
@@ -127,4 +131,15 @@ export async function handleResendCallback(ctx: Context): Promise<void> {
   }
   const { runTurn } = await import('./message/turn-runner.js');
   await runQueuedTurn(ctx, sessionKey, prompt, 'Resend', () => runTurn(ctx, sessionKey, prompt));
+}
+
+async function markSentAgain(ctx: Context): Promise<void> {
+  const message = ctx.callbackQuery?.message;
+  const notice = message && 'text' in message ? message.text : undefined;
+  try {
+    if (notice) await ctx.editMessageText(`${notice}\n\n↩️ Sent again.`);
+    else await ctx.editMessageReplyMarkup({ reply_markup: undefined });
+  } catch {
+    await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+  }
 }

@@ -18,6 +18,8 @@ const fake = vi.hoisted(() => ({
   asked: [] as string[][],
   sent: [] as string[],
   edited: [] as string[],
+  deleted: [] as number[],
+  deleteFails: false,
   withdrawn: 0,
 }));
 
@@ -50,7 +52,6 @@ vi.mock('../../src/claude/pty-idle-reaper.js', () => ({
 
 vi.mock('../../src/claude/ask-user.js', () => ({
   questionTimeoutMs: () => 600_000,
-  closeExpiredQuestion: async () => {},
   withdrawPendingQuestion: () => { fake.withdrawn++; },
   createPendingQuestion: (labels: string[]) => {
     fake.asked.push(labels);
@@ -83,6 +84,11 @@ function ctx() {
         return true;
       },
       editMessageReplyMarkup: async () => true,
+      deleteMessage: async (_chat: number, id: number) => {
+        if (fake.deleteFails) throw new Error("message can't be deleted");
+        fake.deleted.push(id);
+        return true;
+      },
     },
   } as never;
 }
@@ -106,6 +112,8 @@ beforeEach(() => {
   fake.asked = [];
   fake.sent = [];
   fake.edited = [];
+  fake.deleted = [];
+  fake.deleteFails = false;
   fake.withdrawn = 0;
   (config as { MEMORY_GUARD_MIN_AVAILABLE_MB: number | 'auto' }).MEMORY_GUARD_MIN_AVAILABLE_MB = 1024;
   (config as { MEMORY_GUARD_MAX_SWAP_USED_MB: number }).MEMORY_GUARD_MAX_SWAP_USED_MB = 0;
@@ -150,8 +158,23 @@ describe('guardSpawn', () => {
     expect(fake.asked).toEqual([[START, CHECK, WAIT, DROP]]);
     expect(fake.sent[0]).toContain('700 MB available of 7,751 MB');
     expect(fake.sent[0]).toContain('1 other Claude is running: 1 busy.');
-    // The exchange is closed by the guard, not the tap handler.
+    // Settled, so the guard takes the question out of the chat.
+    expect(fake.deleted).toEqual([7]);
+    expect(fake.edited).toEqual([]);
+  });
+
+  it('closes a question it cannot delete in place, saying how it ended', async () => {
+    fake.availableMB = [700];
+    fake.deleteFails = true;
+    fake.answer = 0;
+    expect((await guardSpawn(ctx(), KEY)).proceed).toBe(true);
     expect(fake.edited).toEqual([expect.stringContaining(`✅ Answered: ${START}`)]);
+
+    fake.edited = [];
+    fake.answer = null;
+    clearStartingClaudes();
+    expect((await guardSpawn(ctx(), KEY)).proceed).toBe(false);
+    expect(fake.edited).toEqual([expect.stringContaining('⏱️ No answer within 10 min, so the message was dropped.')]);
   });
 
   it('offers to end the longest-idle claude when one exists, and does so', async () => {
@@ -172,12 +195,14 @@ describe('guardSpawn', () => {
     fake.answer = 3;
     const dropped = await guardSpawn(ctx(), KEY);
     expect(dropped.proceed).toBe(false);
-    expect(dropped.message).toContain('Dropped');
+    expect(dropped.message).toBe('🧠 Memory was tight, so that message was dropped.');
+    expect(fake.deleted).toEqual([7]);
 
     fake.answer = null;
     const expired = await guardSpawn(ctx(), KEY);
     expect(expired.proceed).toBe(false);
     expect(expired.message).toContain('nobody answered in 10 min');
+    expect(fake.deleted).toEqual([7, 7]);
   });
 
   it('"Check again" re-asks over the same message with fresh numbers, and starts once it fits', async () => {
@@ -189,7 +214,8 @@ describe('guardSpawn', () => {
     expect(fake.reapCalls).toEqual([300_000, 300_000, 300_000]);
     expect(fake.edited[0]).toContain('900 MB available of 7,751 MB');
     expect(fake.asked[1]).toContain(START); // the re-ask keeps the full keyboard
-    expect(fake.edited[1]).toContain('✅ Checked again: it fits now, so Claude is starting.');
+    expect(fake.edited).toHaveLength(1);
+    expect(fake.deleted).toEqual([7]);
   });
 
   it('"Wait for room" checks on a timer, reaping each time, and starts the moment it fits', async () => {
@@ -210,7 +236,8 @@ describe('guardSpawn', () => {
       await vi.advanceTimersByTimeAsync(WAIT_POLL_MS);
       expect((await outcome).proceed).toBe(true);
       expect(fake.reapCalls).toHaveLength(3);
-      expect(fake.edited[2]).toContain('✅ Room came free after 1 min, so Claude is starting.');
+      expect(fake.edited).toHaveLength(2);
+      expect(fake.deleted).toEqual([7]);
       expect(fake.withdrawn).toBe(1);
     } finally {
       vi.useRealTimers();
@@ -221,7 +248,7 @@ describe('guardSpawn', () => {
     fake.availableMB = [700];
     fake.answers = [2, 0]; // Wait for room, then Start anyway
     expect((await guardSpawn(ctx(), KEY)).proceed).toBe(true);
-    expect(fake.edited.at(-1)).toContain(`✅ Answered: ${START}`);
+    expect(fake.deleted).toEqual([7]);
   });
 
   it('a wait that runs out asks again instead of dropping, and says it waited', async () => {
@@ -232,7 +259,7 @@ describe('guardSpawn', () => {
     expect(fake.asked).toHaveLength(3);
     expect(fake.edited[1]).toContain("Memory is tight");
     expect(fake.edited[1]).toContain("Waited 10 min for room and it didn't come.");
-    expect(fake.edited[2]).toContain(`✅ Answered: ${DROP}`);
+    expect(fake.deleted).toEqual([7]);
   });
 
   it('starts anyway when there is no chat to ask', async () => {

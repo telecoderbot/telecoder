@@ -37,7 +37,7 @@ export async function runTurn(ctx: Context, sessionKey: string, message: string)
 export async function guardTurn(ctx: Context, sessionKey: string, resend: Resendable): Promise<boolean> {
   const guard = await guardSpawn(ctx, sessionKey);
   if (guard.proceed) return true;
-  await ctx.reply(guard.message, { reply_markup: resendKeyboard(sessionKey, resend, ctx.from?.id) });
+  await ctx.reply(guard.message, { reply_markup: resendKeyboard(sessionKey, resend, ctx.from?.id, { deleteNotice: true }) });
   return false;
 }
 

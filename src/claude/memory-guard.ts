@@ -33,7 +33,7 @@ import { config } from '../config.js';
 import { readMemory, type MemoryReading } from '../utils/memory-pressure.js';
 import { getPtyProvider } from '../providers/claude-provider.js';
 import { endIdlePtySessions, sessionHasWork } from './pty-idle-reaper.js';
-import { closeExpiredQuestion, createPendingQuestion, questionTimeoutMs, withdrawPendingQuestion } from './ask-user.js';
+import { createPendingQuestion, questionTimeoutMs, withdrawPendingQuestion } from './ask-user.js';
 import { getAdminIds } from '../utils/admins.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { EntityText } from '../telegram/entities.js';
@@ -194,7 +194,7 @@ function surveyOthers(): OtherClaudes {
   return { busy, idle };
 }
 
-type QuestionApi = Pick<Api, 'sendMessage' | 'editMessageText' | 'editMessageReplyMarkup'>;
+type QuestionApi = Pick<Api, 'sendMessage' | 'editMessageText' | 'editMessageReplyMarkup' | 'deleteMessage'>;
 type Shown = ReturnType<EntityText['build']>;
 type Keyboard = { text: string; callback_data: string }[][];
 
@@ -204,6 +204,10 @@ type Keyboard = { text: string; callback_data: string }[][];
  * the question over it with fresh numbers, so a chat that asks three times
  * doesn't get three questions. The question is registered with `ownerCloses`,
  * so a tap only resolves it and the message stays this function's to edit.
+ *
+ * Once it's settled the message is deleted: its heading says memory is tight
+ * and its figures are a moment's, so left in the chat it reads as current long
+ * after it stopped being true. A drop is told by the caller's own notice.
  */
 async function askChat(ctx: Context, sessionKey: string, mem: MemoryReading, starting: number): Promise<SpawnGuardOutcome> {
   const { chatId, threadId } = parseSessionKey(sessionKey);
@@ -243,7 +247,7 @@ async function askChat(ctx: Context, sessionKey: string, mem: MemoryReading, sta
 
     const answer = await promise;
     if (answer === null) {
-      await closeExpiredQuestion(api, sent, shown.text, `No answer within ${timeoutMin} min, so the message was dropped.`, shown.entities);
+      await removeQuestion(api, sent, shown, `⏱️ No answer within ${timeoutMin} min, so the message was dropped.`);
       return { proceed: false, message: `🧠 Memory was tight and nobody answered in ${timeoutMin} min, so that message was dropped.` };
     }
     let chosen = labels[answer.index];
@@ -251,7 +255,7 @@ async function askChat(ctx: Context, sessionKey: string, mem: MemoryReading, sta
     if (chosen === CHECK) {
       const room = await roomAfterReap(sessionKey, mem);
       if (room.fits) {
-        await closeQuestion(api, sent, shown, '✅ Checked again: it fits now, so Claude is starting.');
+        await removeQuestion(api, sent, shown, '✅ Checked again: it fits now, so Claude is starting.');
         return noteSpawn(sessionKey);
       }
       ({ mem, starting } = room);
@@ -265,7 +269,7 @@ async function askChat(ctx: Context, sessionKey: string, mem: MemoryReading, sta
       shown = waited.shown;
       if (waited.kind === 'fits') {
         console.log(`[MemoryGuard] room came free after ${formatIdle(waited.waitedMs)}; starting ${sessionKey}`);
-        await closeQuestion(api, sent, shown, `✅ Room came free after ${formatIdle(waited.waitedMs)}, so Claude is starting.`);
+        await removeQuestion(api, sent, shown, `✅ Room came free after ${formatIdle(waited.waitedMs)}, so Claude is starting.`);
         return noteSpawn(sessionKey);
       }
       if (waited.kind === 'timeout') {
@@ -277,11 +281,11 @@ async function askChat(ctx: Context, sessionKey: string, mem: MemoryReading, sta
     }
 
     if (chosen === START) {
-      await closeQuestion(api, sent, shown, `✅ Answered: ${START}`);
+      await removeQuestion(api, sent, shown, `✅ Answered: ${START}`);
       return noteSpawn(sessionKey);
     }
     if (chosen === END_IDLE) {
-      await closeQuestion(api, sent, shown, `✅ Answered: ${END_IDLE}`);
+      await removeQuestion(api, sent, shown, `✅ Answered: ${END_IDLE}`);
       const ended = getPtyProvider().endLongestIdleSession(sessionHasWork);
       if (ended) {
         console.log(`[MemoryGuard] ended ${ended} on request before starting ${sessionKey}`);
@@ -291,8 +295,8 @@ async function askChat(ctx: Context, sessionKey: string, mem: MemoryReading, sta
       console.log(`[MemoryGuard] nothing idle left to end; starting ${sessionKey} anyway`);
       return noteSpawn(sessionKey);
     }
-    await closeQuestion(api, sent, shown, `✅ Answered: ${DROP}`);
-    return { proceed: false, message: '🧠 Dropped.' };
+    await removeQuestion(api, sent, shown, `✅ Answered: ${DROP}`);
+    return { proceed: false, message: '🧠 Memory was tight, so that message was dropped.' };
   }
 }
 
@@ -370,8 +374,18 @@ async function showQuestion(api: QuestionApi, sent: Message.TextMessage, shown: 
   }
 }
 
-/** Close the exchange: the footer says how it ended, and the keyboard comes down. Same fallbacks as ask-user's closeExpiredQuestion. */
-async function closeQuestion(api: QuestionApi, sent: Message.TextMessage, shown: Shown, footer: string): Promise<void> {
+/**
+ * Take the settled question out of the chat. One that can't be deleted is
+ * closed in place instead: the footer says how it ended, and the keyboard
+ * comes down.
+ */
+async function removeQuestion(api: QuestionApi, sent: Message.TextMessage, shown: Shown, footer: string): Promise<void> {
+  try {
+    await api.deleteMessage(sent.chat.id, sent.message_id);
+    return;
+  } catch (err) {
+    console.warn('[MemoryGuard] could not delete the question:', err instanceof Error ? err.message : err);
+  }
   try {
     await api.editMessageText(sent.chat.id, sent.message_id, `${shown.text}\n\n${footer}`, { entities: shown.entities });
     return;
