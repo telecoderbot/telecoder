@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect, vi, afterAll, beforeEach } from 'vitest';
-import type { Bot, Context } from 'grammy';
+import { GrammyError, type Bot, type Context } from 'grammy';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -29,6 +29,7 @@ const { getReloadMarkerPath } = await import('../../src/config.js');
 const { sessionManager } = await import('../../src/claude/session-manager.js');
 const { autoResumeAfterReload } = await import('../../src/startup/auto-resume.js');
 const { notifyRestartComplete } = await import('../../src/startup/notices.js');
+const { forgetThread } = await import('../../src/bot/deleted-threads.js');
 const { handleBotStatus } = await import('../../src/bot/handlers/command/admin.js');
 
 /** A subject with what markdown would read as formatting. */
@@ -102,6 +103,58 @@ describe('the restart confirmation', () => {
     await notifyRestartComplete(bot, new Set());
 
     expect(sentTexts()).toEqual(['✅ TeleCoder restarted and is ready.']);
+  });
+
+  describe('when the last used thread was deleted', () => {
+    const threads = () => sendMessage.mock.calls.map((call) => (call[2] as { message_thread_id?: number }).message_thread_id);
+
+    /** Used in this order, so the last one is the most recent. */
+    async function usedThreads(...ids: number[]): Promise<void> {
+      for (const id of ids) {
+        recentChat(`1:${id}`);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    }
+
+    it('goes to the next most recent one when Telegram says so', async () => {
+      await usedThreads(11, 12);
+      sendMessage.mockRejectedValueOnce(new GrammyError(
+        'failed', { ok: false, error_code: 400, description: 'Bad Request: message thread not found' }, 'sendMessage', {},
+      ));
+
+      await notifyRestartComplete(bot, new Set());
+
+      expect(threads()).toEqual([12, 11]);
+    });
+
+    it("doesn't try one the bot knows is gone", async () => {
+      await usedThreads(13, 14);
+      await forgetThread(bot.api, '1:14', 'test');
+      sendMessage.mockClear();
+
+      await notifyRestartComplete(bot, new Set());
+
+      expect(threads()).toEqual([13]);
+    });
+
+    it('stays quiet when the next one already got the recap', async () => {
+      await usedThreads(15, 16);
+      await forgetThread(bot.api, '1:16', 'test');
+      sendMessage.mockClear();
+
+      await notifyRestartComplete(bot, new Set(['1:15']));
+
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('gives up on any other error', async () => {
+      await usedThreads(17, 18);
+      sendMessage.mockRejectedValueOnce(new Error('Request timed out'));
+
+      await notifyRestartComplete(bot, new Set());
+
+      expect(threads()).toEqual([18]);
+    });
   });
 });
 

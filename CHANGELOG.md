@@ -35,6 +35,9 @@ reasoning — the commit bodies are the long form, this is the index.
   When a subagent ran a command in the background, or one of its commands was
   moved there for taking too long, the status line and `/tasks` kept counting it
   after it had ended, and the thread's `claude` was never closed for being idle.
+- **"Restarted and is ready" arrives when the last used thread was deleted.** It
+  was sent to that thread all the same, and lost. It now goes to the most
+  recently used thread that still exists.
 
 ## [1.5.0] — 2026-12-20
 
