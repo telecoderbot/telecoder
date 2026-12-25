@@ -110,6 +110,12 @@ interface ArmedTask {
   startedAt: number;
   /** See TaskState.claudeTaskId. */
   claudeTaskId?: string;
+  /**
+   * The subagent that started it, by claude's id for the agent; unset for a
+   * task of the chat's own claude. How such a task ends is told to the
+   * subagent, not in this log's turns: see retireAgentsTask.
+   */
+  agentId?: string;
 }
 
 interface TaskNotification {
@@ -340,7 +346,7 @@ export function watchForWakeup(sessionKey: string, cwd: string, claudeSessionId:
  * Idempotent — multiple async tool calls in one session share one watcher.
  *
  * `startedAt` is for a task that was already running when it was armed — see
- * movedToBackground.
+ * movedToBackground. `agentId` is the subagent that started it, if one did.
  */
 export function onAsyncToolArmed(
   kind: AsyncToolKind,
@@ -351,6 +357,7 @@ export function onAsyncToolArmed(
   toolUseId?: string,
   startedAt = Date.now(),
   command?: string,
+  agentId?: string,
 ): void {
   const state = watchedState(sessionKey, cwd, claudeSessionId, true);
   // Register before the Telegram round-trip, not after it. These entries are
@@ -366,6 +373,7 @@ export function onAsyncToolArmed(
       kind,
       description,
       startedAt,
+      ...(agentId !== undefined ? { agentId } : {}),
     });
     taskTracker.start(sessionKey, {
       taskId: toolUseId,
@@ -407,13 +415,7 @@ export function onTaskStopped(sessionKey: string, claudeTaskId: string): boolean
   const entry = [...state.armedTasks].find(([, armed]) => armed.claudeTaskId === claudeTaskId);
   if (!entry) return false;
   const [toolUseId, armed] = entry;
-  state.armedTasks.delete(toolUseId);
-  taskTracker.remove(sessionKey, toolUseId);
-  noteTaskFinished(
-    sessionKey,
-    toolUseId,
-    { kind: armed.kind, description: armed.description, status: 'stopped', elapsedMs: Date.now() - armed.startedAt },
-  );
+  retireTask(state, toolUseId, armed, 'stopped');
   return true;
 }
 
@@ -435,6 +437,39 @@ export function subagentOutcome(toolResponse: unknown): 'running' | string {
 }
 
 /**
+ * Retire what a subagent left running when it was stopped, or when the call
+ * claude waited on it with returned: its tasks end with it, and nothing in any
+ * log says so (2.1.358). An agent that went on in the background and finished
+ * is another matter: its tasks can outlive its report, and each still gets a
+ * notice of its own.
+ */
+export function onSubagentGone(sessionKey: string, agentId: string): void {
+  const state = states.get(sessionKey);
+  if (!state || !agentId) return;
+  for (const [toolUseId, armed] of [...state.armedTasks]) {
+    if (armed.agentId === agentId) retireTask(state, toolUseId, armed, 'stopped');
+  }
+}
+
+/** Take a task that is over off every list, and record on the card how it ended. */
+function retireTask(
+  state: MonitorState,
+  toolUseId: string,
+  armed: ArmedTask,
+  status: string,
+  attention?: Parameters<typeof noteTaskFinished>[3],
+): void {
+  state.armedTasks.delete(toolUseId);
+  taskTracker.remove(state.sessionKey, toolUseId);
+  noteTaskFinished(
+    state.sessionKey,
+    toolUseId,
+    { kind: armed.kind, description: armed.description, status, elapsedMs: Date.now() - armed.startedAt },
+    attention,
+  );
+}
+
+/**
  * An async tool's call returned with the task already over: a subagent claude
  * waited on, or one whose call failed. Retire it as the completion path would
  * have. No notification: it ended inside the turn, which reports it itself.
@@ -445,13 +480,7 @@ export function onAsyncToolReturned(sessionKey: string, toolUseId: string, statu
   const state = states.get(sessionKey);
   const armed = state?.armedTasks.get(toolUseId);
   if (!state || !armed) return false;
-  state.armedTasks.delete(toolUseId);
-  taskTracker.remove(sessionKey, toolUseId);
-  noteTaskFinished(
-    sessionKey,
-    toolUseId,
-    { kind: armed.kind, description: armed.description, status, elapsedMs: Date.now() - armed.startedAt },
-  );
+  retireTask(state, toolUseId, armed, status);
   return true;
 }
 
@@ -860,6 +889,8 @@ function handleChange(state: MonitorState, closes = true): void {
       // reply to it belongs to the turn that absorbed it.
       const notif = parseAbsorbedNotification(typed.attachment);
       if (notif) handleTerminalNotification(state, notif);
+    } else if (typed.type === 'queue-operation') {
+      retireAgentsTask(state, typed.content);
     } else if (typed.type === 'assistant') {
       // Assistant text during an active turn belongs to the turn pipeline.
       if (state.inTurn) continue;
@@ -999,23 +1030,35 @@ function handleTerminalNotification(
   const toolUseId = armedToolUseId(state, notif);
   const armed = toolUseId ? state.armedTasks.get(toolUseId) : undefined;
   if (!toolUseId || !armed) return false;
-  state.armedTasks.delete(toolUseId);
-  // Retire the tracker entry before any chat I/O. /tasks filters to
-  // running/pending, so dropping it outright is equivalent to recording a
-  // terminal status.
-  taskTracker.remove(state.sessionKey, toolUseId);
 
   const elapsedMs = Date.now() - armed.startedAt;
   const isError = notif.status === 'failed' || notif.status === 'killed';
   const longRunning = elapsedMs >= config.NOTIFICATION_THRESHOLD_SECONDS * 1000;
 
-  noteTaskFinished(
-    state.sessionKey,
-    toolUseId,
-    { kind: armed.kind, description: armed.description, status: notif.status, elapsedMs },
-    { notify: isError || longRunning, urgent: isError },
-  );
+  retireTask(state, toolUseId, armed, notif.status, { notify: isError || longRunning, urgent: isError });
+  // A subagent that was stopped took its own tasks with it.
+  if (armed.kind === 'subagent' && notif.status === 'killed') onSubagentGone(state.sessionKey, notif.taskId);
   return true;
+}
+
+/**
+ * Retire a subagent's own background task, from claude's record of queueing
+ * the notice. The notice goes to the subagent and lands in its log, so this
+ * record is all the session's log has of it: unread, the task stayed "running"
+ * for good (2026-12-25, commands four subagents had run).
+ *
+ * Only for a subagent's task. One of the chat's own claude is queued the same
+ * way, and is retired when the notice reaches a turn. Without a ping: what the
+ * command came to is the subagent's to deal with, and its report's to tell.
+ */
+function retireAgentsTask(state: MonitorState, content: unknown): void {
+  if (typeof content !== 'string') return;
+  const notif = parseTaskNotification({ message: { content } });
+  if (!notif?.status) return;
+  const toolUseId = armedToolUseId(state, notif);
+  const armed = toolUseId ? state.armedTasks.get(toolUseId) : undefined;
+  if (!toolUseId || armed?.agentId === undefined) return;
+  retireTask(state, toolUseId, armed, notif.status);
 }
 
 /**

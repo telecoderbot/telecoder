@@ -18,6 +18,9 @@
  *    through _cleanupSession, so its tasks counted as running for good: the
  *    respawn reports them stopped by task id, and the relay knows them only by
  *    tool-use id.
+ *  - A command a subagent runs in the background was counted like one of the
+ *    chat's own, but its notice goes to the subagent, so nothing here ever
+ *    retired it (2026-12-25).
  */
 
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
@@ -339,6 +342,86 @@ describe('a background task claude stops', () => {
 
     postToolUse('toolu_20', { task_id: 'someone-elses' }, {}, 'TaskStop');
     expect(taskTracker.getBackgroundedCount(KEY)).toBe(1);
+  });
+});
+
+describe("a subagent's own background command", () => {
+  const AGENT = 'a27f558c2825003d4';
+  const COMMAND = { command: 'npm run build', description: 'Build it', run_in_background: true };
+
+  /** The PreToolUse hook of a call in our turn; with `agentId`, of one the subagent makes. */
+  async function preToolUse(toolUseId: string, toolName: string, toolInput: Record<string, unknown>, agentId?: string): Promise<void> {
+    await fake.hooks.get('/hook/preToolUse')!(
+      { sessionKey: KEY, options: {} },
+      { session_id: SESSION_ID, tool_name: toolName, tool_input: toolInput, tool_use_id: toolUseId, ...(agentId ? { agent_id: agentId } : {}) },
+    );
+  }
+
+  const notice = (taskId: string, toolUseId: string, status: string) =>
+    `<task-notification>\n<task-id>${taskId}</task-id>\n<tool-use-id>${toolUseId}</tool-use-id>\n<status>${status}</status>\n<summary>over</summary>\n</task-notification>`;
+
+  /** The queue's record of a notice, all a session's log has of one that goes to a subagent. */
+  function appendQueued(content: string, operation = 'enqueue'): void {
+    fs.appendFileSync(logPath(), JSON.stringify({ type: 'queue-operation', operation, sessionId: SESSION_ID, content }) + '\n');
+  }
+
+  const running = () => taskTracker.getTasks(KEY).map((task) => task.id);
+
+  it('stops counting when its notice is queued for the subagent', async () => {
+    seedLog();
+    await preToolUse('toolu_agent', 'Agent', { description: 'Split the pages' });
+    await preToolUse('toolu_cmd', 'Bash', COMMAND, AGENT);
+    expect(running()).toEqual(['toolu_agent', 'toolu_cmd']);
+
+    appendQueued(notice('b3nwytass', 'toolu_cmd', 'completed'));
+    appendQueued(notice('b3nwytass', 'toolu_cmd', 'completed'), 'remove');
+    markTurnEnd(KEY);
+    expect(running()).toEqual(['toolu_agent']);
+  });
+
+  it('stops counting one moved to the background at the cap', () => {
+    seedLog();
+    fake.hooks.get('/hook/postToolUse')!({ sessionKey: KEY, options: {} }, {
+      session_id: SESSION_ID, tool_name: 'Bash', tool_input: SMOKE_TEST, tool_use_id: 'toolu_cap',
+      tool_response: MOVED_TO_BACKGROUND, agent_id: AGENT,
+    });
+    expect(running()).toEqual(['toolu_cap']);
+
+    appendQueued(notice('bqf7xbwkd', 'toolu_cap', 'completed'));
+    markTurnEnd(KEY);
+    expect(running()).toEqual([]);
+  });
+
+  it("leaves a task of the chat's own claude to the notice its turn gets", async () => {
+    seedLog();
+    await preToolUse('toolu_own', 'Bash', COMMAND);
+    appendQueued(notice('b1', 'toolu_own', 'completed'));
+    markTurnEnd(KEY);
+    expect(running()).toEqual(['toolu_own']);
+  });
+
+  it('goes with a subagent that is stopped, and outlives one that reports', async () => {
+    seedLog();
+    await preToolUse('toolu_agent', 'Agent', { description: 'Split the pages' });
+    await preToolUse('toolu_cmd', 'Bash', COMMAND, AGENT);
+    await preToolUse('toolu_other', 'Bash', COMMAND, 'a42c2f89b3a72d037');
+    await preToolUse('toolu_agent2', 'Agent', { description: 'Split the rest' });
+
+    const append = (prompt: string) => fs.appendFileSync(logPath(), JSON.stringify({
+      type: 'attachment', attachment: { type: 'queued_command', prompt, origin: { kind: 'task-notification' } },
+    }) + '\n');
+    append(notice('a42c2f89b3a72d037', 'toolu_agent2', 'completed'));
+    append(notice(AGENT, 'toolu_agent', 'killed'));
+    markTurnEnd(KEY);
+    expect(running()).toEqual(['toolu_other']);
+  });
+
+  it('goes with a subagent claude waited on, once the call returns', async () => {
+    seedLog();
+    await preToolUse('toolu_agent', 'Agent', { description: 'Split the pages' });
+    await preToolUse('toolu_cmd', 'Bash', COMMAND, AGENT);
+    postToolUse('toolu_agent', { description: 'Split the pages' }, { status: 'completed', agentId: AGENT }, 'Agent');
+    expect(running()).toEqual([]);
   });
 });
 

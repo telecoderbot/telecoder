@@ -24,6 +24,10 @@ reasoning — the commit bodies are the long form, this is the index.
   sorted by the wrong times, and the recap after a restart left threads out.
   Every message counts again, and the last prompt and reply are kept with it. A
   thread not used since then keeps its old time until its next message.
+- **A subagent's own background command no longer stays "running" for good.**
+  When a subagent ran a command in the background, or one of its commands was
+  moved there for taking too long, the status line and `/tasks` kept counting it
+  after it had ended, and the thread's `claude` was never closed for being idle.
 
 ## [1.5.0] — 2026-12-20
 

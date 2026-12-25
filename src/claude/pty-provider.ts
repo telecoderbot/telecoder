@@ -39,7 +39,7 @@ import {
 // MCP subprocess back to bot-side state (Telegram API, session topic, …).
 import './mcp-bridge.js';
 import { noteSessionCrons, forgetWakeups, restoreWakeups, wakeupsToKeep } from './session-wakeups.js';
-import { onAsyncToolArmed, watchForWakeup, markTurnStart, markTurnEnd, markSelfTurnInterrupted, teardown as teardownMonitorRelay, keepRelay, restoreRelay, suspendRelays, whenRepliesSent, relayPushNotification, classifyAsyncTool, movedToBackground, noteClaudeTaskId, onTaskStopped, onAsyncToolReturned, subagentOutcome, type AsyncToolKind } from './monitor-relay.js';
+import { onAsyncToolArmed, watchForWakeup, markTurnStart, markTurnEnd, markSelfTurnInterrupted, teardown as teardownMonitorRelay, keepRelay, restoreRelay, suspendRelays, whenRepliesSent, relayPushNotification, classifyAsyncTool, movedToBackground, noteClaudeTaskId, onTaskStopped, onAsyncToolReturned, onSubagentGone, subagentOutcome, type AsyncToolKind } from './monitor-relay.js';
 import { isSubagentTool } from './subagent-tools.js';
 import { relayUpdateBanner, scrapeUpdateBanner } from './update-banner-relay.js';
 import { gateToolCall, isPermissionGateEnabled, ALLOW_MARKER, DENY_MARKER_START, DENY_MARKER_END } from './permission-gate.js';
@@ -3537,9 +3537,10 @@ function armAsyncTool(
   turn: ActiveTurn,
   kind: AsyncToolKind,
   toolInput: Record<string, unknown>,
-  toolUseId: unknown,
+  body: Record<string, unknown>,
   startedAt?: number,
 ): void {
+  const toolUseId = body.tool_use_id;
   const session = sessionManager.getSession(turn.sessionKey);
   if (!session?.claudeSessionId) return;
   const description = String(
@@ -3563,6 +3564,8 @@ function armAsyncTool(
     typeof toolUseId === 'string' && toolUseId ? toolUseId : undefined,
     startedAt,
     typeof toolInput.command === 'string' ? toolInput.command : undefined,
+    // Set on the hooks of a subagent's calls only.
+    typeof body.agent_id === 'string' && body.agent_id ? body.agent_id : undefined,
   );
 }
 
@@ -3609,7 +3612,7 @@ registerIpcHandler('/hook/preToolUse', async (turn, body) => {
       // still get routed to Telegram, and register the task with the tracker
       // behind /tasks. See classifyAsyncTool for which tools qualify.
       const asyncKind = classifyAsyncTool(toolName, toolInput);
-      if (asyncKind) armAsyncTool(turn, asyncKind, toolInput, body.tool_use_id);
+      if (asyncKind) armAsyncTool(turn, asyncKind, toolInput, body);
 
       // PushNotification: claude's "ping the user" tool. The native impl fires
       // an OS-level notification on the bot host (no real user there); for us
@@ -3664,7 +3667,7 @@ registerIpcHandler('/hook/postToolUse', (turn, body) => {
   turn.toolStartedAt?.delete(toolUseId);
   if (!turn.selfStarted && movedToBackground(toolName, toolInput, body.tool_response)) {
     const ranForMs = Number((body.tool_response as { timedOutAfterMs?: unknown }).timedOutAfterMs) || 0;
-    armAsyncTool(turn, 'bash_background', toolInput, body.tool_use_id, ranForMs > 0 ? Date.now() - ranForMs : startedAt ?? Date.now());
+    armAsyncTool(turn, 'bash_background', toolInput, body, ranForMs > 0 ? Date.now() - ranForMs : startedAt ?? Date.now());
   }
   // A backgrounded Bash call's response carries claude's own id for the task,
   // and so does a Monitor's: a later TaskStop names the task by it, and so
@@ -3688,7 +3691,10 @@ registerIpcHandler('/hook/postToolUse', (turn, body) => {
   // task-notification follows: retire it here, or it reads "running" for good.
   if (isSubagentTool(toolName) && toolUseId) {
     const outcome = subagentOutcome(body.tool_response);
-    if (outcome !== 'running') onAsyncToolReturned(turn.sessionKey, toolUseId, outcome);
+    if (outcome !== 'running') {
+      onAsyncToolReturned(turn.sessionKey, toolUseId, outcome);
+      onSubagentGone(turn.sessionKey, String((body.tool_response as { agentId?: unknown }).agentId ?? ''));
+    }
   }
   // Claude stopped a task: no task-notification follows, so retire it here.
   if (toolName === 'TaskStop') {
