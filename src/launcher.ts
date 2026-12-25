@@ -35,6 +35,7 @@ import { configFile } from './utils/config-home.js';
 import { PACKAGE_ROOT, isCheckout } from './utils/install-mode.js';
 import { startClaudeHost } from './host/host-process.js';
 import { EXIT_CONFIG, EXIT_TELEGRAM_UNAVAILABLE, configErrorExitCode } from './utils/exit-codes.js';
+import { RESTART_EXIT_CODE } from './utils/systemd.js';
 
 const projectRoot = PACKAGE_ROOT;
 
@@ -181,8 +182,15 @@ const claudeHost = /^(off|false|0|no)$/i.test(process.env.CLAUDE_HOST ?? '')
   : startClaudeHost(claudeHostEntry, getStateDir());
 
 /** Exit once every claude has ended: a launcher started right after this one would resume the same conversations. */
-async function exitLauncher(code: number): Promise<never> {
+async function exitLauncher(code: number): Promise<void> {
   await claudeHost?.stop();
+  // A stop from outside is followed by a SIGKILL when it takes too long. A full
+  // restart has nobody to send one, and a wedged worker blocks a plain exit.
+  if (code === RESTART_EXIT_CODE && workers.size > 0) {
+    console.error(`[Launcher] ${[...workers.keys()].join(', ')} would not exit, killing the launcher to restart it`);
+    hardExit();
+    return;
+  }
   process.exit(code);
 }
 
@@ -207,6 +215,8 @@ const respawning = new Set<string>();
 // Set once a shutdown signal arrives. Workers exiting after that are supposed
 // to be gone, so nothing should respawn them.
 let shuttingDown = false;
+// What to exit with once they are: RESTART_EXIT_CODE for /botrestart full.
+let stopExitCode = 0;
 // When the heartbeat monitor last caught its own event loop running late —
 // proof the host froze. Both the monitor and the wedged-worker escalation
 // consult it before concluding a worker is at fault.
@@ -354,6 +364,12 @@ interface WorkerMessage {
 // ---------------------------------------------------------------------------
 
 const prefsRelay = new PrefsRelay();
+
+// The same bookkeeping for /botrestart full, which asks every bot what a full
+// restart would cut off: each answers 'applied', with the work as its reason.
+const workSurvey = new PrefsRelay();
+// Shorter than the asking bot waits for the summary.
+const WORK_SURVEY_TIMEOUT_MS = 2500;
 
 // Shorter than the requesting worker's own timeout, so a silent sibling costs
 // it a partial answer rather than no answer at all.
@@ -680,7 +696,29 @@ function spawnWorker(inst: ResolvedInstance): Worker {
       if (stale) {
         console.warn(`[Launcher] ${inst.name} rebuilt the launcher's own code — this process keeps running the copy it started with until it is restarted`);
       }
-      worker.postMessage({ type: 'launcher_stale_result', stale });
+      // `fullRestart`: this launcher knows /botrestart full, so the bot can name it.
+      worker.postMessage({ type: 'launcher_stale_result', stale, fullRestart: true });
+    } else if (msg?.type === 'full_restart_check') {
+      const requestId = msg.requestId;
+      if (!requestId) return;
+      const names = [...workers.keys()];
+      const listening = names.filter((name) => readyWorkers.has(name));
+      workSurvey.begin(requestId, {
+        awaiting: listening,
+        unreachable: names.filter((name) => !readyWorkers.has(name)),
+        timeoutMs: WORK_SURVEY_TIMEOUT_MS,
+        onSettle: ({ applied, unreachable }) => {
+          const busy = applied.flatMap(({ name, reason }) => (reason ? [{ name, detail: reason }] : []));
+          worker.postMessage({ type: 'full_restart_check_result', requestId, busy, unanswered: unreachable });
+        },
+      });
+      for (const name of listening) workers.get(name)?.postMessage({ type: 'work_query', requestId });
+    } else if (msg?.type === 'work_report') {
+      if (msg.requestId) workSurvey.record(msg.requestId, { name: inst.name, status: 'applied', reason: msg.detail });
+    } else if (msg?.type === 'full_restart') {
+      console.log(`[Launcher] ${inst.name} requested a full restart${msg.autoResume ? ' (with auto-resume)' : ''}`);
+      if (msg.autoResume) for (const i of instances) writeReloadMarkerForToken(i.token, i.name);
+      stopEverything(RESTART_EXIT_CODE);
     } else if (msg?.type === 'prefs_broadcast') {
       const requestId = msg.requestId;
       if (!requestId) return;
@@ -786,11 +824,12 @@ function spawnWorker(inst: ResolvedInstance): Worker {
     // A dead worker will never answer a preference broadcast. Say so now
     // rather than making the bot that asked wait out the timeout.
     prefsRelay.abandonEverywhere(inst.name);
+    workSurvey.abandonEverywhere(inst.name);
 
     // Asked to stop by the shutdown signal: not a crash, nothing to respawn,
     // and once the last one is gone the launcher needn't wait out its timer.
     if (shuttingDown) {
-      shutdownIfNothingLeft(0);
+      shutdownIfNothingLeft(stopExitCode);
       return;
     }
 
@@ -1032,27 +1071,42 @@ setInterval(() => {
 }, HEARTBEAT_CHECK_MS).unref();
 
 // ---------------------------------------------------------------------------
-// Forward signals to all workers for graceful shutdown
+// Stopping: on a signal, or for /botrestart full
+//
+// A full restart is a stop that whatever supervises this process answers by
+// starting it again. The exit code asks for that, as a lone bot's /botrestart
+// does (utils/systemd.ts).
 // ---------------------------------------------------------------------------
+
+/** What terminate() gets to end a worker that ignored the request to stop. */
+const TERMINATE_WAIT_MS = 2_000;
+
+function stopEverything(exitCode: number): void {
+  // A signal during a full restart means stop, and stay stopped; a full restart
+  // asked for during a stop changes nothing.
+  if (!shuttingDown || exitCode === 0) stopExitCode = exitCode;
+  if (shuttingDown) return;
+  // Stop every respawn path: the planned one keys off pendingRestarts, the
+  // crash-backoff one off this flag.
+  shuttingDown = true;
+  pendingRestarts.clear();
+  respawning.clear();
+  for (const [name, worker] of workers) {
+    console.log(`  Stopping ${name}...`);
+    worker.postMessage({ type: 'shutdown' });
+  }
+  // Give workers 5 seconds to shut down gracefully
+  setTimeout(() => {
+    console.log('Force-terminating remaining workers...');
+    const ended = Promise.all([...workers.values()].map((worker) => worker.terminate()));
+    const waited = new Promise((resolve) => setTimeout(resolve, TERMINATE_WAIT_MS));
+    void Promise.race([ended, waited]).then(() => exitLauncher(stopExitCode));
+  }, 5000);
+}
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     console.log(`\n\ud83d\udc4b Received ${signal}, stopping all instances...`);
-    // Stop every respawn path: the planned one keys off pendingRestarts, the
-    // crash-backoff one off this flag.
-    shuttingDown = true;
-    pendingRestarts.clear();
-    for (const [name, worker] of workers) {
-      console.log(`  Stopping ${name}...`);
-      worker.postMessage({ type: 'shutdown' });
-    }
-    // Give workers 5 seconds to shut down gracefully
-    setTimeout(() => {
-      console.log('Force-terminating remaining workers...');
-      for (const worker of workers.values()) {
-        worker.terminate();
-      }
-      void exitLauncher(0);
-    }, 5000).unref();
+    stopEverything(0);
   });
 }

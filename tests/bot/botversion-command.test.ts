@@ -81,7 +81,7 @@ vi.mock('../../src/utils/git-pull.js', () => ({
 
 vi.mock('../../src/worker-restart.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/worker-restart.js')>();
-  return { ...actual, launcherIsStale: async () => fx.launcherStale };
+  return { ...actual, getLauncherState: async () => ({ stale: fx.launcherStale, fullRestart: true }) };
 });
 
 const { createBot, STALE_BUTTON_NOTE } = await import('../../src/bot/bot.js');
@@ -241,6 +241,7 @@ describe('/botversion', () => {
 
     expect(text).toContain('✅ This is the current code.');
     expect(text).toContain('⚠️ The launcher is still running the code it started with');
+    expect(text).toContain('/botrestart full');
   });
 
   it('answers while a turn is running, and goes nowhere near Claude', async () => {

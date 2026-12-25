@@ -81,7 +81,7 @@ Every command TeleCoder registers. `/commands` lists them in Telegram, and Teleg
 | `/deny` | Remove someone admitted with `/allow` — admin-only |
 | `/botstatus` | Bot process status, the version it's running, and the Claude Code version beside the one TeleCoder was tested with. Answers straight away, even mid-turn, so it doubles as a health check |
 | `/botversion` | The running version and whether it's the latest, against the code in the checkout and the branch it tracks |
-| `/botrestart` | Restart the bot — admin-only |
+| `/botrestart` | Restart the bot. With several bots: this one, all of them, or everything (`/botrestart full`): the launcher and every running Claude Code too, after saying which turns and background tasks that ends — admin-only |
 | `/botrebuild` | Rebuild code and restart — this instance, all, or all once each is idle (`/botrebuild idle`). When the branch the checkout tracks has newer commits, the menu offers ⬇️ Pull first; `/botrebuild pull` pulls straight away. The pull only fast-forwards, and runs `npm install` when the dependencies changed — admin-only, source checkouts only |
 | `/botupdate` | Update the Claude Code CLI, or TeleCoder itself on an npm install (from published releases, with a 🔄 Restart now button once it's installed) — admin-only |
 | `/cancel` | Stop the running turn and drop the messages and scheduled prompts waiting behind it; set-aside messages stay |

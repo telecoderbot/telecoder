@@ -15,6 +15,13 @@ reasoning — the commit bodies are the long form, this is the index.
   turn still ends with the bot, so `/botrebuild idle` no longer waits for
   background work. It takes one restart of the launcher to start using it.
   `CLAUDE_HOST=off` keeps each `claude` inside its bot.
+- **`/botrestart full` restarts everything from Telegram**, the launcher and the
+  Claude host included, where that took `pm2 restart` or `systemctl` on the
+  server. It ends every running `claude`, so it first says which bots have
+  turns, background tasks or a waiting `/loop` that this cuts off, and asks.
+  It's in the `/botrestart` menu too, and `/botversion` and `/botstatus` name it
+  when an update changed the launcher. The launcher has to be restarted by hand
+  once to learn it.
 
 ### Fixed
 

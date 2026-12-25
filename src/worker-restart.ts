@@ -7,13 +7,15 @@
  * point to reach a handful of message-posting helpers. The command handlers used to
  * do exactly that, via `await import('../../../index.js')` — a dynamic import
  * purely to dodge the cycle a static one would create. This module imports
- * nothing but `worker_threads`, so they can import it directly.
+ * nothing of the bot's, so they can import it directly.
  *
  * Every function is a no-op returning false/failure in single-instance mode,
  * where there is no launcher to talk to.
  */
 
+import { randomUUID } from 'crypto';
 import { isMainThread, parentPort } from 'worker_threads';
+import type { FleetWork } from './utils/full-restart.js';
 
 /** Ask the launcher to restart this worker. Returns false if not in worker mode. */
 export function requestRestart(): boolean {
@@ -51,22 +53,30 @@ export function requestSiblingRestart(name: string, autoResume = false): Promise
   });
 }
 
+export interface LauncherState {
+  /** Its own code has been rebuilt since it started. */
+  stale: boolean;
+  /** It can restart everything, itself included (/botrestart full). */
+  fullRestart: boolean;
+}
+
 /**
  * Ask the launcher whether its own code has been rebuilt since it started.
  *
- * False whenever we can't tell — single-instance mode has no launcher to ask,
+ * Not stale whenever we can't tell — single-instance mode has no launcher to ask,
  * and a query that goes unanswered must not turn into a restart nag on every
  * build. See utils/stale-launcher.ts for why only the launcher needs asking.
  */
-export function launcherIsStale(): Promise<boolean> {
+export function getLauncherState(): Promise<LauncherState> {
   return new Promise((resolve) => {
-    if (isMainThread || !parentPort) return resolve(false);
+    const unknown = { stale: false, fullRestart: false };
+    if (isMainThread || !parentPort) return resolve(unknown);
     const pp = parentPort;
-    const handler = (msg: { type?: string; stale?: boolean }) => {
+    const handler = (msg: { type?: string; stale?: boolean; fullRestart?: boolean }) => {
       if (msg?.type === 'launcher_stale_result') {
         pp.off('message', handler);
         clearTimeout(timer);
-        resolve(!!msg.stale);
+        resolve({ stale: !!msg.stale, fullRestart: !!msg.fullRestart });
       }
     };
     pp.on('message', handler);
@@ -77,7 +87,7 @@ export function launcherIsStale(): Promise<boolean> {
     // their build is restarting.
     const timer = setTimeout(() => {
       pp.off('message', handler);
-      resolve(false);
+      resolve(unknown);
     }, 2000);
   });
 }
@@ -88,6 +98,45 @@ export function launcherIsStale(): Promise<boolean> {
 export function requestRestartAll(autoResume = false): boolean {
   if (!isMainThread && parentPort) {
     parentPort.postMessage({ type: 'restart_all', autoResume });
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Ask every bot, through the launcher, what a full restart would cut off.
+ * Null when the launcher doesn't answer: one that predates the request never
+ * will, and can't do a full restart either.
+ */
+export function checkFullRestart(): Promise<FleetWork | null> {
+  return new Promise((resolve) => {
+    if (isMainThread || !parentPort) return resolve(null);
+    const pp = parentPort;
+    const requestId = randomUUID();
+    const handler = (msg: { type?: string; requestId?: string } & Partial<FleetWork>) => {
+      if (msg?.type === 'full_restart_check_result' && msg.requestId === requestId) {
+        pp.off('message', handler);
+        clearTimeout(timer);
+        resolve({ busy: msg.busy ?? [], unanswered: msg.unanswered ?? [] });
+      }
+    };
+    pp.on('message', handler);
+    pp.postMessage({ type: 'full_restart_check', requestId });
+    const timer = setTimeout(() => {
+      pp.off('message', handler);
+      resolve(null);
+    }, 4000);
+  });
+}
+
+/**
+ * Have the launcher stop everything, itself and the Claude host included, and
+ * exit for its supervisor to start it again. When autoResume is true, every
+ * bot gets a reload marker first, as for requestRestartAll.
+ */
+export function requestFullRestart(autoResume = false): boolean {
+  if (!isMainThread && parentPort) {
+    parentPort.postMessage({ type: 'full_restart', autoResume });
     return true;
   }
   return false;

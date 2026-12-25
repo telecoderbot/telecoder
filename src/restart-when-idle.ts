@@ -32,7 +32,7 @@ import type { Api, MiddlewareFn } from 'grammy';
 import { busySessionCount } from './claude/request-queue.js';
 import { claudesOutliveRestart } from './claude/pty-backend.js';
 import { hasSelfStartedTurn, whenRepliesSent } from './claude/monitor-relay.js';
-import { sessionsWithBackgroundShell } from './claude/pty-idle-reaper.js';
+import { sessionsWithBackgroundShell, sessionsWithOnlyBackgroundShell } from './claude/pty-idle-reaper.js';
 import { sessionsWithPendingWakeup } from './claude/session-wakeups.js';
 import { topicCallsInFlight } from './claude/auto-topic-haiku.js';
 import { taskTracker } from './telegram/task-tracker.js';
@@ -106,8 +106,27 @@ function currentWork(): WorkSnapshot {
   };
 }
 
+/**
+ * What a full restart (/botrestart full) would cut off in this bot, which ends
+ * the claudes along with it, or null when that is nothing.
+ */
+export function workEndedByFullRestart(): string | null {
+  return describeWork({
+    turns: busySessionCount(),
+    selfStartedTurn: hasSelfStartedTurn(),
+    backgroundTasks: taskTracker.getBackgroundedTotal(),
+    backgroundShells: sessionsWithOnlyBackgroundShell(),
+    pendingWakeups: sessionsWithPendingWakeup(),
+    // Not work of the user's, and the command that asks is an update itself.
+    updates: 0,
+    topicCalls: 0,
+    threadRenames: 0,
+  });
+}
+
 interface LauncherMessage {
   type?: string;
+  requestId?: string;
   chatId?: number;
   messageId?: number;
   text?: string;
@@ -181,6 +200,8 @@ export function initRestartWhenIdle(api: Api): void {
     } else if (msg?.type === 'drain_cancel') {
       if (timer) console.log('[IdleRestart] Pending restart cancelled');
       stop();
+    } else if (msg?.type === 'work_query') {
+      pp.postMessage({ type: 'work_report', requestId: msg.requestId, detail: workEndedByFullRestart() ?? undefined });
     } else if (msg?.type === 'drain_render') {
       if (msg.chatId === undefined || msg.messageId === undefined || !msg.text) return;
       api.editMessageText(msg.chatId, msg.messageId, msg.text, {

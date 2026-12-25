@@ -144,7 +144,7 @@ export function getAvailableCommands(): EntityMessage {
       '• `/cc <command>` - Run Claude Code\'s own command of that name, where the bot has one too (`/cc model`)',
       '• `/botstatus` - Show bot process status; answers mid-turn too',
       '• `/botversion` - Show the running version and whether it\'s the latest',
-      `• \`/botrestart\` - Restart the bot process${adminTag}`,
+      `• \`/botrestart\` - Restart the bot process; \`/botrestart full\` restarts everything, Claude Code included${adminTag}`,
       ...(isCheckout()
         ? [`• \`/botrebuild\` - Rebuild and restart with auto-resume; \`/botrebuild pull\` pulls the tracked branch first, \`/botrebuild idle\` waits for each bot to finish first${adminTag}`]
         : []),

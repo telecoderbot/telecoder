@@ -77,7 +77,7 @@ CI runs the type check, tests and build on every push. See [CONTRIBUTING.md](htt
 ### Running a checkout
 
 Run the compiled build under a supervisor that starts it again when it exits, and
-`/botrestart` and `/botrebuild` work from the chat:
+`/botrestart` (with `/botrestart full` for the launcher too) and `/botrebuild` work from the chat:
 
 ```bash
 npm run build

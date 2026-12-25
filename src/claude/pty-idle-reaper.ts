@@ -24,6 +24,7 @@ import { getPtyProvider } from '../providers/claude-provider.js';
 import { isProcessing } from './request-queue.js';
 import { closeStaleSelfTurns } from './monitor-relay.js';
 import { hasBackgroundWork, hasBashToolShell } from './background-work.js';
+import { taskTracker } from '../telegram/task-tracker.js';
 
 const SWEEP_MS = 5 * 60_000;
 
@@ -33,6 +34,12 @@ const SWEEP_MS = 5 * 60_000;
  */
 export function sessionsWithBackgroundShell(): number {
   return getPtyProvider().describeSessions().filter((s) => hasBashToolShell(s.pid)).length;
+}
+
+/** The same, without those a running turn or a tracked background task already accounts for. */
+export function sessionsWithOnlyBackgroundShell(): number {
+  return getPtyProvider().describeSessions().filter((s) =>
+    !isProcessing(s.sessionKey) && taskTracker.getBackgroundedCount(s.sessionKey) === 0 && hasBashToolShell(s.pid)).length;
 }
 
 /** Whether ending this session's claude now would cut something off. */

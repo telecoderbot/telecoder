@@ -100,7 +100,7 @@ function writeConfig(extra = {}) {
 const INSTANCES = path.join(CONFIG, 'instances.json');
 
 /**
- * Start the built bot and wait until it polls. Returns { stop, logPath, logText }.
+ * Start the built bot and wait until it polls. Returns { stop, logPath, logText, ... }.
  * `model` is the Claude model for its sessions (Haiku unless a scenario needs more).
  *
  * With `launcher`, it runs as the one entry of an instances.json under the
@@ -135,7 +135,7 @@ export async function startBot({ logPath, model = 'claude-haiku-5-5', extraEnv =
   }
   const out = createWriteStream(logPath);
   const entry = path.join(BUILD, launcher ? 'dist/launcher.js' : 'dist/index.js');
-  const child = spawn('node', [entry], { cwd: BUILD, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let child;
   // Bots allowed to start, and the reason the run was stopped, if it was.
   const allowed = new Set([expected]);
   let refusal = null;
@@ -158,10 +158,15 @@ export async function startBot({ logPath, model = 'claude-haiku-5-5', extraEnv =
       if (ids !== String(USER_ID)) refuse(`a bot's allowed users are not the test account: ${ids}`);
     }
   };
-  child.stdout.on('data', onData);
-  child.stderr.on('data', onData);
   let exited = null;
-  child.on('exit', (code, signal) => { exited = { code, signal }; });
+  const launch = () => {
+    exited = null;
+    child = spawn('node', [entry], { cwd: BUILD, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.on('data', onData);
+    child.stderr.on('data', onData);
+    child.on('exit', (code, signal) => { exited = { code, signal }; });
+  };
+  launch();
 
   const end = Date.now() + timeout;
   for (;;) {
@@ -186,6 +191,8 @@ export async function startBot({ logPath, model = 'claude-haiku-5-5', extraEnv =
   };
   return {
     stop, logPath, logText: () => text, exited: () => exited,
+    /** Start it again once it has exited, as pm2 or systemd would. */
+    startAgain: launch,
     /** Let the launcher run this bot too (one a scenario made). */
     allow: (username) => allowed.add(username),
     /** Why the run was stopped for a bot it shouldn't run, or null. */

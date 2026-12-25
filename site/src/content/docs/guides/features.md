@@ -172,7 +172,9 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
   on after five tries. A bot that exits because Telegram isn't answering (a 502, a timeout,
   no network) is no crash: the launcher keeps trying, up to every five minutes, until
   Telegram is back
-- `/botrestart` and `/botupdate` from chat; the background service brings the bot back
+- `/botrestart` and `/botupdate` from chat; the background service brings the bot back.
+  With several bots, `/botrestart full` restarts [the launcher and Claude Code
+  too](multiple-bots.md#restarting-everything), and says first what that ends
 - `/botrebuild idle` builds once and restarts each bot as soon as it has nothing left to
   finish: no turn running, no reply still on its way, no thread name still to update.
   Background tasks and shell commands keep running through the restart, so they don't hold

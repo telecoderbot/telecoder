@@ -45,9 +45,8 @@ work. After an update or a change of settings that alters how `claude` is starte
 thread gets a new `claude` with its next message, in the same conversation, once it has
 no background work.
 
-Stopping or restarting the launcher itself does end every `claude`, and so does a crash of
-the Claude host, after which bots use it again from their next restart. `/botversion` and
-`/botstatus` say when an update changed the launcher or the host and needs that restart.
+Two things do end every `claude`: [restarting everything](#restarting-everything), and a
+crash of the Claude host, after which bots use it again from their next restart.
 `CLAUDE_HOST=off` runs each `claude` inside its bot, as for a bot that runs on its own:
 those end when the bot restarts, and conversations carry on with the next message.
 
@@ -64,6 +63,20 @@ names and its display name. Telegram has no API to turn on threads for a bot, so
 bot with threads, turn on Threaded Mode for it in the same Mini App: the new bot sends
 you the steps with your first message, and says so once they're on. `/newbot` rewrites
 `instances.json`, so it refuses a file with `//` comments rather than lose them.
+
+### Restarting everything
+
+`/botrestart full` restarts the launcher itself, with the Claude host and every bot. You
+need it when an update changed the launcher or the host (`/botversion` and `/botstatus` say
+so), for a setting the launcher reads only when it starts, such as `CLAUDE_HOST`, or when
+restarting the bots didn't help. It ends every `claude`, so it first lists the bots with a
+turn running, background tasks or a `/loop` waiting to run again, and asks. Conversations
+carry on with the next message.
+
+TeleCoder exits for this and counts on whatever runs it to start it again: pm2, systemd or
+launchd. In a terminal, or under a unit that wouldn't, it says so and stays up. When it
+can't tell, the question says that too. `pm2 restart telecoder` on the server does the
+same without asking.
 
 ## A home project per bot
 

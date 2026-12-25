@@ -10,6 +10,7 @@ import { Context } from 'grammy';
 import * as fs from 'fs';
 import * as path from 'path';
 import { execFile } from 'child_process';
+import { isatty } from 'tty';
 import { isMainThread } from 'worker_threads';
 import { config, getReloadMarkerPath } from '../../../config.js';
 import { resolveClaudeBin } from '../../../utils/resolve-claude-bin.js';
@@ -28,7 +29,9 @@ import {
   requestRestartAllWhenIdle,
   controlIdleRestart,
   requestSiblingRestart,
-  launcherIsStale,
+  getLauncherState,
+  checkFullRestart,
+  requestFullRestart,
 } from '../../../worker-restart.js';
 import {
   isSystemdService,
@@ -40,6 +43,7 @@ import {
   type SystemdUnit,
 } from '../../../utils/systemd.js';
 import { launcherRestartHint } from '../../../utils/stale-launcher.js';
+import { FULL_RESTART_QUESTION_MAX_AGE_MS, findSupervisor, fullRestartQuestion } from '../../../utils/full-restart.js';
 import { describeRunningBuild, getLatestBuild, getRunningBuild } from '../../../utils/build-info.js';
 import { checkCode, checkRemote, describeCodeCheck, describeRemoteCheck } from '../../../utils/version-check.js';
 import { pullTrackedBranch, type PullResult } from '../../../utils/git-pull.js';
@@ -443,15 +447,28 @@ async function planRestart(): Promise<{ plan: RestartPlan } | { error: EntityMes
 
   // Anything else expects a supervisor (a launchd unit with KeepAlive, pm2,
   // ...) that starts it again when it exits — and in a terminal there is none,
-  // so there it says so instead.
-  if (process.stdin.isTTY && process.stdout.isTTY) {
+  // so there it says so instead. Asked of the file descriptors: a launcher's
+  // worker has streams of its own, which never say they're a terminal.
+  if (isatty(0) && isatty(1)) {
     return {
       error: new EntityText()
         .add('This bot is running in a terminal, so nothing would start it again after it exits.')
         .newline(2)
         .add('Stop it there and run ')
-        .code(isCheckout() ? 'npm start' : 'telecoder start')
+        .code(!isCheckout() ? 'telecoder start' : isMainThread ? 'npm start' : 'npm run start:multi')
         .add(' again, or run it as a service so restarts work from chat.')
+        .build(),
+    };
+  }
+  if (findSupervisor() === 'none') {
+    return {
+      error: new EntityText()
+        .add('pm2 runs this bot with ')
+        .code('--no-autorestart')
+        .add(', so it would not start it again after it exits.')
+        .newline(2)
+        .add('Restart it by hand: ')
+        .code(`pm2 restart ${process.env.pm_id}`)
         .build(),
     };
   }
@@ -541,8 +558,55 @@ async function performRestart(ctx: Context, scope: RestartScope): Promise<void> 
   executeRestart(planned.plan);
 }
 
+/**
+ * /botrestart full: ask first, naming what it ends. Unlike a restart of the
+ * bots, this one takes every running `claude` with it.
+ */
+async function askFullRestart(ctx: Context): Promise<void> {
+  // Planned first, as for any restart: past this question lies an exit.
+  const planned = await planRestart();
+  if ('error' in planned) {
+    await replyFormatted(ctx, new EntityText().add('❌ Cannot restart TeleCoder completely.').newline(2).append(planned.error).build());
+    return;
+  }
+  const work = await checkFullRestart();
+  if (!work) {
+    await ctx.reply(
+      '⚠️ The launcher did not answer. It is probably running code from before /botrestart full existed. '
+      + `To pick it up this once, ${launcherRestartHint()}; that drops every live session.`,
+    );
+    return;
+  }
+  const supervisorKnown = planned.plan.kind === 'systemd' || findSupervisor() === 'known';
+  await ctx.reply(fullRestartQuestion(work, supervisorKnown), {
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: '♻️ Restart everything', callback_data: 'botrestart:full_go' }],
+        [{ text: '❌ Cancel', callback_data: 'botrestart:cancel' }],
+      ],
+    },
+  });
+}
+
+async function performFullRestart(ctx: Context): Promise<void> {
+  if (config.AUTO_RESTORE_SESSION) {
+    await ctx.reply('♻️ Restarting TeleCoder completely.\n\n⏳ Sessions will be restored automatically.');
+  } else {
+    await ctx.reply('♻️ Restarting TeleCoder completely.\n\n⏳ Please wait ~20 seconds.');
+    await sendRestoreButtons(ctx);
+  }
+  requestFullRestart(config.AUTO_RESTORE_SESSION);
+}
+
 export async function handleBotRestart(ctx: Context): Promise<void> {
   const args = ctx.message?.text?.split(/\s+/).slice(1).join(' ').trim();
+
+  // On a bot that runs on its own, a restart is a full one already: it falls
+  // through to the ordinary question.
+  if (args?.toLowerCase() === 'full' && !isMainThread) {
+    await askFullRestart(ctx);
+    return;
+  }
 
   // Cross-bot restart: /botrestart <name> — direct, no menu
   if (args && !isMainThread && args.toLowerCase() !== 'all' && args.toLowerCase() !== 'one' && args.toLowerCase() !== 'this') {
@@ -600,6 +664,7 @@ export async function handleBotRestart(ctx: Context): Promise<void> {
       inline_keyboard: [
         [{ text: '🔧 This instance only', callback_data: 'botrestart:one' }],
         [{ text: '🌐 All instances', callback_data: 'botrestart:all' }],
+        [{ text: '♻️ Everything, Claude Code too', callback_data: 'botrestart:full' }],
         [{ text: '❌ Cancel', callback_data: 'botrestart:cancel' }],
       ],
     },
@@ -631,6 +696,19 @@ export async function handleBotRestartCallback(ctx: Context): Promise<void> {
 
   if (data === 'botrestart:one') {
     await performRestart(ctx, 'one');
+    return;
+  }
+
+  if (data === 'botrestart:full' || data === 'botrestart:full_go') {
+    // A button from when this bot ran under a launcher.
+    if (isMainThread) {
+      await performRestart(ctx, 'one');
+      return;
+    }
+    // Other work may have started since the question listed what would end.
+    const askedAt = (ctx.callbackQuery?.message?.date ?? 0) * 1000;
+    const answered = data === 'botrestart:full_go' && Date.now() - askedAt < FULL_RESTART_QUESTION_MAX_AGE_MS;
+    await (answered ? performFullRestart(ctx) : askFullRestart(ctx));
     return;
   }
 }
@@ -672,7 +750,12 @@ function runBuild(): Promise<void> {
  * callers append as it is.
  */
 async function staleLauncherWarning(): Promise<string> {
-  if (!await launcherIsStale()) return '';
+  const launcher = await getLauncherState();
+  if (!launcher.stale) return '';
+  if (launcher.fullRestart) {
+    return '⚠️ The launcher is still running the code it started with — a build since then replaced it '
+      + "on disk, and restarting instances can't reload it. /botrestart full does, and says first what it ends.";
+  }
   return `⚠️ The launcher is still running the code it started with — a build since then replaced it `
     + `on disk, and restarting instances can't reload it. To pick that up, ${launcherRestartHint()}; `
     + `that drops every live session.`;
