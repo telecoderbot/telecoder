@@ -38,11 +38,11 @@
  * running when the bot goes down is gone on with where it was. A turn that a
  * schedule started comes in here when it is made.
  *
- * A message sent at an open request for a secret is never written down, nor the
- * turn it may become. It's in here in memory only, and ends with the bot. See
- * claude/secret-request.ts. Nor is what people in a group say to each other: a
- * message the group gates would stop is only written once it joins one that they
- * let by, or the line.
+ * What can be a secret that Claude asked for isn't written down
+ * (claude/secret-request.ts), nor what people in a group say to each other. It's in
+ * here in memory only, and ends with the bot. Once it joins a message that is for
+ * the bot, or the line, it has turned out to be for Claude, and is written like any
+ * other.
  *
  * Telegram can also hand over the last updates before a stop a second time, when
  * the bot goes down before it has confirmed them. The ids of the latest updates
@@ -138,7 +138,7 @@ const items = new Map<string, InboxItem>();
 const byUpdate = new WeakMap<Update, InboxItem>();
 /** What the file has of each item's update. */
 const copies = new WeakMap<InboxItem, Update>();
-/** The items the file doesn't have: what's in them can be a secret Claude asked for, or isn't for the bot. */
+/** The items the file doesn't have, since for all we know they are a secret Claude asked for, or not for the bot. */
 const unwritten = new WeakMap<InboxItem, 'secret' | 'overheard'>();
 /** The message each gathered message went into. */
 const absorbedInto = new WeakMap<Message, Message>();
@@ -274,8 +274,6 @@ export function keep(sessionKey: SessionKey, update: Update, state: ItemState = 
  */
 export function succeed(item: InboxItem, update: Update, state: ItemState = {}): InboxItem {
   const next = make(item.sessionKey, update, { ...state, inLine: true });
-  const kept = unwritten.get(item);
-  if (kept) unwritten.set(next, kept);
   const inOrder = [...items.values()].map((one) => (one === item ? next : one));
   items.clear();
   for (const one of inOrder) items.set(one.key, one);
@@ -380,11 +378,11 @@ export function absorb(part: Message, lead: Message): void {
   const item = [...items.values()].find(({ update }) => update.message === lead);
   if (!item) return;
   absorbedInto.set(part, lead);
-  // One mention of the bot is for all of them.
+  // One mention of the bot is for all of them, and the rest of a long text is no secret when its start isn't.
   const together = [item, ...partsOf(item)];
-  const overheard = together.filter((one) => unwritten.get(one) === 'overheard');
-  if (overheard.length === 0 || overheard.length === together.length) return;
-  for (const one of overheard) unwritten.delete(one);
+  const heldBack = together.filter((one) => unwritten.has(one));
+  if (heldBack.length === 0 || heldBack.length === together.length) return;
+  for (const one of heldBack) unwritten.delete(one);
   save();
 }
 
@@ -405,11 +403,9 @@ export function joinedLine(ctx: Context): InboxItem | undefined {
   }
   if (!item) return undefined;
   if (!item.inLine) {
-    if (unwritten.get(item) === 'overheard') unwritten.delete(item);
-    for (const part of partsOf(item)) {
-      if (unwritten.get(part) === 'secret') unwritten.set(item, 'secret');
-      drop(part);
-    }
+    // It got past all that would have stopped it.
+    unwritten.delete(item);
+    for (const part of partsOf(item)) drop(part);
     // To the end: the line is in the order they got here.
     items.delete(item.key);
     items.set(item.key, item);

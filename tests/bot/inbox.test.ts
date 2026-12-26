@@ -771,7 +771,7 @@ describe('a voice note that is being transcribed when the bot goes down', () => 
 });
 
 describe('a message sent while a secret is asked for', () => {
-  it('is never written down, also when it turns out to be for Claude', async () => {
+  it('is written down once it turns out to be for Claude', async () => {
     // Only for those who look at it as it comes in: the request itself was called off by the time it got there.
     vi.doMock('../../src/claude/secret-request.js', async (importOriginal) => ({
       ...await importOriginal<typeof import('../../src/claude/secret-request.js')>(), mayBeSecret: () => true,
@@ -781,7 +781,7 @@ describe('a message sent while a secret is asked for', () => {
     send('hunter2');
     await promptsAre('hunter2');
 
-    expect(fs.readFileSync(INBOX, 'utf-8')).not.toContain('hunter2');
+    expect(onDisk()).toEqual(['hunter2']);
   });
 });
 

@@ -253,6 +253,19 @@ describe('while Claude waits for a secret', () => {
     await promptsAre(`${long}\nand that`);
     expect(kept()).toBeUndefined();
     expect(callsTo('deleteMessage')).toHaveLength(0);
+    expect(onDisk()).toEqual([`${long}\nand that`]);
+  });
+
+  it('has the whole of a long command on disk while it waits for the rest', async () => {
+    now.config.MESSAGE_BATCH_TIMEOUT_MS = 300;
+    await askForSecret();
+    const long = 'fix this. '.repeat(300).trim();
+    send(`/steer ${long}`, CHAT, later());
+    send('and that', CHAT, later());
+    await pause(50);
+
+    await restart();
+    await promptsAre(`${long}\nand that`);
   });
 });
 
