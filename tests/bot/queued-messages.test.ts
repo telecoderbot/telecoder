@@ -1578,6 +1578,19 @@ describe('sending a message in place of the turn', () => {
       expect(edits()).toEqual([]);
     });
 
+    it('goes as it was edited while the turn winds down', async () => {
+      holdOnAbort = true;
+      send('first');
+      await advance();
+      const id = send('/steer use tabs');
+      await advance();
+
+      await edit(id, '/steer use spaces');
+      turns.get('first')!.release();
+      await advance();
+      expect(started).toEqual(['first', 'use spaces']);
+    });
+
     it('says what it is doing while the turn winds down, with only Take back', async () => {
       holdOnAbort = true;
       send('first');

@@ -1099,8 +1099,9 @@ export async function handleEditedMessage(ctx: Context): Promise<void> {
   }
   // The gate did this for the message as it arrived, and passes edits untouched.
   if (config.GROUP_REQUIRE_MENTION && !onTheWay) stripBotMention(edited, ctx.me);
-  // As did /later's handler, which an edit doesn't reach either.
+  // As did the handlers of /later and /steer, which an edit doesn't reach either.
   if (setAside?.command) stripCommand(edited, LATER_COMMAND);
+  else if (!onTheWay && STEER_COMMAND.test(edited.text ?? '')) stripCommand(edited, STEER_COMMAND);
   // In the message itself, which a collector may be holding. What was gathered
   // into it still goes with it.
   const { album, bundle } = message as { album?: Message[]; bundle?: Message[] };

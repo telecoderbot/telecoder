@@ -104,6 +104,7 @@ reasoning — the commit bodies are the long form, this is the index.
 - **Editing a queued message keeps what was sent with it.** An edit to the comment
   on forwarded messages, or to the caption of an album, sent Claude that one alone.
   An edit made at once, before the message was queued, was ignored, and now counts.
+  An edited `/steer` went to Claude with the command still in front.
 - **The log leaves out secrets.** A failed request to Telegram could be logged with
   its URL, which has the bot's token in it.
 - **A dialog closes when its Claude Code dies.** With a permission prompt or a menu
