@@ -110,7 +110,8 @@ reasoning — the commit bodies are the long form, this is the index.
   bot doesn't know, like `/hunter2`, is taken out of the chat too, and used once you send
   it again. Of a key too long for one message only the first part was used, and of two
   messages in the same moment the second could be taken for it. After a `/cancel`, what
-  you sent while the command still ran was deleted from the chat. It goes to Claude now.
+  you sent while the command still ran was deleted from the chat. It goes to Claude now,
+  and a cancelled request says so when it had deleted something you sent.
 - **`/collect` has what you send, in order.** A message right behind the command went to
   Claude instead, and one right behind a tap on **✅ Send** or **🗑 Discard** was collected
   after all, and lost with it. After an edit to what you typed with the command, Send

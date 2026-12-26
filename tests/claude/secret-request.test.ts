@@ -312,7 +312,7 @@ describe('requestSecret', () => {
 
     expect((await result).message).toMatch(/^The user cancelled the request for API_KEY/);
     expect(runCommand).not.toHaveBeenCalled();
-    expect(lastText(calls)).toContain('🚫 Cancelled.');
+    expect(lastText(calls)).toMatch(/🚫 Cancelled\.$/);
     // And the next message is an ordinary one again.
     expect(await userSends(api, 'hello')).toBe(true);
   });
@@ -376,7 +376,7 @@ describe('requestSecret', () => {
     expect(await sent).toBe(false);
     expect((await result).message).toMatch(/^The user cancelled the request for API_KEY/);
     expect(runCommand).not.toHaveBeenCalled();
-    expect(lastText(calls)).toContain('🚫 Cancelled.');
+    expect(lastText(calls)).toMatch(/🚫 Cancelled\.\nI deleted what you sent without using it\.$/);
   });
 
   it('takes the first of two messages, also when the second is deleted sooner', async () => {

@@ -486,6 +486,7 @@ function race<T>(work: Promise<T>, ended: Promise<Ending>): Promise<Raced<T>> {
 const refuse = (message: string): SecretResult => ({ success: false, message });
 
 const UNDELETED_WARNING = "⚠️ I couldn't delete your message, so please delete it yourself.";
+const UNUSED_NOTE = 'I deleted what you sent without using it.';
 const NEW_CODE = 'Open the sign-in page again for a new code, and send me that.';
 
 /** That a secret is in hand: about it, not it. */
@@ -673,24 +674,24 @@ export async function requestSecret(
     console.log(`[Secret] ${sessionKey}: the request for ${req.name} ended (${why})`);
     await cleared;
     // A message that was taken but not used can still be one the user meant
-    // as the secret.
-    const warning = undeleted ? `\n${UNDELETED_WARNING}` : '';
+    // as the secret. Or one for Claude, sent just as the request came up.
+    const note = undeleted ? `\n${UNDELETED_WARNING}` : parts.length + inbox.length > 0 ? `\n${UNUSED_NOTE}` : '';
     if (why === 'timeout') {
-      await show(`⏱️ Nothing came within ${minutes} min, so Claude carried on without it.${warning}`);
+      await show(`⏱️ Nothing came within ${minutes} min, so Claude carried on without it.${note}`);
       return {
         success: true,
         message: `The user didn't send ${req.name} within ${inMinutes}. Carry on without it, or ask again.`,
       };
     }
     if (why === 'user') {
-      await show(`🚫 Cancelled.${warning}`);
+      await show(`🚫 Cancelled.${note}`);
       return {
         success: true,
         message: `The user cancelled the request for ${req.name}, so you don't have it. `
           + "Carry on without it, or ask them how they'd like to go on.",
       };
     }
-    await show(`🚫 Claude stopped waiting for it.${warning}`);
+    await show(`🚫 Claude stopped waiting for it.${note}`);
     return { success: false, message: 'The request was withdrawn before the user answered.' };
   };
 
