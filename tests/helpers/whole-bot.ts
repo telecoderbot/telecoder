@@ -141,10 +141,14 @@ export let now: Running;
 let nextUpdateId = 1;
 let nextMessageId = 100;
 
+/** The timers of a dead bot go on in here, and it would write over what the next one has on disk. */
+async function stopWriting(): Promise<void> {
+  vi.spyOn(await import('../../src/utils/json-store.js'), 'writeJsonFile').mockImplementation(() => {});
+}
+
 /** Start a bot with nothing in memory. The last one, if any, is as good as dead: nothing gives it time to do anything. */
 export async function start(): Promise<Running> {
-  // Or that one would go on saying in the file that it's alive.
-  (await import('../../src/bot/inbox.js')).forgetInbox();
+  await stopWriting();
   vi.resetModules();
   const { createBot } = await import('../../src/bot/bot.js');
   const queue = await import('../../src/bot/middleware/queued-messages.js');
@@ -345,10 +349,10 @@ export function useWholeBot(): void {
     vi.spyOn(Api.prototype, 'setMyCommands').mockResolvedValue(true);
   });
 
-  afterAll(() => {
+  afterAll(async () => {
+    await stopWriting();
     fs.rmSync(HOME, { recursive: true, force: true });
     delete process.env.TELECODER_TEST_HOME;
-    vi.restoreAllMocks();
   });
 
   beforeEach(async () => {
