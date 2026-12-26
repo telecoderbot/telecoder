@@ -321,10 +321,10 @@ interface PendingSecret {
   sessionKey: string;
   userId: number;
   /**
-   * Whether the user's messages are taken out of the chat now. Not until the
-   * request is on screen: nobody can be answering it before then.
+   * The request's message. What the user sends from then on is taken out of the
+   * chat, and nothing from before it: nobody can be answering it before then.
    */
-  readonly capturing: boolean;
+  readonly messageId: number | undefined;
   /** Hand over a message taken out of the chat. */
   receive(text: string, deleted: boolean): void;
   end(why: Ending): void;
@@ -336,6 +336,7 @@ const pending = new Map<string, PendingSecret>();
 /** A request that was open when the bot went down, and that nobody waits on any more. */
 interface LeftOpen {
   userId: number;
+  messageId: number;
   name: string;
   /** When its message was closed, in Unix seconds. Until then the user can be answering it. */
   closedAt: number;
@@ -349,9 +350,17 @@ export function hasPendingSecret(sessionKey: string): boolean {
   return pending.has(sessionKey);
 }
 
+/** Message ids only go up in a chat, so this goes for a message that gets here late too. */
+const cameAfter = (message: Pick<Message, 'message_id'>, { messageId }: Pick<PendingSecret, 'messageId'>): boolean =>
+  messageId !== undefined && message.message_id > messageId;
+
 /** Whether a message can be the answer to a request for a secret, and so mustn't be kept anywhere. */
-export function mayBeSecret(sessionKey: string, message: Pick<Message, 'date'>): boolean {
-  return pending.has(sessionKey) || message.date <= (leftOpen.get(sessionKey)?.closedAt ?? -1);
+export function mayBeSecret(sessionKey: string, message: Pick<Message, 'message_id' | 'date'>): boolean {
+  const entry = pending.get(sessionKey);
+  // While it's on its way to the chat, someone there may have it already.
+  if (entry) return entry.messageId === undefined || cameAfter(message, entry);
+  const left = leftOpen.get(sessionKey);
+  return left !== undefined && message.date <= left.closedAt && cameAfter(message, left);
 }
 
 /**
@@ -360,7 +369,8 @@ export function mayBeSecret(sessionKey: string, message: Pick<Message, 'date'>):
  * to come in, and takes no part in the conversation.
  */
 export async function closeLeftOpenSecret(api: Api, question: OpenQuestion): Promise<void> {
-  const left: LeftOpen = { userId: question.chatId, name: question.name ?? 'a secret', closedAt: Infinity, told: false };
+  const { chatId, messageId, name = 'a secret' } = question;
+  const left: LeftOpen = { userId: chatId, messageId, name, closedAt: Infinity, told: false };
   leftOpen.set(question.sessionKey, left);
   await closeWithdrawnQuestion(api, messageOf(question), question.text, question.entities);
   // Telegram's clock, not ours.
@@ -401,7 +411,8 @@ export const captureSecretMessages: MiddlewareFn<Context> = async (ctx, next) =>
     leftOpen.delete(sessionKey);
     return next();
   }
-  if (!(entry?.capturing || left) || ctx.from?.id !== (entry ?? left)?.userId) return next();
+  const request = entry ?? left;
+  if (!request || !cameAfter(message, request) || ctx.from?.id !== request.userId) return next();
 
   let deleted = true;
   try {
@@ -543,13 +554,15 @@ export async function requestSecret(
 
   let prompt: EntityMessage = { text: asked?.text ?? '', entities: asked?.entities ?? [] };
   let messageId = asked?.messageId;
+  // The bot went down as it was asking, so that one may be in the chat too, and answered.
+  const askedTwice = !asked && journal.get('asking') === true;
 
   const entry: PendingSecret = {
     id,
     sessionKey,
     userId: chatId,
-    get capturing() {
-      return messageId !== undefined;
+    get messageId() {
+      return messageId !== undefined && askedTwice ? 0 : messageId;
     },
     receive: (text, deleted) => {
       if (!deleted) undeleted = true;
@@ -634,6 +647,7 @@ export async function requestSecret(
     }
     await journal.step<OpenQuestion>('question', async () => {
       await deps.beforePost?.();
+      journal.set('asking', true);
       const send = (keyboard: InlineKeyboardButton[][]) => ctx.api.sendMessage(chatId, prompt.text, {
         entities: prompt.entities,
         reply_markup: { inline_keyboard: keyboard },

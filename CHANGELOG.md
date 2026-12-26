@@ -70,6 +70,10 @@ reasoning — the commit bodies are the long form, this is the index.
   to be forgotten with it.
 - **A turn cancelled before Claude wrote anything ends as *🛑 Cancelled*.** Its live
   message was left as just `…`.
+- **Only what you send after a question counts as its answer.** A message that
+  crossed one, as when Claude asked while the bot was restarting, answered a
+  permission prompt nobody had seen, or was taken for the secret Claude had asked
+  for. It now waits for Claude like any other.
 - **Messages that arrive at once keep their order.** Of three or more in the same
   moment, as when the bot comes back after a restart, the third could go ahead of
   the second.

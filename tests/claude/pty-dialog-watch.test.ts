@@ -352,6 +352,7 @@ describe('a turn left paused on a dialog nobody answered', () => {
 });
 
 describe('a claude that dies with its dialog in the chat', () => {
+  const NEXT_MESSAGE = { message_id: 8 };
   const edits: string[] = [];
   const ctx = {
     chat: { id: 1 },
@@ -366,7 +367,7 @@ describe('a claude that dies with its dialog in the chat', () => {
   async function asked(rig: ReturnType<typeof makeRig>): Promise<void> {
     rig.internals._getScreenText = () => dialog(true);
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(pickTaker(KEY)).toBeDefined();
+    expect(pickTaker(KEY, NEXT_MESSAGE)).toBeDefined();
   }
 
   beforeEach(() => { edits.length = 0; });
@@ -383,7 +384,7 @@ describe('a claude that dies with its dialog in the chat', () => {
     term.dies();
     await failed;
     await vi.advanceTimersByTimeAsync(100);
-    expect(pickTaker(KEY)).toBeUndefined();
+    expect(pickTaker(KEY, NEXT_MESSAGE)).toBeUndefined();
     expect(edits).toHaveLength(1);
     expect(term.writes).toEqual([]);
   });
@@ -396,7 +397,7 @@ describe('a claude that dies with its dialog in the chat', () => {
     fake.terms.at(-1)!.dies();
     await vi.advanceTimersByTimeAsync(1_000);
     await failed;
-    expect(pickTaker(KEY)).toBeUndefined();
+    expect(pickTaker(KEY, NEXT_MESSAGE)).toBeUndefined();
   });
 
   it('ends a turn that only then starts to wait for it', async () => {

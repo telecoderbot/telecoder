@@ -112,7 +112,11 @@ export async function connectUser({ bot, log = () => {} }) {
       const pattern = autoTaps.find((p) => buttonList(v).some((b) => matches(b.text, p)));
       if (!pattern) continue;
       autoTapped.add(v.id);
-      await api.tap(v, pattern);
+      await api.tap(v, pattern).catch((err) => {
+        // Something else answered it a moment ago, and its buttons went.
+        if (!/MESSAGE_ID_INVALID|DATA_INVALID/.test(err.message)) throw err;
+        log(`⏺ that button on #${v.id} was gone already`);
+      });
     }
   }
 

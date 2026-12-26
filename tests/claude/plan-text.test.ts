@@ -433,14 +433,17 @@ describe('with a project on disk', () => {
         resolvePendingQuestion(id, Number(choice));
       }
 
+      /** One sent after whatever was asked. */
+      const NEXT_MESSAGE = { message_id: 1_000_000 };
+
       /** Send `text` as a message once message `n` is out and open to one. */
       async function say(sent: Sent[], n: number, text: string): Promise<void> {
         await vi.waitFor(() => {
           expect(sent).toHaveLength(n);
-          expect(pickTaker('42'), 'a question open to a message').toBeDefined();
+          expect(pickTaker('42', NEXT_MESSAGE), 'a question open to a message').toBeDefined();
         }, { timeout: 3000 });
         const msgCtx = { from: { id: 1 }, react: vi.fn(async () => true) } as unknown as Context;
-        expect(await pickTaker('42')!.take(msgCtx, text)).toBe(true);
+        expect(await pickTaker('42', NEXT_MESSAGE)!.take(msgCtx, text)).toBe(true);
       }
 
       beforeEach(() => fs.writeFileSync(path.join(cwd, 'plans', 'p.md'), 'The plan.'));

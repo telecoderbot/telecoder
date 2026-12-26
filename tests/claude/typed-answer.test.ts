@@ -79,6 +79,16 @@ describe('captureTypedAnswers', () => {
     expect(second.taken).toEqual(['no reply']);
   });
 
+  it('keeps a question from a message that was sent before it was asked', async () => {
+    const seen = openQuestion(10);
+    const after = openQuestion(901);
+    await send('about what I saw');
+    seen.stop();
+    expect(await send('something else')).toBe(true);
+    expect(seen.taken).toEqual(['about what I saw']);
+    expect(after.taken).toEqual([]);
+  });
+
   it('lets the message go on when the question could not take it', async () => {
     openQuestion(10, false);
     expect(await send('too late')).toBe(true);
@@ -112,8 +122,9 @@ describe('closing a question to typed answers', () => {
     openQuestion(11);
     openQuestion(12, true, `${CHAT}:5`);
     stopTypedAnswers(String(CHAT));
-    expect(pickTaker(String(CHAT))).toBeUndefined();
-    expect(pickTaker(`${CHAT}:5`)?.messageId).toBe(12);
+    const message = { message_id: 900 };
+    expect(pickTaker(String(CHAT), message)).toBeUndefined();
+    expect(pickTaker(`${CHAT}:5`, message)?.messageId).toBe(12);
   });
 });
 

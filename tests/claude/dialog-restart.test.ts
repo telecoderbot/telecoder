@@ -22,6 +22,8 @@ const SEP = '─'.repeat(120);
 /** Claude back at work, or at its input box. */
 const INPUT_BOX = [SEP, '❯ ', SEP, '  ⏵⏵ manual mode on (shift+tab to cycle)'].join('\n');
 const WITHIN = { timeout: 5000 };
+/** One sent after whatever was asked. */
+const NEXT_MESSAGE = { message_id: 1_000_000 };
 
 interface Message { id: number; text: string; buttons: { text: string; data: string }[] }
 
@@ -97,8 +99,8 @@ async function startBot() {
     },
     /** Send a message while something in the chat takes one. */
     async say(text: string) {
-      await vi.waitFor(() => expect(pickTaker('42')).toBeDefined(), WITHIN);
-      await pickTaker('42')!.take({ from: { id: 1 }, react: async () => true } as unknown as Context, text);
+      await vi.waitFor(() => expect(pickTaker('42', NEXT_MESSAGE)).toBeDefined(), WITHIN);
+      await pickTaker('42', NEXT_MESSAGE)!.take({ from: { id: 1 }, react: async () => true } as unknown as Context, text);
     },
     /** It is told to stop, and starts nothing new. */
     closes: () => beginClosing(),

@@ -99,7 +99,7 @@ function answersSomething(ctx: Context, message: Message): boolean {
   if (/^[/!]/.test(text) || repliedForceReplyFlow(ctx)) return true;
   const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
   if (!sessionKey) return false;
-  return mayBeSecret(sessionKey, message) || pickTaker(sessionKey, message.reply_to_message?.message_id) !== undefined;
+  return mayBeSecret(sessionKey, message) || pickTaker(sessionKey, message) !== undefined;
 }
 
 function restart(group: Pending, ms: number): void {

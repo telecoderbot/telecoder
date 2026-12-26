@@ -117,7 +117,7 @@ vi.mock('../../src/claude/ipc-server.js', async (importOriginal) => {
 
 vi.mock('../../src/claude/secret-request.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/claude/secret-request.js')>();
-  return { ...actual, mayBeSecret: (key: string, message: { date: number }) => fx.secretAsked || actual.mayBeSecret(key, message) };
+  return { ...actual, mayBeSecret: (...[key, message]: Parameters<typeof actual.mayBeSecret>) => fx.secretAsked || actual.mayBeSecret(key, message) };
 });
 
 interface SendOptions { journal: Journal; abortController: AbortController; telegramCtx: Context }

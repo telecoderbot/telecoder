@@ -25,6 +25,7 @@
  */
 
 import type { Context, MiddlewareFn } from 'grammy';
+import type { Message } from 'grammy/types';
 import { clip } from '../telegram/entities.js';
 import { repliedForceReplyFlow } from '../telegram/force-reply-tracker.js';
 import { getSessionKeyFromCtx } from '../utils/session-key.js';
@@ -80,10 +81,15 @@ export function isOpenQuestionMessage(chatId: number, messageId: number): boolea
   return takers.some((t) => t.chatId === chatId && t.messageId === messageId);
 }
 
-/** The question a message in this session answers: the one it replies to, or else the one asked last. */
-export function pickTaker(sessionKey: string, replyToId?: number): TypedAnswerTaker | undefined {
-  const open = takers.filter((t) => t.sessionKey === sessionKey);
-  return open.find((t) => t.messageId === replyToId) ?? open.at(-1);
+/**
+ * The question a message in this session answers: the one it replies to, or else the
+ * one asked last. Never one that came after it, which its sender hadn't seen: Claude
+ * can have asked while the bot was away, and then the question is in the chat before
+ * what was sent meanwhile gets here. Message ids only go up in a chat.
+ */
+export function pickTaker(sessionKey: string, message: Pick<Message, 'message_id' | 'reply_to_message'>): TypedAnswerTaker | undefined {
+  const open = takers.filter((t) => t.sessionKey === sessionKey && t.messageId < message.message_id);
+  return open.find((t) => t.messageId === message.reply_to_message?.message_id) ?? open.at(-1);
 }
 
 /** A typed answer as a question's message shows it: on one line, and clipped. */
@@ -120,7 +126,7 @@ export const captureTypedAnswers: MiddlewareFn<Context> = async (ctx, next) => {
   if (hasBeenInLine(ctx.update)) return next();
 
   const keyInfo = getSessionKeyFromCtx(ctx);
-  const taker = keyInfo ? pickTaker(keyInfo.sessionKey, message.reply_to_message?.message_id) : undefined;
+  const taker = keyInfo ? pickTaker(keyInfo.sessionKey, message) : undefined;
   if (!taker || !(await taker.take(ctx, text))) return next();
 };
 

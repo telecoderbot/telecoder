@@ -75,11 +75,11 @@ function chatCtx(api: ReturnType<typeof fakeApi>['api'], chatId = ADMIN, type = 
 
 let nextMessageId = 500;
 /** Push a text message from the user through the capture middleware. */
-async function userSends(api: ReturnType<typeof fakeApi>['api'], text: string, chatId = ADMIN): Promise<boolean> {
+async function userSends(api: ReturnType<typeof fakeApi>['api'], text: string, chatId = ADMIN, messageId = nextMessageId++): Promise<boolean> {
   const ctx = {
     chat: { id: chatId, type: 'private' },
     from: { id: chatId },
-    message: { message_id: nextMessageId++, chat: { id: chatId }, text },
+    message: { message_id: messageId, chat: { id: chatId }, text },
     api,
   } as unknown as Context;
   let passed = false;
@@ -268,6 +268,19 @@ describe('requestSecret', () => {
     expect(await userSends(api, SECRET)).toBe(false);
     release();
     expect((await result).success).toBe(true);
+    expect(runCommand).toHaveBeenCalledWith(expect.any(String), expect.any(String), SECRET);
+  });
+
+  it('leaves a message alone that was sent before the request, though it gets here after', async () => {
+    const { api } = fakeApi();
+    const runCommand = vi.fn(async () => okRun());
+    const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { runCommand });
+    await posted(api);
+
+    expect(await userSends(api, 'and check the logs too', ADMIN, 99)).toBe(true);
+    expect(api.deleteMessage).not.toHaveBeenCalled();
+    expect(await userSends(api, SECRET)).toBe(false);
+    await result;
     expect(runCommand).toHaveBeenCalledWith(expect.any(String), expect.any(String), SECRET);
   });
 
@@ -571,6 +584,28 @@ describe('requestSecret over a restart of the bot', () => {
     expect((await result).success).toBe(true);
     expect(runCommand).toHaveBeenCalledWith(expect.any(String), expect.any(String), TOKEN);
     expect(after.text()).not.toContain(TOKEN);
+  });
+
+  it('takes the answer to one that got into the chat just as the bot went down', async () => {
+    const { api } = fakeApi();
+    const store = disk();
+    let whileSending = '';
+    api.sendMessage.mockImplementationOnce(async () => {
+      whileSending = store.text();
+      return { message_id: 40, chat: { id: ADMIN } };
+    });
+    void requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { journal: store.open() });
+    await vi.waitFor(() => expect(store.text()).toContain('"question"'));
+    const after = goneWith(whileSending);
+    await vi.waitFor(() => expect(hasPendingSecret(String(ADMIN))).toBe(false));
+
+    const runCommand = vi.fn(async () => okRun());
+    const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { journal: after.open(), runCommand });
+    await vi.waitFor(() => expect(after.text()).toContain('"question"'));
+    // Sent at the first, so it comes before the second.
+    expect(await userSends(api, SECRET, ADMIN, 50)).toBe(false);
+    expect((await result).success).toBe(true);
+    expect(runCommand).toHaveBeenCalledWith(expect.any(String), expect.any(String), SECRET);
   });
 
   it('gives the same answer again without running the command again', async () => {

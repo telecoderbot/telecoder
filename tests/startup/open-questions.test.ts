@@ -138,7 +138,7 @@ function tap(data: string, text = '❓'): Promise<void> {
 }
 
 function send(text: string, sentAgoMs = 0): Promise<void> {
-  const message_id = nextUpdateId + 1000;
+  const message_id = fx.nextId++;
   const date = Math.floor((Date.now() - sentAgoMs) / 1000);
   return now!.bot.handleUpdate({ update_id: nextUpdateId++, message: { message_id, date, chat, from, text } } as never);
 }

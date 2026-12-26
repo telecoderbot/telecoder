@@ -943,14 +943,17 @@ function fakePermission({ deaf = false } = {}): ModalPty & { written: string[]; 
   };
 }
 
+/** One sent after whatever was asked. */
+const NEXT_MESSAGE = { message_id: 1_000_000 };
+
 /** Send `text` to the dialog on message `n`, the way captureTypedAnswers hands a message over. */
 async function type(sent: Sent[], n: number, text: string): Promise<void> {
   // The dialog opens to messages a moment after its own message has gone out.
   await vi.waitFor(() => {
     expect(sent).toHaveLength(n);
-    expect(pickTaker('42'), 'a dialog open to typed text').toBeDefined();
+    expect(pickTaker('42', NEXT_MESSAGE), 'a dialog open to typed text').toBeDefined();
   }, { timeout: 3000 });
-  const taker = pickTaker('42');
+  const taker = pickTaker('42', NEXT_MESSAGE);
   const msgCtx = { from: { id: 1 }, react: vi.fn(async () => true) } as unknown as Context;
   expect(await taker!.take(msgCtx, text)).toBe(true);
 }
@@ -1037,7 +1040,7 @@ describe('typing into a dialog', () => {
 
     const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await vi.waitFor(() => expect(sent).toHaveLength(1));
-    expect(pickTaker('42')).toBeUndefined();
+    expect(pickTaker('42', NEXT_MESSAGE)).toBeUndefined();
     expect(sent[0].text).not.toContain('✏️');
 
     resolvePendingQuestion(questionId(sent), 2);
@@ -1058,7 +1061,7 @@ describe('typing into a dialog', () => {
     expect(pty.written).toEqual(['\x15', 'notes for monday.txt']);
     // The question closes on what was typed, and stops taking messages.
     expect(edits.at(-1)!.text).toContain('✏️ notes for monday.txt');
-    expect(pickTaker('42')).toBeUndefined();
+    expect(pickTaker('42', NEXT_MESSAGE)).toBeUndefined();
   });
 
   it('shows the dialog again once it holds the text, for a tap to commit', async () => {
@@ -1132,7 +1135,7 @@ describe('typing into a dialog', () => {
 
     expect(await pending).toMatchObject({ kind: 'answered', label: '1. Yes' });
     expect(pty.answer()).toBe('Yes');
-    expect(pickTaker('42')).toBeUndefined();
+    expect(pickTaker('42', NEXT_MESSAGE)).toBeUndefined();
   });
 });
 
