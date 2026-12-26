@@ -44,7 +44,7 @@ export default {
     const reply = await user.waitFor((m) => !m.out && m.id > fruit.id && /KIWI/.test(m.text), { after: asked.id, what: 'the reply with KIWI', timeout: 90_000 });
     await user.waitForQuiet({ after: kiwi.id });
     if (questionsSince(asked.id) !== 1) throw new Error('The question about fruit came more than once');
-    if (user.messages().filter((m) => !m.out && m.id > asked.id && /KIWI/.test(m.text)).length !== 1) throw new Error(`KIWI came more than once: ${reply.text}`);
+    if (user.said(asked.id).filter((m) => /KIWI/.test(m.text)).length !== 1) throw new Error(`KIWI came more than once: ${reply.text}`);
 
     // Cancelled after a crash.
     const last = await askFor('never.txt');

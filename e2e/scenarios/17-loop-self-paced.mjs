@@ -19,7 +19,7 @@ export default {
     }
     // Stopped: no third run within the shortest wake-up Claude Code allows, and then some.
     await new Promise((r) => setTimeout(r, 100_000));
-    if (user.messages().some((m) => !m.out && m.id > woke.id && /\bTICK3\b/.test(m.text))) {
+    if (user.said(woke.id).some((m) => /\bTICK3\b/.test(m.text))) {
       throw new Error('The loop ran a third time after it was told to stop');
     }
   },

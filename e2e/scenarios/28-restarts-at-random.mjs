@@ -16,6 +16,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SANDBOX, SESSION } from '../lib/paths.mjs';
+import { isStatusLine } from '../lib/user.mjs';
 
 const MESSAGES = 14;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -183,8 +184,7 @@ export default {
     }
 
     const spoken = said(claude);
-    // Without the line under each turn: the model that says there what it was about may have done the sum too.
-    const replies = () => now.filter((m) => !/(^|\n)📁 /.test(m.text));
+    const replies = () => now.filter((m) => !isStatusLine(m));
     const inChat = (answer) => times(replies().map((m) => m.text).join('\n'), answer);
     const spareOf = (answer) => replies().find((m) => times(m.text, answer) > 0 && now.some((other) => other.id > m.id && other.text === m.text));
     // What a /btw is told before the first turn has begun.

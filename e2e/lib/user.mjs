@@ -47,6 +47,9 @@ function view(m) {
 
 const buttonList = (v) => v.buttons.flat();
 
+/** The line under each turn. The model that says there what the turn was about may repeat the prompt, or answer it. */
+export const isStatusLine = (v) => /(^|\n)📁 /.test(v.text);
+
 /** Something about the machine, not the code, kept a scenario from running. */
 export class EnvironmentError extends Error {}
 const matches = (s, p) => (p instanceof RegExp ? p.test(s) : s === p);
@@ -223,6 +226,11 @@ export async function connectUser({ bot, log = () => {} }) {
       const id = service.replyToMessage?.threadId ?? service.id;
       log(`⏺ new thread "${title}" → t${id}`);
       return id;
+    },
+
+    /** What the bot has said since message `after`, without the lines under the turns. */
+    said(after) {
+      return api.messages().filter((v) => !v.out && v.id > after && !isStatusLine(v));
     },
 
     /**

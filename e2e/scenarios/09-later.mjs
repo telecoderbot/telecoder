@@ -18,7 +18,7 @@ export default {
     await user.tap(notice, /Interrupt & send/);
     await user.waitFor((m) => m.text.includes(late) && finished(m), { after: parked.id, what: `the reply to the set-aside message (${late})`, timeout: 75_000 });
     const took = (Date.now() - tappedAt) / 1000;
-    if (user.messages().some((m) => !m.out && m.id > long.id && /\bSLEPT\b/.test(m.text))) throw new Error('The interrupted turn still finished (SLEPT)');
+    if (user.said(long.id).some((m) => /\bSLEPT\b/.test(m.text))) throw new Error('The interrupted turn still finished (SLEPT)');
     if (took > 70) throw new Error(`The set-aside message took ${took}s after the tap: it waited for the sleep rather than interrupting`);
 
     // Idle: sent at once.
