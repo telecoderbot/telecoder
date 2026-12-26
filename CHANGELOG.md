@@ -100,7 +100,12 @@ reasoning — the commit bodies are the long form, this is the index.
   of it, while the paste was still waiting for its other parts.
 - **A long paste behind a command stays whole.** Telegram splits what is longer than
   4096 characters, and the rest of a long `/steer` or `/later` went to Claude as a
-  message of its own.
+  message of its own. A long URL or key no longer gets a line break where it was cut.
+- **A secret Claude asks for stays out of the conversation, however you send it.** One
+  you forwarded went to Claude as a message, and so did a key that starts with a slash.
+  Of a key too long for one message only the first part was used, and of two messages in
+  the same moment the second could be taken for it. After a `/cancel`, what you sent while
+  the command still ran was deleted from the chat. It goes to Claude now.
 - **What the bot sends on for you gets to Claude.** With `/collect` open, a message you
   had set aside, or one that waited out a restart, went into the collection. The text
   of a `/steer` could be taken for the secret Claude had asked for, and so could

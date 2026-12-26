@@ -24,6 +24,7 @@ import {
 import type { CodeOutcome } from '../../src/claude/setup-token.js';
 import { journalIn, type JournalEntries } from '../../src/claude/journal.js';
 import { hasPendingQuestionForSession } from '../../src/claude/ask-user.js';
+import { config } from '../../src/config.js';
 
 // ALLOWED_USER_IDS is 1,2,3 in vitest.config.ts, and with no ADMIN_USER_IDS
 // those are the admins.
@@ -325,20 +326,109 @@ describe('requestSecret', () => {
     await result;
   });
 
-  it('still takes a second paste of a secret that is in use, also after a /cancel', async () => {
+  it.each([
+    ['a /cancel', () => { cancelSecretRequest(String(ADMIN)); }],
+    ['the turn was stopped', (turn: AbortController) => { turn.abort(); }],
+  ])('after %s, only takes another paste of the secret its command still runs with', async (_what, stop) => {
     const { api } = fakeApi();
+    const turn = new AbortController();
     let finish!: () => void;
     const runCommand = () => new Promise<CommandRun>((resolve) => { finish = () => resolve(okRun()); });
-    const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { runCommand });
+    const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), turn.signal, { runCommand });
     await posted(api);
     await userSends(api, SECRET);
     await vi.waitFor(() => expect(finish).toBeDefined());
 
-    cancelSecretRequest(String(ADMIN));
-    await new Promise((resolve) => setImmediate(resolve));
+    stop(turn);
     expect(await userSends(api, SECRET)).toBe(false);
+    expect(await userSends(api, 'do this instead')).toBe(true);
+    expect(api.deleteMessage).toHaveBeenCalledTimes(2);
+    expect(cancelSecretRequest(String(ADMIN))).toBe(false);
+
+    // And Claude can ask for another by now.
+    const again = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { runCommand: async () => okRun('again') });
+    await vi.waitFor(() => expect(api.sendMessage).toHaveBeenCalledTimes(2));
     finish();
     expect((await result).success).toBe(true);
+    await userSends(api, SECRET);
+    expect((await again).message).toContain('again');
+  });
+
+  it("doesn't run the command when the /cancel comes before it has started", async () => {
+    const { api, calls } = fakeApi();
+    const runCommand = vi.fn(async () => okRun());
+    let deleted!: () => void;
+    api.deleteMessage.mockImplementationOnce(() => new Promise((resolve) => { deleted = () => resolve(true); }));
+    const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { runCommand });
+    await posted(api);
+    const sent = userSends(api, SECRET);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    cancelSecretRequest(String(ADMIN));
+    deleted();
+
+    expect(await sent).toBe(false);
+    expect((await result).message).toMatch(/^The user cancelled the request for API_KEY/);
+    expect(runCommand).not.toHaveBeenCalled();
+    expect(lastText(calls)).toContain('🚫 Cancelled.');
+  });
+
+  it('takes the first of two messages, also when the second is deleted sooner', async () => {
+    const { api } = fakeApi();
+    const runCommand = vi.fn(async () => okRun());
+    let deleted!: () => void;
+    api.deleteMessage.mockImplementationOnce(() => new Promise((resolve) => { deleted = () => resolve(true); }));
+    const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { runCommand });
+    await posted(api);
+
+    const first = userSends(api, SECRET);
+    expect(await userSends(api, 'sent it, does it work?')).toBe(false);
+    deleted();
+
+    expect(await first).toBe(false);
+    await result;
+    expect(runCommand).toHaveBeenCalledWith(expect.any(String), expect.any(String), SECRET);
+  });
+
+  it.each([
+    ['cut at the end of a line', `-----BEGIN-----\n${'a'.repeat(3_000)}`, '\n'],
+    ['cut right through', 'a'.repeat(4_096), ''],
+  ])('puts a secret back together that was too long for one message: %s', async (_how, front, gap) => {
+    const wait = config.MESSAGE_BATCH_TIMEOUT_MS;
+    config.MESSAGE_BATCH_TIMEOUT_MS = 200;
+    try {
+      const { api } = fakeApi();
+      const runCommand = vi.fn(async () => okRun());
+      const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { runCommand });
+      await posted(api);
+      for (const part of [front, 'b'.repeat(2_500), 'the end']) expect(await userSends(api, part)).toBe(false);
+      expect((await result).success).toBe(true);
+      expect(runCommand).toHaveBeenCalledWith(expect.any(String), expect.any(String), `${front}${gap}${'b'.repeat(2_500)}the end`);
+      expect(api.deleteMessage).toHaveBeenCalledTimes(3);
+
+      // One that fits, but only just, is waited for no longer than that.
+      const second = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { runCommand });
+      await vi.waitFor(() => expect(api.sendMessage).toHaveBeenCalledTimes(2));
+      await userSends(api, front);
+      await second;
+      expect(runCommand).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), front);
+    } finally {
+      config.MESSAGE_BATCH_TIMEOUT_MS = wait;
+    }
+  });
+
+  it('takes a secret that starts with a slash, and no command', async () => {
+    const { api } = fakeApi();
+    const runCommand = vi.fn(async () => okRun());
+    const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { runCommand });
+    await posted(api);
+    for (const command of ['/cancel', '/btw is this the right key?', '/my-plugin:a-skill', '/info@some_bot']) {
+      expect(await userSends(api, command)).toBe(true);
+    }
+    const key = '/9j4AAQSkZJRgABAQEAYABgAADkw+tT/x0=';
+    expect(await userSends(api, key)).toBe(false);
+    await result;
+    expect(runCommand).toHaveBeenCalledWith(expect.any(String), expect.any(String), key);
   });
 
   it('ends with the Cancel button, which only the person asked can use', async () => {
@@ -411,15 +501,18 @@ describe('requestSecret', () => {
     await userSends(api, SECRET);
     await vi.waitFor(() => expect(runCommand).toHaveBeenCalled());
 
-    // The same paste again, as a double send would be.
+    // The same paste again, as a double send would be, needs no telling.
+    const notices = () => calls.filter((c) => c.method === 'sendMessage' && c.text?.includes('without passing it on'));
     expect(await userSends(api, SECRET)).toBe(false);
+    expect(notices()).toHaveLength(0);
     expect(await userSends(api, 'and another')).toBe(false);
+    expect(await userSends(api, 'and one more')).toBe(false);
     finishRun();
     await result;
 
     expect(runCommand).toHaveBeenCalledTimes(1);
-    const notices = calls.filter((c) => c.method === 'sendMessage' && c.text?.includes('without passing it on'));
-    expect(notices).toHaveLength(1);
+    expect(notices()).toHaveLength(1);
+    expect(api.deleteMessage).toHaveBeenCalledTimes(4);
   });
 
   it('says when the command failed, and that the secret was not kept', async () => {
@@ -637,6 +730,33 @@ describe('requestSecret over a restart of the bot', () => {
     expect(await userSends(api, SECRET, ADMIN, 50)).toBe(false);
     expect((await result).success).toBe(true);
     expect(runCommand).toHaveBeenCalledWith(expect.any(String), expect.any(String), SECRET);
+  });
+
+  it.each([
+    ['a secret', 'paste', 'I lost it. Please send it again.'],
+    ['a sign-in code', 'claude-setup-token', 'I lost it. Open the sign-in page again for a new code'],
+  ] as const)('asks again for %s that came in just as the bot went down, and sees to it that it is deleted', async (_what, source, asks) => {
+    const { api, calls } = fakeApi();
+    const store = disk();
+    const req = baseRequest({ source });
+    api.deleteMessage.mockImplementationOnce(() => new Promise(() => {}));
+    void requestSecret(chatCtx(api), String(ADMIN), req, undefined, { journal: store.open(), startSetupToken: () => linkSetup(LINK1) });
+    await vi.waitFor(() => expect(store.text()).toContain('"question"'));
+    void userSends(api, SECRET, ADMIN, 777);
+    await vi.waitFor(() => expect(store.text()).toContain('777'));
+    expect(store.text()).not.toContain(SECRET);
+    const after = goneWith(store.text());
+
+    const runCommand = vi.fn(async () => okRun());
+    const result = requestSecret(chatCtx(api), String(ADMIN), req, undefined, {
+      journal: after.open(), runCommand, startSetupToken: () => linkSetup(LINK2, TOKEN),
+    });
+    await vi.waitFor(() => expect(calls.map((c) => c.text)).toContainEqual(expect.stringContaining(asks)));
+    expect(api.deleteMessage).toHaveBeenLastCalledWith(ADMIN, 777);
+
+    await userSends(api, SECRET);
+    expect((await result).success).toBe(true);
+    expect(runCommand).toHaveBeenCalledOnce();
   });
 
   it('gives the same answer again without running the command again', async () => {

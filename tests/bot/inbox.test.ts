@@ -646,7 +646,7 @@ describe('messages still being gathered when the bot goes down', () => {
     await pause(1_500);
     expect(textsSent().filter((text) => text.startsWith('🔔'))).toHaveLength(1);
     await tap(`queued:send:${lead}`);
-    await promptsAre(`${'x'.repeat(2_500)}\nthe tail`);
+    await promptsAre(`${'x'.repeat(2_500)}the tail`);
   });
 
   it('go in the order they were sent, also with what was sent while there was no bot', async () => {

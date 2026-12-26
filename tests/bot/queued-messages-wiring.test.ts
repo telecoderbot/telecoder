@@ -58,7 +58,7 @@ const { createBot } = await import('../../src/bot/bot.js');
 const { sessionManager } = await import('../../src/claude/session-manager.js');
 const { armReminders, forgetParkedMessages, initParkedMessages } = await import('../../src/bot/middleware/queued-messages.js');
 const { config } = await import('../../src/config.js');
-const { SPLIT_PART_MIN_LENGTH } = await import('../../src/bot/middleware/text-collector.js');
+const { SPLIT_PART_MIN_LENGTH } = await import('../../src/telegram/split-text.js');
 
 const CHAT = 1; // In the suite's ALLOWED_USER_IDS.
 const GROUP = -1009990001; // In the suite's ALLOWED_GROUP_IDS.

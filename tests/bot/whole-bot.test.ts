@@ -5,6 +5,9 @@
  */
 
 import { describe, it, expect, onTestFinished, vi } from 'vitest';
+import * as fs from 'fs';
+import * as path from 'path';
+import type { Context } from 'grammy';
 import { claudeLog } from '../helpers/claude-log.js';
 import {
   CHAT,
@@ -17,6 +20,7 @@ import {
   edit,
   fx,
   hold,
+  later,
   now,
   onDisk,
   pause,
@@ -150,6 +154,61 @@ describe('messages sent together in a group', () => {
     await vi.waitFor(() => expect(fx.prompts).toEqual([expect.stringMatching(/^User sent 3 messages together, 2 of them forwarded\./)]), WAIT);
     expect(fx.prompts[0]).toContain('which of these is right?');
     expect(fx.prompts[0]).not.toContain('@probe_bot');
+  });
+});
+
+describe('while Claude waits for a secret', () => {
+  /** Claude asks for one. What it does with the secret: `command`, and what that wrote to $OUT. */
+  async function askForSecret(command: string): Promise<() => string | undefined> {
+    const { requestSecret, cancelSecretRequest } = await import('../../src/claude/secret-request.js');
+    const out = path.join(HOME, 'secret-out');
+    fs.rmSync(out, { force: true });
+    const ctx = { chat: { id: CHAT, type: 'private' }, api: now.bot.api } as unknown as Context;
+    const result = requestSecret(ctx, String(CHAT), { name: 'API_KEY', purpose: '', command: `OUT=${out}; ${command}`, source: 'paste' });
+    // vi.resetModules() leaves a module alone that is mocked with the original in it, so this would outlive the test.
+    onTestFinished(async () => { cancelSecretRequest(String(CHAT)); await result; });
+    await vi.waitFor(() => expect(textsSent()).toContainEqual(expect.stringMatching(/^🔐/)), WAIT);
+    await pause(20);
+    return () => (fs.existsSync(out) ? fs.readFileSync(out, 'utf-8') : undefined);
+  }
+  const KEEP = 'printf %s "$SECRET" > "$OUT"';
+
+  it('takes one that is forwarded, and nothing of it goes to Claude or to disk', async () => {
+    send('first');
+    await promptsAre('first');
+    const kept = await askForSecret(KEEP);
+    send('hunter2', CHAT, { ...later(), ...FORWARDED });
+    await vi.waitFor(() => expect(kept()).toBe('hunter2'), WAIT);
+    expect(callsTo('deleteMessage')).toHaveLength(1);
+    expect(onDisk()).toEqual(['first']);
+
+    await answer('first');
+    await pause(1_200);
+    expect(fx.prompts).toEqual(['first']);
+  });
+
+  it('takes one that Telegram split, and what comes behind it goes to Claude after a /cancel', async () => {
+    now.config.MESSAGE_BATCH_TIMEOUT_MS = 300;
+    const kept = await askForSecret(`${KEEP}; sleep 1`);
+    send('a'.repeat(4_096), CHAT, later());
+    send('b'.repeat(100), CHAT, later());
+    await vi.waitFor(() => expect(kept()).toBe('a'.repeat(4_096) + 'b'.repeat(100)), WAIT);
+
+    send('/cancel');
+    send('do this instead', CHAT, later());
+    await promptsAre('do this instead');
+    expect(callsTo('deleteMessage')).toHaveLength(2);
+  });
+
+  it("doesn't take the rest of a long /steer for it", async () => {
+    now.config.MESSAGE_BATCH_TIMEOUT_MS = 300;
+    const kept = await askForSecret(KEEP);
+    const long = 'fix this. '.repeat(300).trim();
+    send(`/steer ${long}`, CHAT, later());
+    send('and that', CHAT, later());
+    await promptsAre(`${long}\nand that`);
+    expect(kept()).toBeUndefined();
+    expect(callsTo('deleteMessage')).toHaveLength(0);
   });
 });
 

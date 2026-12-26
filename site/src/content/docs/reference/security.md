@@ -24,6 +24,7 @@ sidebar:
 - **Secrets** — loaded from `.env` (gitignored), never committed
 - **Secret requests** — a key Claude asks for goes from your message into the
   command it named, and the message is deleted; Claude sees only the result.
+  Typed, pasted or forwarded, and also one so long that Telegram splits it.
   Private chats with an admin only
 - **Gate fails closed** — a tool runs only on the bot's explicit
   allow: if the bot can't be reached (stopped, erroring), the tool is

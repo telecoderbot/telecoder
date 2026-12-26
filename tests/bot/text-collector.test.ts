@@ -16,7 +16,8 @@ import { registerBotCommandName } from '../../src/claude/command-parser.js';
 import { acceptTypedAnswers } from '../../src/claude/typed-answer.js';
 import { bundleParts, wasSplit } from '../../src/bot/middleware/gathered.js';
 import { markSecondPass } from '../../src/bot/middleware/second-pass.js';
-import { FORWARD_GAP_MS, SPLIT_PART_MIN_LENGTH, createTextMiddleware } from '../../src/bot/middleware/text-collector.js';
+import { FORWARD_GAP_MS, createTextMiddleware } from '../../src/bot/middleware/text-collector.js';
+import { SPLIT_PART_MIN_LENGTH } from '../../src/telegram/split-text.js';
 
 function msgCtx(messageId: number, extra: Partial<Message> = {}, from = 1): Context {
   const message = { message_id: messageId, date: 0, chat: { id: 1, type: 'private' }, ...extra };
@@ -50,7 +51,7 @@ describe('a long text that Telegram split', () => {
   it('goes on as one, the last part however short, and one that starts like a path', async () => {
     const collect = createTextMiddleware();
     const next = vi.fn(async () => {});
-    const first = text(1, long('a'));
+    const first = text(1, long('a paste'));
 
     const done = collect(first, next);
     await collect(text(2, '/home/rik/b'), next);
@@ -62,8 +63,18 @@ describe('a long text that Telegram split', () => {
     await vi.advanceTimersByTimeAsync(100);
     await done;
     expect(next).toHaveBeenCalledOnce();
-    expect(first.message!.text).toBe(`${long('a')}\n/home/rik/b\nc`);
+    expect(first.message!.text).toBe(`${long('a paste')}\n/home/rik/b\nc`);
     expect(wasSplit(first.message!)).toBe(true);
+  });
+
+  it('gets nothing in between where it was cut right through', async () => {
+    const url = text(1, long('https://example.com/?q='));
+    const words = text(2, `some words and ${'x'.repeat(4_081)}`);
+    expect(words.message!.text).toHaveLength(4_096);
+    await atOnce([url, text(3, 'the_rest')], 1_500);
+    await atOnce([words, text(4, 'xxx')], 1_500);
+    expect(url.message!.text).toBe(`${long('https://example.com/?q=')}the_rest`);
+    expect(words.message!.text).toBe(`some words and ${'x'.repeat(4_084)}`);
   });
 
   it('goes on alone when no part follows, with nothing on it that says otherwise', async () => {
@@ -101,15 +112,11 @@ describe('a long text that Telegram split', () => {
     expect(await atOnce(contexts, 0)).toEqual(contexts);
   });
 
-  it("isn't waited for or added to by what may be a secret", async () => {
-    secret.text = 'hunter2';
-    const contexts = [text(1, long()), text(2, 'hunter2')];
-    expect(await atOnce(contexts, 0)).toEqual(contexts);
-    expect(contexts[0]!.message!.text).not.toContain('hunter2');
-
-    secret.text = long();
-    const key = text(3, long());
-    expect(await atOnce([key], 0)).toEqual([key]);
+  it("stays whole when a secret is asked for as it's sent", async () => {
+    secret.text = 'the rest of it';
+    const paste = text(1, long('see '));
+    expect(await atOnce([paste, text(2, 'the rest of it')], 1_500)).toEqual([paste]);
+    expect(paste.message!.text).toBe(`${long('see ')}\nthe rest of it`);
   });
 
   it('can be the comment on forwards', async () => {
@@ -173,6 +180,22 @@ describe('messages forwarded together', () => {
     expect(await atOnce(contexts, FORWARD_GAP_MS - 1)).toEqual([contexts[0]]);
     expect(await atOnce(contexts, FORWARD_GAP_MS)).toEqual(contexts);
     expect(bundleParts(contexts[0]!.message)).toBeUndefined();
+  });
+
+  it.each([
+    ['typed', (t: string) => text(2, t)],
+    ['forwarded', (t: string) => forward(2, t)],
+    ['long', () => text(2, long())],
+  ])("don't hold up or take in what may be a secret: %s", async (_how, send) => {
+    const key = send('hunter2');
+    secret.text = key.message!.text;
+    expect(await atOnce([key], 0)).toEqual([key]);
+    expect(bundleParts(key.message)).toBeUndefined();
+
+    const first = forward(1, 'one');
+    if (key.message!.forward_origin) return;
+    expect(await atOnce([first, key], 0)).toEqual([first, key]);
+    expect(bundleParts(first.message)).toEqual([]);
   });
 
   it("aren't waited for by the answer to a question", async () => {

@@ -31,7 +31,8 @@
  * Text that answers something doesn't wait for forwards: a command, a `!` line, an
  * answer to a question, or a reply to one of the bot's prompts. Those are taken
  * further down the chain, and holding them would only slow them down. What may be a
- * secret isn't held at all, nor taken in.
+ * secret, forwarded or not, isn't held at all. So whatever is held was sent before
+ * one was asked for, and what arrives as a part of that isn't the answer to it.
  *
  * Gathering is per sender, so two people in a group don't end up in one prompt. It
  * runs behind auth, so only an allowed sender's messages are held, and ahead of the
@@ -48,6 +49,7 @@ import { getBotCommandNames, getForwardedCommandNames } from '../../claude/comma
 import { mayBeSecret } from '../../claude/secret-request.js';
 import { pickTaker } from '../../claude/typed-answer.js';
 import { repliedForceReplyFlow } from '../../telegram/force-reply-tracker.js';
+import { gapBehind, mayHaveMore } from '../../telegram/split-text.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
 import { absorb } from '../inbox.js';
 import { keepOrder, senderKey, sentWithin } from './in-order.js';
@@ -58,13 +60,6 @@ import { isSecondPass } from './second-pass.js';
  * forwards everything picked in one request, so they arrive within moments.
  */
 export const FORWARD_GAP_MS = 1000;
-
-/**
- * The shortest message that may have more parts coming. Clients split at 4096
- * characters but back up to a paragraph or word break to do it, so the front
- * part can come out well short of that.
- */
-export const SPLIT_PART_MIN_LENGTH = 2000;
 
 interface Gathering {
   /** The parts of one text, the first of which leads all that's gathered here. */
@@ -98,11 +93,6 @@ function answersSomething(ctx: Context, message: Message): boolean {
   return sessionKey !== undefined && pickTaker(sessionKey, message) !== undefined;
 }
 
-/** Whether a text can be the front of a split one. */
-function mayBeSplit(ctx: Context, message: Message): boolean {
-  return config.MESSAGE_BATCH_TIMEOUT_MS > 0 && (message.text?.length ?? 0) >= SPLIT_PART_MIN_LENGTH && !isSecret(ctx, message);
-}
-
 function isBotCommand(message: Message): boolean {
   const command = message.text?.match(/^\/(\w+)(?:@\w+)?(?:\s|$)/)?.[1];
   return command !== undefined && (getBotCommandNames().has(command) || getForwardedCommandNames().has(command));
@@ -119,7 +109,7 @@ function takeIn(ctx: Context, message: Message, open: Gathering): boolean {
   } else if (!isPlainText(message)) {
     return false;
   } else if (open.split) {
-    if (isBotCommand(message) || isSecret(ctx, message)) return false;
+    if (isBotCommand(message)) return false;
     open.text.push(message);
   } else {
     if (open.forwards === 0 || answersSomething(ctx, message)) return false;
@@ -142,7 +132,7 @@ function joined(parts: Message[]): { text: string; entities: MessageEntity[] } {
   let text = '';
   const entities: MessageEntity[] = [];
   for (const [i, part] of parts.entries()) {
-    if (i > 0) text += '\n';
+    if (i > 0) text += gapBehind(parts[i - 1]!.text!);
     for (const entity of part.entities ?? []) entities.push({ ...entity, offset: entity.offset + text.length });
     text += part.text;
   }
@@ -162,10 +152,10 @@ export function createTextMiddleware(): MiddlewareFn<Context> {
 
     const goOn = takePlace(key, next);
     open?.close();
-    if (!message) return goOn();
+    if (!message || isSecret(ctx, message)) return goOn();
 
     const forwarded = isForward(message);
-    const split = isPlainText(message) && mayBeSplit(ctx, message);
+    const split = isPlainText(message) && mayHaveMore(message.text!);
     const comments = forwarded || (isPlainText(message) && !answersSomething(ctx, message));
     const waitMs = Math.max(
       split ? config.MESSAGE_BATCH_TIMEOUT_MS : 0,
