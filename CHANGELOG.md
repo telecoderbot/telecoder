@@ -86,7 +86,8 @@ reasoning — the commit bodies are the long form, this is the index.
   message of its own.
 - **What the bot sends on for you gets to Claude.** With `/collect` open, a message you
   had set aside, or one that waited out a restart, went into the collection. The text
-  of a `/steer` could be taken for the secret Claude had asked for.
+  of a `/steer` could be taken for the secret Claude had asked for, and so could
+  what you sent right behind a `/cancel`.
 - **Editing a queued message keeps what was sent with it.** An edit to the comment
   on forwarded messages, or to the caption of an album, sent Claude that one alone.
 - **The log leaves out secrets.** A failed request to Telegram could be logged with

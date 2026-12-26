@@ -310,6 +310,37 @@ describe('requestSecret', () => {
     expect(await userSends(api, 'hello')).toBe(true);
   });
 
+  it("doesn't take what is sent right behind the /cancel, while the request still has to be closed", async () => {
+    const { api } = fakeApi();
+    const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { runCommand: async () => okRun() });
+    await posted(api);
+    let land!: () => void;
+    api.editMessageText.mockImplementationOnce(() => new Promise((resolve) => { land = () => resolve(true); }));
+
+    cancelSecretRequest(String(ADMIN));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await userSends(api, 'do something else')).toBe(true);
+    expect(api.deleteMessage).not.toHaveBeenCalled();
+    land();
+    await result;
+  });
+
+  it('still takes a second paste of a secret that is in use, also after a /cancel', async () => {
+    const { api } = fakeApi();
+    let finish!: () => void;
+    const runCommand = () => new Promise<CommandRun>((resolve) => { finish = () => resolve(okRun()); });
+    const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { runCommand });
+    await posted(api);
+    await userSends(api, SECRET);
+    await vi.waitFor(() => expect(finish).toBeDefined());
+
+    cancelSecretRequest(String(ADMIN));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await userSends(api, SECRET)).toBe(false);
+    finish();
+    expect((await result).success).toBe(true);
+  });
+
   it('ends with the Cancel button, which only the person asked can use', async () => {
     const { api } = fakeApi();
     const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { runCommand: async () => okRun() });

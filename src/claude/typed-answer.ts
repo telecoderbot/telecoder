@@ -45,9 +45,11 @@ export interface TypedAnswerTaker {
   /**
    * Hand over a message as the answer. False when the question can't take it
    * after all, such as one a tap answered a moment ago, and the message goes
-   * on as an ordinary one.
+   * on as an ordinary one. What there is to show for it goes on by itself: once
+   * it has the answer the message is dealt with, and a restart that comes in
+   * between would send it to Claude as well.
    */
-  take(ctx: Context, text: string): Promise<boolean>;
+  take(ctx: Context, text: string): boolean;
 }
 
 /** Open questions, in the order they were asked. */
@@ -127,7 +129,7 @@ export const captureTypedAnswers: MiddlewareFn<Context> = async (ctx, next) => {
 
   const keyInfo = getSessionKeyFromCtx(ctx);
   const taker = keyInfo ? pickTaker(keyInfo.sessionKey, message) : undefined;
-  if (!taker || !(await taker.take(ctx, text))) return next();
+  if (!taker?.take(ctx, text)) return next();
 };
 
 /** For tests: forget every open question. */

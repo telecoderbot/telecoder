@@ -614,20 +614,20 @@ async function showForm(
 }
 
 /** A message sent while the form is open: the answer to the question on screen. */
-async function takeTypedFormAnswer(api: Api, form: OpenQuestion, ctx: Context, text: string): Promise<boolean> {
+function takeTypedFormAnswer(api: Api, form: OpenQuestion, ctx: Context, text: string): boolean {
   const outcome = typeFormAnswer(form.id, text, ctx.from?.id);
   if (outcome.kind === 'expired' || outcome.kind === 'forbidden') return false;
   if (outcome.kind === 'none-open') {
     // Kept out of the queue all the same: it would only wait there for a
     // Submit that this message can't give.
-    await ctx.reply(
+    void ctx.reply(
       'Every question already has an answer. To change one, tap its number above and send the new answer, or tap Submit.',
       { reply_parameters: { message_id: ctx.message!.message_id, allow_sending_without_reply: true } },
     ).catch(() => {});
     return true;
   }
-  await showForm(api, form, outcome);
-  await acknowledgeTypedAnswer(ctx);
+  void showForm(api, form, outcome);
+  void acknowledgeTypedAnswer(ctx);
   return true;
 }
 

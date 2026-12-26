@@ -26,7 +26,7 @@ function openQuestion(messageId: number, accept = true, sessionKey = String(CHAT
     sessionKey,
     chatId: CHAT,
     messageId,
-    take: async (_ctx, text) => {
+    take: (_ctx, text) => {
       if (accept) taken.push(text);
       return accept;
     },

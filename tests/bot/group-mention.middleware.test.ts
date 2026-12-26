@@ -101,7 +101,7 @@ describe('isAddressedToBot', () => {
 
   it('accepts a reply to a question Claude is waiting on, as an answer in the sender\'s words', () => {
     const stop = acceptTypedAnswers({
-      sessionKey: String(GROUP), chatId: GROUP, messageId: PROMPT_MSG_ID, take: async () => true,
+      sessionKey: String(GROUP), chatId: GROUP, messageId: PROMPT_MSG_ID, take: () => true,
     });
     try {
       expect(isAddressedToBot(makeCtx({ text: 'neither, use the cache', replyFromId: BOT_ID }))).toBe(true);

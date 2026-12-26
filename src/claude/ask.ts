@@ -79,8 +79,8 @@ export interface Asking<A> {
   withdraw(id: string): void;
   /** Put it in the chat, with `id` on its buttons. */
   post(id: string): Promise<PostedQuestion>;
-  /** A message sent while it's open. False when it isn't the answer after all. */
-  takeText?(ctx: Context, text: string, question: OpenQuestion): Promise<boolean>;
+  /** A message sent while it's open. False when it isn't the answer after all. See TypedAnswerTaker. */
+  takeText?(ctx: Context, text: string, question: OpenQuestion): boolean;
   /** It is in the chat now. */
   posted?(): Promise<void>;
   /** It got its answer, or nobody waits for one any more. */
@@ -173,9 +173,9 @@ export async function askAndClose(api: ClosingApi, journal: Journal, q: Question
     },
     withdraw: withdrawPendingQuestion,
     takeText: q.takesText
-      ? async (ctx, text, { id }) => {
+      ? (ctx, text, { id }) => {
         if (resolvePendingQuestionWithText(id, text, ctx.from?.id) !== 'resolved') return false;
-        await acknowledgeTypedAnswer(ctx);
+        void acknowledgeTypedAnswer(ctx);
         return true;
       }
       : undefined,

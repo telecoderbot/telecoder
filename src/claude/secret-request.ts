@@ -610,6 +610,8 @@ export async function requestSecret(
       };
     }
     if (why === 'user') {
+      // Before anything that takes time: what they send now is for Claude.
+      pending.delete(sessionKey);
       await show(`🚫 Cancelled.${warning}`);
       return {
         success: true,
