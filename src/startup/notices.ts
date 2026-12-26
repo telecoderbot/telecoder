@@ -3,7 +3,7 @@
  * chat that its task was cut off mid-run, and confirming a user-initiated
  * restart actually landed.
  *
- * Both consult the `notified` set the session-restore paths fill in, so a chat
+ * Both go by the `notified` set every startup message fills in, so a chat
  * that already heard from us this startup doesn't get piled on.
  */
 
@@ -34,8 +34,6 @@ export async function notifyInterruptedSessions(bot: Bot, notified: Set<string>)
   for (const entry of interrupted) {
     const { chatId, threadId } = parseSessionKey(entry.sessionKey);
     if (!allowedIds.has(chatId)) continue;
-    // Auto-resume already showed this session's task list with its recap.
-    const listShown = notified.has(entry.sessionKey);
 
     // Make sure the session is live in memory so the user can immediately reply.
     if (!sessionManager.getSession(entry.sessionKey)) {
@@ -62,10 +60,8 @@ export async function notifyInterruptedSessions(bot: Bot, notified: Set<string>)
       }
     }
 
-    if (!listShown) {
-      const claudeSessionId = sessionManager.getSession(entry.sessionKey)?.claudeSessionId;
-      await taskListDisplay.showRestored(bot.api, entry.sessionKey, claudeSessionId);
-    }
+    const claudeSessionId = sessionManager.getSession(entry.sessionKey)?.claudeSessionId;
+    await taskListDisplay.showRestored(bot.api, entry.sessionKey, claudeSessionId);
   }
 }
 

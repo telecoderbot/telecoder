@@ -41,7 +41,8 @@ in a process of its own beside the bots, the Claude host, and the restarted bot 
 with it: background tasks keep running, a self-paced `/loop` keeps its next wake-up, and
 what Claude reports in the seconds without a bot arrives once it's back. Only a turn that
 is running ends with the bot, so `/botrebuild idle` waits for turns and not for background
-work. After an update or a change of settings that alters how `claude` is started, a
+work. [Messages waiting behind that turn](working-while-claude-works.md#messages-that-have-to-wait)
+go to Claude once the bot is back. After an update or a change of settings that alters how `claude` is started, a
 thread gets a new `claude` with its next message, in the same conversation, once it has
 no background work.
 

@@ -40,6 +40,7 @@ import { getSessionKeyFromCtx, parseSessionKey, type SessionKey } from '../../ut
 import { albumParts } from '../middleware/album-collector.js';
 import { bundleParts } from '../middleware/forward-collector.js';
 import { replayInPlace } from '../middleware/queued-messages.js';
+import { hasBeenInLine } from '../middleware/second-pass.js';
 
 type MessageUpdate = Update & { message: Message };
 
@@ -189,7 +190,7 @@ export const collectMessages: MiddlewareFn<Context> = async (ctx, next) => {
   }
 
   const m = ctx.message;
-  if (!m || !ctx.from || bundleParts(m) || albumParts(m) || !hasContent(m)) return next();
+  if (!m || !ctx.from || bundleParts(m) || albumParts(m) || !hasContent(m) || hasBeenInLine(ctx.update)) return next();
   const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
   const c = sessionKey ? collections.get(sessionKey) : undefined;
   if (!c || !sessionKey || c.ownerId !== ctx.from.id) return next();
@@ -260,11 +261,16 @@ export async function handleCollectCallback(ctx: Context): Promise<void> {
     await ctx.answerCallbackQuery({ text: 'Nothing collected yet. Send or forward something first.' }).catch(() => {});
     return;
   }
-  await ctx.answerCallbackQuery().catch(() => {});
   const n = c.updates.length;
-  await close(ctx.api, c, `📤 Sent ${n} ${n === 1 ? 'message' : 'messages'} to Claude as one.`);
   console.log(`[Collect] Sending ${n} collected messages in ${c.sessionKey}`);
+  // Taken off the list and sent in one go: a second tap finds nothing to send,
+  // and a restart finds it in one place or the other.
+  collections.delete(c.sessionKey);
   void replayInPlace(first, { bundle: rest.map((u) => u.message) } as Partial<Message>).catch((err: unknown) => {
     console.error('[Collect] Sending the collection failed:', sanitizeError(err));
   });
+  await Promise.all([
+    ctx.answerCallbackQuery().catch(() => {}),
+    close(ctx.api, c, `📤 Sent ${n} ${n === 1 ? 'message' : 'messages'} to Claude as one.`),
+  ]);
 }

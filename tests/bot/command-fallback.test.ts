@@ -20,7 +20,8 @@ vi.mock('../../src/claude/available-commands.js', () => ({
 }));
 vi.mock('../../src/claude/project-commands.js', () => ({ getProjectCommands: () => [] }));
 vi.mock('../../src/utils/resolve-claude-bin.js', () => ({ resolveClaudeBin: () => 'claude' }));
-vi.mock('../../src/bot/middleware/group-mention.middleware.js', () => ({ markAlreadyAddressed: vi.fn() }));
+const sendThrough = vi.fn(async (_update: unknown) => true);
+vi.mock('../../src/bot/middleware/queued-messages.js', () => ({ sendThrough }));
 
 const sent: Array<{ text: string; opts: { reply_markup: { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> } } }> = [];
 vi.mock('../../src/telegram/send.js', () => ({
@@ -31,9 +32,7 @@ vi.mock('../../src/telegram/send.js', () => ({
   editCallbackMessage: vi.fn(async () => {}),
 }));
 
-const { offerCommandFix, handleCommandFixCallback, initCommandFallback } = await import('../../src/bot/handlers/command-fallback.js');
-const handleUpdate = vi.fn(async () => {});
-initCommandFallback({ handleUpdate } as never);
+const { offerCommandFix, handleCommandFixCallback } = await import('../../src/bot/handlers/command-fallback.js');
 
 function typed(text: string, messageId = 10) {
   return {
@@ -46,7 +45,7 @@ function typed(text: string, messageId = 10) {
 
 beforeEach(() => {
   sent.length = 0;
-  handleUpdate.mockClear();
+  sendThrough.mockClear();
 });
 
 describe('the typo fallback', () => {
@@ -75,8 +74,8 @@ describe('the typo fallback', () => {
     } as unknown as Context;
     await handleCommandFixCallback(tap);
 
-    expect(handleUpdate).toHaveBeenCalledOnce();
-    const update = (handleUpdate.mock.calls[0] as unknown as [{ message: { text: string; message_id: number } }])[0];
+    expect(sendThrough).toHaveBeenCalledOnce();
+    const update = sendThrough.mock.calls[0][0] as { message: { text: string; message_id: number } };
     expect(update.message.text).toBe('/shels now');
     // Coming back through the bot, the fallback lets it go to Claude Code.
     expect(await offerCommandFix(typed('/shels now', update.message.message_id), '5', '/shels now')).toBe(false);

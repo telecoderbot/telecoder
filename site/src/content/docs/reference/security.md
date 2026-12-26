@@ -40,12 +40,13 @@ sidebar:
 ## What it stores and sends
 
 TeleCoder has no server of its own. Its state stays on your machine, in `~/.telecoder`
-(owner-only permissions), and includes session metadata and preferences. On a shared bot it also
-includes the Telegram ids and names of the people it has seen or let in.
+(owner-only permissions), and includes session metadata, preferences, and the messages still
+waiting for Claude or set aside. On a shared bot it also includes the Telegram ids and names of
+the people it has seen or let in.
 
 Your messages go through Telegram to Claude Code, as if you had typed them in its terminal.
 A secret you send when Claude asks for one is the exception: it goes to Telegram like any
-message, until the bot deletes it, and from there only into the command Claude named. A Claude
+message, until the bot deletes it, and from there only into the command Claude named, never to disk. A Claude
 token made with `claude setup-token` doesn't go through Telegram at all. Claude Code keeps its
 own session transcripts in `~/.claude`. Voice notes are transcribed by Groq, only if you set it up. Nothing is published anywhere:
 a long reply arrives in the chat in full.

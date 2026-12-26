@@ -33,6 +33,8 @@
 
 import { type Context, type MiddlewareFn } from 'grammy';
 import type { Message } from 'grammy/types';
+import { absorb } from '../inbox.js';
+import { hasBeenInLine } from './second-pass.js';
 
 /**
  * How long after the last file the lot is taken as complete. The files of one
@@ -42,6 +44,7 @@ import type { Message } from 'grammy/types';
 export const ALBUM_WAIT_MS = 1000;
 
 interface PendingAlbum {
+  lead: Message;
   parts: Message[];
   timer: NodeJS.Timeout;
   close: () => void;
@@ -63,7 +66,7 @@ export function createAlbumMiddleware(): MiddlewareFn<Context> {
   return async (ctx, next) => {
     const message = ctx.message;
     // A bundle carries its album's parts already, each on its own.
-    if (!message || albumParts(message) || (message as { bundle?: unknown }).bundle || !ctx.chat) return next();
+    if (!message || albumParts(message) || (message as { bundle?: unknown }).bundle || !ctx.chat || hasBeenInLine(ctx.update)) return next();
 
     const thread = message.is_topic_message ? message.message_thread_id : undefined;
     const key = `${ctx.chat.id}:${thread ?? ''}:${ctx.from?.id ?? ''}`;
@@ -81,6 +84,7 @@ export function createAlbumMiddleware(): MiddlewareFn<Context> {
 
     if (existing) {
       existing.parts.push(message);
+      absorb(message, existing.lead);
       existing.timer.refresh();
       return; // absorbed into the first file
     }
@@ -93,7 +97,7 @@ export function createAlbumMiddleware(): MiddlewareFn<Context> {
         resolve();
       };
       const timer = setTimeout(close, ALBUM_WAIT_MS);
-      albums.set(key, { parts, timer, close });
+      albums.set(key, { lead: message, parts, timer, close });
     });
 
     if (parts.length > 0) {

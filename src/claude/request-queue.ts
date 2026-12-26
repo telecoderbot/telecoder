@@ -14,6 +14,18 @@ const processingFlags: Map<string, boolean> = new Map();
 // /cancel from a turn that failed on its own.
 const cancelledChats: Set<string> = new Set();
 
+/** Set when the bot is on its way out: what's in line stays there. See holdNewTurns. */
+let held = false;
+
+/**
+ * Start no more turns: the bot is going down, and one started now would end with
+ * it a moment later. What would have started is still in the inbox
+ * (bot/inbox.ts), for the next bot.
+ */
+export function holdNewTurns(): void {
+  held = true;
+}
+
 export function getAbortController(sessionKey: string): AbortController | undefined {
   return activeAbortControllers.get(sessionKey);
 }
@@ -72,7 +84,7 @@ export async function queueRequest<T>(
 }
 
 async function processQueue(sessionKey: string): Promise<void> {
-  if (processingFlags.get(sessionKey)) {
+  if (held || processingFlags.get(sessionKey)) {
     return;
   }
 

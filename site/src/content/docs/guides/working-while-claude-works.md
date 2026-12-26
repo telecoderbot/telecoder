@@ -178,6 +178,11 @@ Until Claude has the message, the notice has these buttons:
 
 Editing a waiting message changes what gets sent.
 
+A restart of the bot doesn't lose what's waiting, and neither does a crash. Once the bot is
+back, the messages go to Claude in the order you sent them, ahead of anything new. If the bot
+was gone for more than an hour, or kept crashing, it asks about each one first, with
+**📤 Send** and **🗑 Drop**.
+
 ## Stopping
 
 `/cancel` stops the turn and drops the messages waiting behind it. Set-aside

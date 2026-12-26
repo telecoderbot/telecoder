@@ -23,6 +23,20 @@ reasoning — the commit bodies are the long form, this is the index.
   when an update changed the launcher. The launcher has to be restarted by hand
   once to learn it.
 
+- **Waiting messages survive a restart.** A message queued behind a turn, or
+  still being gathered with the ones sent along with it, was lost when the bot
+  restarted or crashed, with *⏳ Queued* still standing under it. Messages are now
+  kept on disk until they have been dealt with, and go to Claude once the bot is
+  back, in the order they were sent and ahead of anything new. After more than
+  an hour without a bot, or a few crashes in a row, it asks about each first. A
+  bot command or a button tap that was waiting its turn is carried out too.
+
+### Changed
+
+- **`/cancel` while a spinoff is still compacting drops its task as well**, as it
+  does for `/refocus`. The task used to start all the same, in a conversation
+  that hadn't been compacted.
+
 ### Fixed
 
 - **A thread's last use is recorded again.** Since the SDK transport was removed
@@ -38,6 +52,14 @@ reasoning — the commit bodies are the long form, this is the index.
 - **"Restarted and is ready" arrives when the last used thread was deleted.** It
   was sent to that thread all the same, and lost. It now goes to the most
   recently used thread that still exists.
+- **A button tapped long after its message was sent does what it says.** Telegram
+  refuses the bot's answer to a tap after a while, and the bot then stopped
+  there: a tap that waited behind a long turn did nothing.
+- **A thread keeps its topic over a restart.** The next message named the thread
+  as if it were the first one in it.
+- **A restart no longer counts as using a thread.** The recap after `/botrestart`
+  and `/botrebuild` marked every thread it was posted in as just used, so with
+  frequent restarts the same threads kept getting it.
 
 ## [1.5.0] — 2026-12-20
 

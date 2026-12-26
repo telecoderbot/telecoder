@@ -17,7 +17,7 @@
  * miss still has a button that sends it to Claude Code as typed.
  */
 
-import { InlineKeyboard, type Bot, type Context } from 'grammy';
+import { InlineKeyboard, type Context } from 'grammy';
 import type { Update } from 'grammy/types';
 import { getBotCommandNames, getForwardedCommandNames } from '../../claude/command-parser.js';
 import { getAvailableCommands, getCachedAvailableCommands } from '../../claude/available-commands.js';
@@ -26,7 +26,7 @@ import { resolveClaudeBin } from '../../utils/resolve-claude-bin.js';
 import { CLAUDE_CODE_COMMAND_NAMES } from '../../claude/native-commands.js';
 import { sanitizeError } from '../../utils/sanitize.js';
 import { projectFor } from './session-guard.js';
-import { markAlreadyAddressed } from '../middleware/group-mention.middleware.js';
+import { sendThrough } from '../middleware/queued-messages.js';
 import { buildUnknownCommandMessage, findCommandFix, type CommandFix } from '../command-catalog.js';
 import { EntityText } from '../../telegram/entities.js';
 import { editCallbackMessage, replyFormatted } from '../../telegram/send.js';
@@ -55,13 +55,6 @@ const AS_TYPED = 'typed';
 /** Messages the "as typed" button re-sent, which the fallback lets through. */
 const letThrough = new Set<string>();
 const BUTTON_MAX = 48;
-
-let botRef: Bot | undefined;
-
-/** Called once, so a tap can send the corrected message back through the bot. */
-export function initCommandFallback(bot: Bot): void {
-  botRef = bot;
-}
 
 function key(chatId: number, messageId: number): string {
   return `${chatId}:${messageId}`;
@@ -163,7 +156,7 @@ export async function handleCommandFixCallback(ctx: Context): Promise<void> {
   const picked = parsed.data.slice(CALLBACK_PREFIX.length);
   const asTyped = picked === AS_TYPED;
   const choice = asTyped ? undefined : entry?.fix.suggestions[Number(picked)];
-  if (!entry || (!choice && !asTyped) || entry.expiresAt < Date.now() || !botRef) {
+  if (!entry || (!choice && !asTyped) || entry.expiresAt < Date.now()) {
     await ctx.answerCallbackQuery({ text: 'That suggestion has expired — type the command again.' });
     return;
   }
@@ -176,7 +169,6 @@ export async function handleCommandFixCallback(ctx: Context): Promise<void> {
     // grammY finds commands by their entity, so the new token needs one.
     update.message.entities = [{ type: 'bot_command', offset: 0, length: choice.command.length + 1 }];
   }
-  update.message.date = Math.floor(Date.now() / 1000);
   // The typo's own id has been through the duplicate filter once already;
   // the notice's never arrived as a message, so it is free.
   update.message.message_id = notice.message_id;
@@ -188,11 +180,10 @@ export async function handleCommandFixCallback(ctx: Context): Promise<void> {
   await ctx.answerCallbackQuery();
   await editCallbackMessage(ctx, new EntityText().add('▶️ ').code(text).build())
     .catch((err: unknown) => console.warn('[Commands] Could not update the suggestion notice:', sanitizeError(err)));
-  markAlreadyAddressed(update);
   console.log(asTyped
     ? `[Commands] Sending /${entry.fix.token} to Claude Code as typed`
     : `[Commands] Sending ${text.split(' ')[0]} for a mistyped /${entry.fix.token}`);
-  void botRef.handleUpdate(update).catch((err: unknown) => {
+  void sendThrough(update).catch((err: unknown) => {
     console.error('[Commands] Sending the corrected command failed:', sanitizeError(err));
   });
 }

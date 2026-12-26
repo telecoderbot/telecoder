@@ -23,6 +23,7 @@ import { getMsSinceTopicSet } from '../command/topic-store.js';
 import { turnErrorReply } from '../../../claude/claude-auth.js';
 import { unansweredDialogNotice } from '../../../claude/dialog-left-open.js';
 import { isUndelivered } from '../../../claude/undelivered.js';
+import { itemOf, noteOn } from '../../inbox.js';
 import { resendKeyboard, type Resendable } from '../resend.js';
 
 export { requireSession } from '../session-guard.js';
@@ -124,7 +125,11 @@ export async function runQueuedTurn(
     ? { reply_markup: resendKeyboard(sessionKey, resend, ctx.from?.id) }
     : undefined;
   try {
-    await queueRequest(sessionKey, message, run);
+    await queueRequest(sessionKey, message, () => {
+      // From here the turn is what's left of it, and it no longer waits for one.
+      noteOn(itemOf(ctx.update), { started: true });
+      return run();
+    });
   } catch (error) {
     if ((error as Error).message === 'Queue cleared') return;
     // A dialog nobody answered is a pause, and the dialog's own message says

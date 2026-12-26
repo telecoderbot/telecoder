@@ -1,16 +1,16 @@
 /**
  * Cold-start auto-continue.
  *
- * Unlike auto-resume this runs on every startup, marker or not, and it never
- * says a word: a restart shouldn't change which conversation a chat is in, so
- * every chat used within the restore window carries straight on where it left
- * off. Whoever wants a clean slate sends /clear. Auto-resume only covers
- * sessions idle under an hour, and only after /botrebuild or /botrestart —
- * this is what brings back everything else.
+ * Runs on every startup, and never says a word: a restart shouldn't change
+ * which conversation a chat is in, so every chat used within the restore window
+ * carries straight on where it left off. Whoever wants a clean slate sends
+ * /clear. What a chat does hear after a restart comes from auto-resume.ts and
+ * notices.ts, which run after this.
  */
 
 import { sessionManager, RESTORE_MAX_IDLE_MS } from '../claude/session-manager.js';
 import { sessionHistory } from '../claude/session-history.js';
+import { setSessionTopic } from '../bot/handlers/command/topic-store.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { allowedChatIds } from './shared.js';
 
@@ -20,9 +20,9 @@ import { allowedChatIds } from './shared.js';
  *   - idle ≤ 7d          → silently restore in memory (no chat noise)
  *   - idle > 7d          → skip (the chat can /resume it)
  *
- * Sessions already live in memory are skipped — that covers both the ones
- * autoResumeAfterReload just restored (they got the fuller "Reloaded and
- * session restored" recap) and the ones notifyInterruptedSessions revived.
+ * Sessions already live in memory are skipped: their claude kept running, and
+ * adopt-claudes.ts put them back. Either way the chat's topic comes back too, or
+ * the next message would name the thread as if it were its first.
  */
 export function autoContinueOnStartup(): void {
   const activeSessions = sessionHistory.getAllActiveSessions();
@@ -39,6 +39,7 @@ export function autoContinueOnStartup(): void {
       continue;
     }
     if (sessionManager.getSession(sessionKey)) {
+      if (entry.topic) setSessionTopic(sessionKey, entry.topic);
       skipped.alreadyLive++;
       continue;
     }
@@ -57,6 +58,7 @@ export function autoContinueOnStartup(): void {
 
     try {
       sessionManager.resumeLastSession(sessionKey);
+      if (entry.topic) setSessionTopic(sessionKey, entry.topic);
       restored++;
     } catch (err) {
       console.error(`[AutoContinue] Restore failed for ${sessionKey}:`, err);

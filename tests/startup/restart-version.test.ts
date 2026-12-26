@@ -28,7 +28,9 @@ process.env.TELECODER_TEST_HOME = home;
 const { getReloadMarkerPath } = await import('../../src/config.js');
 const { sessionManager } = await import('../../src/claude/session-manager.js');
 const { autoResumeAfterReload } = await import('../../src/startup/auto-resume.js');
-const { notifyRestartComplete } = await import('../../src/startup/notices.js');
+const { notifyInterruptedSessions, notifyRestartComplete } = await import('../../src/startup/notices.js');
+const { markInFlight } = await import('../../src/claude/in-flight-tracker.js');
+const { queueRequest } = await import('../../src/claude/request-queue.js');
 const { forgetThread } = await import('../../src/bot/deleted-threads.js');
 const { handleBotStatus } = await import('../../src/bot/handlers/command/admin.js');
 
@@ -83,6 +85,36 @@ describe('the session recap after a restart', () => {
     await autoResumeAfterReload(bot, new Set());
 
     expect(sentTexts().join('\n')).not.toContain('Version');
+  });
+
+  it("doesn't repeat the prompt to a chat just told that its turn was cut off", async () => {
+    recentChat('3');
+    sessionManager.resumeLastSession('3');
+    sessionManager.updateActivity('3', 'the prompt');
+    sessionManager.clearSession('3');
+    markInFlight('3', 'the prompt');
+    leaveReloadMarker();
+    const notified = new Set<string>();
+
+    await notifyInterruptedSessions(bot, notified);
+    await autoResumeAfterReload(bot, notified);
+
+    const toThatChat = sendMessage.mock.calls.filter((call) => call[0] === 3).map((call) => call[1] as string);
+    expect(toThatChat[0]).toMatch(/^⚠️ I was interrupted/);
+    expect(toThatChat.filter((text) => text === 'the prompt')).toHaveLength(1);
+    expect(toThatChat.some((text) => text.startsWith('✅ Reloaded'))).toBe(true);
+  });
+
+  it('leaves out a chat that has moved on already, with a message that was waiting', async () => {
+    recentChat('3');
+    const session = sessionManager.resumeLastSession('3');
+    void queueRequest('3', 'was waiting', () => new Promise(() => {}));
+    leaveReloadMarker();
+
+    await autoResumeAfterReload(bot, new Set());
+
+    expect(sendMessage.mock.calls.filter((call) => call[0] === 3)).toEqual([]);
+    expect(sessionManager.getSession('3')).toBe(session);
   });
 });
 

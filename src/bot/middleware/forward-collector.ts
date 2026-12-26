@@ -44,8 +44,10 @@ import { hasPendingSecret } from '../../claude/secret-request.js';
 import { pickTaker } from '../../claude/typed-answer.js';
 import { repliedForceReplyFlow } from '../../telegram/force-reply-tracker.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
+import { absorb } from '../inbox.js';
 import { albumParts } from './album-collector.js';
 import { SPLIT_PART_MIN_LENGTH } from './message-batcher.js';
+import { hasBeenInLine } from './second-pass.js';
 
 /**
  * How long after the last forward the lot is taken as complete. A client
@@ -59,6 +61,7 @@ export function bundleParts(message: object | undefined): Message[] | undefined 
 }
 
 interface Pending {
+  lead: Message;
   parts: Message[];
   forwards: number;
   timer: NodeJS.Timeout;
@@ -115,7 +118,7 @@ async function release(group: Pending): Promise<void> {
 export function createForwardMiddleware(): MiddlewareFn<Context> {
   return async (ctx, next) => {
     const message = ctx.message;
-    if (!message || !ctx.chat || !ctx.from || bundleParts(message) || albumParts(message)) return next();
+    if (!message || !ctx.chat || !ctx.from || bundleParts(message) || albumParts(message) || hasBeenInLine(ctx.update)) return next();
 
     const thread = message.is_topic_message ? message.message_thread_id : undefined;
     const key = `${ctx.chat.id}:${thread ?? ''}:${ctx.from.id}`;
@@ -125,6 +128,7 @@ export function createForwardMiddleware(): MiddlewareFn<Context> {
     // A forward, or text typed among forwards: one more for the lot being gathered.
     if (open && (forwarded || (open.forwards > 0 && isPlainText(message) && !answersSomething(ctx, message)))) {
       open.parts.push(message);
+      absorb(message, open.lead);
       if (forwarded) open.forwards++;
       restart(open, FORWARD_GAP_MS);
       return; // absorbed into the message leading the lot
@@ -137,7 +141,7 @@ export function createForwardMiddleware(): MiddlewareFn<Context> {
       : 0;
     if (waitMs <= 0) return next();
 
-    const group: Pending = { parts: [], forwards: forwarded ? 1 : 0, timer: undefined as unknown as NodeJS.Timeout, close: () => {} };
+    const group: Pending = { lead: message, parts: [], forwards: forwarded ? 1 : 0, timer: undefined as unknown as NodeJS.Timeout, close: () => {} };
     await new Promise<void>((resolve) => {
       group.close = () => {
         if (pending.get(key) === group) pending.delete(key);

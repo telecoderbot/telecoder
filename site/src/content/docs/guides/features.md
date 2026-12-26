@@ -60,6 +60,7 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
 - `/prompts` lists the prompts you sent, and branches from any of them
 - `/rewind` goes back to one of them in the same thread, and can put the files back too
 - `/terminal` continues a session in your terminal
+- Messages waiting for Claude survive a restart or a crash of the bot, and go out once it's back
 - Chats carry on by themselves after a restart, and with several bots (or one in an
   `instances.json`) Claude Code [keeps running through it](multiple-bots.md), background
   tasks included

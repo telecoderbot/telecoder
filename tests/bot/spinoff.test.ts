@@ -32,7 +32,7 @@ vi.mock('../../src/claude/auto-topic-haiku.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/claude/auto-topic-haiku.js')>()),
   summarizeTopicWithHaiku,
 }));
-const replayIntoThread = vi.fn(async (_update: unknown, _threadId: number, _changes: object) => {});
+const replayIntoThread = vi.fn(async (_update: unknown, _threadId: number, _changes: object, _then: object) => {});
 vi.mock('../../src/bot/middleware/queued-messages.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/bot/middleware/queued-messages.js')>()),
   replayIntoThread,
@@ -138,13 +138,13 @@ describe('/spinoff', () => {
     );
 
     // Compact first, then the task under the You line's id, its bold kept in place.
-    expect(replayIntoThread).toHaveBeenCalledTimes(2);
+    expect(replayIntoThread).toHaveBeenCalledTimes(1);
     expect(replayIntoThread.mock.calls[0][1]).toBe(21);
     expect(replayIntoThread.mock.calls[0][2]).toEqual({
       text: `/compact ${spinoffCompactFocus('Z now')}`,
       entities: [{ type: 'bot_command', offset: 0, length: '/compact'.length }],
     });
-    expect(replayIntoThread.mock.calls[1][2]).toEqual({
+    expect(replayIntoThread.mock.calls[0][3]).toEqual({
       text: 'Z now',
       entities: [{ type: 'bold', offset: 0, length: 1 }],
       message_id: 600,

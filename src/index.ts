@@ -17,7 +17,7 @@ import { run } from '@grammyjs/runner';
 import { isMainThread, parentPort } from 'worker_threads';
 import { createBot } from './bot/bot.js';
 import { resumeThreadsSetup } from './telegram/threads-setup.js';
-import { armReminders } from './bot/middleware/queued-messages.js';
+import { armReminders, leaveWaiting, resendWaiting } from './bot/middleware/queued-messages.js';
 import { config, BOT_ID, RENAMED_SETTINGS } from './config.js';
 import { preventSleep, allowSleep } from './utils/caffeinate.js';
 import { stopCleanup } from './telegram/deduplication.js';
@@ -25,6 +25,7 @@ import { sessionHistory } from './claude/session-history.js';
 import { listAdmitted } from './utils/user-roster.js';
 import { findOrphanedApprovers, getApproverIds } from './utils/admins.js';
 import { startScheduledRunner } from './claude/scheduled-runner.js';
+import { holdNewTurns } from './claude/request-queue.js';
 import { setMonitorRelayBot } from './claude/monitor-relay.js';
 import { getPtyProvider } from './providers/claude-provider.js';
 import { setUpdateBannerRelayBot } from './claude/update-banner-relay.js';
@@ -241,6 +242,35 @@ async function main() {
   // Before any update comes in: a message would start a second claude on a
   // conversation that already has one.
   await adoptRunningClaudes(bot.api);
+
+  // Every other chat used within the past week carries straight on in its
+  // conversation, without a word.
+  try {
+    autoContinueOnStartup();
+  } catch (err) {
+    console.error('[AutoContinue] Failed:', err);
+  }
+
+  // Chats that received a startup message, so the ones below don't pile a
+  // second on top.
+  const notified = new Set<string>();
+
+  // Tell the chats whose turn was cut off. Before anything can start a new one,
+  // which would be taken for cut off as well, and whose reply the notice would
+  // otherwise land in the middle of.
+  try {
+    await notifyInterruptedSessions(bot, notified);
+  } catch (err) {
+    console.error('[InFlight] Failed:', err);
+  }
+
+  // Then go on with the messages that were waiting when the bot went down, so
+  // they are in line ahead of anything new.
+  try {
+    await resendWaiting();
+  } catch (err) {
+    console.error('[Queued] Failed to go on with what was waiting:', err);
+  }
   console.log('📱 Send /start in Telegram to begin');
 
   // Start concurrent runner — updates are processed in parallel,
@@ -249,34 +279,12 @@ async function main() {
   // Reassigned when a polling conflict forces a fresh runner (see below).
   let runner = run(bot);
 
-  // Chats that received a startup message, so the restart confirmation below
-  // doesn't pile a second one on top.
-  const notified = new Set<string>();
-
-  // Auto-resume sessions after /botrebuild or /botrestart
+  // The recap in recently used chats after /botrebuild or /botrestart
   let markerHandled = false;
   try {
     markerHandled = await autoResumeAfterReload(bot, notified);
   } catch (err) {
     console.error('[AutoResume] Failed:', err);
-  }
-
-  // Notify any chats whose tasks were interrupted by an unexpected exit.
-  try {
-    await notifyInterruptedSessions(bot, notified);
-  } catch (err) {
-    console.error('[InFlight] Failed:', err);
-  }
-
-  // Cold-start auto-continue: every other chat used within the past week
-  // carries straight on in its conversation, without a word. Runs even after
-  // a reload marker was consumed, since auto-resume only restores sessions
-  // idle < 1h. Chats that DID get the "Reloaded and session restored" recap
-  // are live in memory by then and skip themselves via the alreadyLive guard.
-  try {
-    autoContinueOnStartup();
-  } catch (err) {
-    console.error('[AutoContinue] Failed:', err);
   }
 
   // Confirm the restart itself, but only for a user-initiated one — a fresh
@@ -406,11 +414,14 @@ async function main() {
       process.exit(exitCode());
     }, SHUTDOWN_TIMEOUT_MS);
     exitWatchdog.unref();
+    // What's waiting is on disk, for the next bot: it mustn't start here because
+    // the turn in front of it ends.
+    holdNewTurns();
     // The claudes too, unless the Claude host keeps them for the next bot: left
     // to the exit, one goes on for as long as it takes to notice, while the bot
     // that replaces this one may already have resumed its conversation in
     // another.
-    await Promise.all([runner.stop(), getPtyProvider().shutdown()]);
+    await Promise.all([leaveWaiting(), runner.stop(), getPtyProvider().shutdown()]);
     stopWatchServer();
     process.exit(exitCode());
   };

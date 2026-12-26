@@ -22,6 +22,8 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'telecoder-continue-'));
 process.env.TELECODER_TEST_HOME = home;
 
 const { sessionManager } = await import('../../src/claude/session-manager.js');
+const { sessionHistory } = await import('../../src/claude/session-history.js');
+const { getSessionTopic } = await import('../../src/bot/handlers/command/topic-store.js');
 const { autoContinueOnStartup } = await import('../../src/startup/auto-continue.js');
 
 afterEach(() => {
@@ -64,6 +66,15 @@ describe('starting up', () => {
     autoContinueOnStartup();
 
     expect(sessionManager.getSession('2')?.claudeSessionId).toBe('days-old');
+  });
+
+  it('brings its topic back, which the next one is named after', () => {
+    idleChat('1', 3 * HOUR, 'hours-old');
+    sessionHistory.updateTopic('1', 'Billing · retries');
+
+    autoContinueOnStartup();
+
+    expect(getSessionTopic('1')).toBe('Billing · retries');
   });
 
   it('leaves one quiet for over a week to an explicit /resume', () => {

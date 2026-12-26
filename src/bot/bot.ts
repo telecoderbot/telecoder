@@ -1,6 +1,6 @@
 import { startIpcServer } from '../claude/ipc-server.js';
 import { connectClaudeHost } from '../claude/pty-backend.js';
-import { Bot, type Context } from 'grammy';
+import { Bot, type Context, type MiddlewareFn } from 'grammy';
 import type { UserFromGetMe } from 'grammy/types';
 import type { MessageEntity } from 'grammy/types';
 import { autoRetry } from '@grammyjs/auto-retry';
@@ -9,6 +9,7 @@ import { telegramClientOptions, telegramProxyUrl } from '../telegram/client-opti
 import { redactSecrets } from '../utils/sanitize.js';
 import { BOT_ID, config } from '../config.js';
 import { buildSessionKey } from '../utils/session-key.js';
+import { initInbox, itemOf, keepUntilHandled, settle } from './inbox.js';
 import { authMiddleware } from './middleware/auth.middleware.js';
 import { adminOnly, adminOrApproverOnly } from './middleware/admin-only.js';
 import {
@@ -117,6 +118,7 @@ import { handleAskUserFormCallback } from '../claude/ask-user-form.js';
 import { groupMentionMiddleware } from './middleware/group-mention.middleware.js';
 import { groupRoleMiddleware } from './middleware/group-role.middleware.js';
 import { trackForceReplyPrompts } from '../telegram/force-reply-tracker.js';
+import { acceptLateTaps } from '../telegram/late-taps.js';
 import { trackCardBurial } from '../telegram/background-activity-card.js';
 import { initThreadTitles } from '../telegram/thread-titles.js';
 import { initWaitingMark } from '../telegram/waiting-mark.js';
@@ -132,11 +134,17 @@ import { captureSecretMessages, handleSecretCallback } from '../claude/secret-re
 import { captureTypedAnswers } from '../claude/typed-answer.js';
 import { registerBotCommandName } from '../claude/command-parser.js';
 import { buildCommandMenu, setCommandCatalog } from './command-catalog.js';
-import { handleCommandFixCallback, initCommandFallback } from './handlers/command-fallback.js';
+import { handleCommandFixCallback } from './handlers/command-fallback.js';
 import { withRunningNote } from './handlers/running-note.js';
 
 /** The toast under a button no handler knows, which is one from before an update. */
 export const STALE_BUTTON_NOTE = 'This button is from before an update and no longer works. Send the command again.';
+
+/** Ahead of a command that mustn't run twice: from here on a restart doesn't send it again. */
+const takenOn: MiddlewareFn<Context> = (ctx, next) => {
+  settle(itemOf(ctx.update));
+  return next();
+};
 
 // Resolve sequentialize constraint: same-chat updates are ordered,
 // but /cancel is registered BEFORE this middleware so it bypasses it.
@@ -304,6 +312,9 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
     rethrowInternalServerErrors: false, // Retry on 5xx errors
   }));
 
+  // A tap can wait longer than Telegram takes the answer to it.
+  acceptLateTaps(bot);
+
   // Register command menu for autocomplete (non-blocking). The list lives in
   // command-catalog.ts, where /commands <search> and the typo fallback read it.
   const commandList = buildCommandMenu();
@@ -321,6 +332,12 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
 
   // Apply auth middleware to all updates
   bot.use(authMiddleware);
+
+  // Keep every message on disk until it has been dealt with, so a restart finds
+  // what was still waiting. Behind auth, or a stranger's would be kept as well,
+  // and ahead of everything that can make a message wait.
+  initInbox();
+  bot.use(keepUntilHandled);
 
   // Note who named each private-chat thread, from the notices passing by, so a
   // name the user chose is never replaced by the session topic.
@@ -378,13 +395,18 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // and placement relative to sequentialize are unchanged — `cmd` calls
   // `bot.command` immediately. /projectcommands uses the recorded names to
   // report which native Claude Code commands this bot shadows.
+  //
+  // A command a restart cuts off isn't run again, as a message is: twice can do
+  // harm, and /botrebuild would never stop. `carriesPrompt` is for one that only
+  // sends its text on to Claude, which would lose that text instead.
   const cmd = (
     name: string,
     handler: Parameters<typeof bot.command>[1],
-    opts?: { forwardsToAgent?: boolean },
+    opts?: { forwardsToAgent?: boolean; carriesPrompt?: boolean },
   ): void => {
     registerBotCommandName(name, opts?.forwardsToAgent);
-    bot.command(name, handler);
+    if (opts?.forwardsToAgent || opts?.carriesPrompt) bot.command(name, handler);
+    else bot.command(name, takenOn, handler);
   };
 
   // These commands fire BEFORE sequentialize so they bypass per-chat ordering.
@@ -419,10 +441,10 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // with nothing running, it's the one message that doesn't start one.
   cmd('later', withRunningNote(handleLater));
   // Stops the turn and sends a message in its place, so it can't wait behind that turn.
-  cmd('steer', handleSteer);
+  cmd('steer', handleSteer, { carriesPrompt: true });
   // Compacts around a task, then sends it. It only rewrites itself, and what it
   // sends waits behind the turn like any message, so it needn't wait in here.
-  cmd('refocus', handleRefocus);
+  cmd('refocus', handleRefocus, { carriesPrompt: true });
   // Starts collecting messages to send as one, and its Send and Discard
   // buttons. Neither touches the session: what Send puts through waits its turn.
   cmd('collect', handleCollect);
@@ -537,7 +559,6 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // so it can't wait in line itself.
   bot.on('edited_message', handleEditedMessage);
   initParkedMessages(bot);
-  initCommandFallback(bot);
   setQueuedDiverters({ btw: askBtw, branch: branchPastRunningTurnIntoThread });
   // Menu buttons for /botrestart and /botrebuild must bypass sequentialize
   // for the same reason their parent commands do: users tap these precisely

@@ -45,6 +45,7 @@ import { envWithoutParentSession } from '../utils/claude-env.js';
 import { isAdmin } from '../utils/admins.js';
 import { sanitizeError } from '../utils/sanitize.js';
 import { getSessionKeyFromCtx, parseSessionKey } from '../utils/session-key.js';
+import { hasBeenInLine } from '../bot/middleware/second-pass.js';
 import { noteAwaitingUser, questionTimeoutMs } from './ask-user.js';
 import { sessionManager } from './session-manager.js';
 import { SetupTokenRun, looksLikeOAuthToken, type CodeOutcome } from './setup-token.js';
@@ -346,7 +347,8 @@ export const captureSecretMessages: MiddlewareFn<Context> = async (ctx, next) =>
   const text = message?.text;
   if (!message || text === undefined || text.startsWith('/')) return next();
   // Leading other messages (forwarded with it, or collected): not a secret typed in.
-  if ((message as { bundle?: unknown }).bundle) return next();
+  // Nor is one that was waiting in line before the bot restarted.
+  if ((message as { bundle?: unknown }).bundle || hasBeenInLine(ctx.update)) return next();
 
   const keyInfo = getSessionKeyFromCtx(ctx);
   const entry = keyInfo ? pending.get(keyInfo.sessionKey) : undefined;

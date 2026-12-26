@@ -33,7 +33,7 @@ Telegram ⇄ grammY bot ⇄ provider router ─┬─ claude: the CLI in a pty �
 | `src/index.ts`, `src/launcher.ts` | Entry points for one bot, or several in worker threads |
 | `src/host/` | The Claude host: the process each `claude` runs in under the launcher, so that it outlives a restart of its bot. It also answers Claude Code's hooks and MCP tools, and holds them while the bot is away |
 | `src/config.ts` | Zod-validated environment config |
-| `src/bot/` | Bot setup, command and message handlers, middleware, group access |
+| `src/bot/` | Bot setup, command and message handlers, middleware, group access. `inbox.ts` keeps every message on disk until it has been dealt with |
 | `src/providers/` | Provider router, the Claude and CCR providers, switching, per-user preferences |
 | `src/claude/` | PTY provider and TUI parsing, session state and history, permission gate, scope guard, charter judge, scheduler, MCP tools |
 | `src/bin/` | The MCP server process |

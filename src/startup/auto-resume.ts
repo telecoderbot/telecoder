@@ -17,7 +17,7 @@ import { clearConversation } from '../providers/provider-router.js';
 import { getPtyProvider } from '../providers/claude-provider.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { describeRunningBuild } from '../utils/build-info.js';
-import { setSessionTopic } from '../bot/handlers/command/topic-store.js';
+import { pendingWork } from '../bot/middleware/queued-messages.js';
 import { getEffortLabel } from '../bot/handlers/command.handler.js';
 import { sendParts } from '../telegram/send.js';
 import { taskListDisplay } from '../telegram/task-list.js';
@@ -67,7 +67,7 @@ export async function autoResumeAfterReload(bot: Bot, notified: Set<string>): Pr
   console.log(`[AutoResume] ${activeSessions.size} candidate session(s) in history; allowlist size=${allowedIds.size}`);
 
   let resumed = 0;
-  const skipped: Record<string, number> = { notAllowed: 0, idle: 0, noClaudeSessionId: 0, resumeReturnedUndefined: 0, threw: 0 };
+  const skipped: Record<string, number> = { notAllowed: 0, idle: 0, noClaudeSessionId: 0, movedOn: 0, resumeReturnedUndefined: 0, threw: 0 };
 
   for (const [sessionKey, newest] of activeSessions) {
     const { chatId, threadId } = parseSessionKey(sessionKey);
@@ -102,13 +102,22 @@ export async function autoResumeAfterReload(bot: Bot, notified: Set<string>): Pr
       continue;
     }
 
+    // It has moved on already, with a message that was waiting or one just sent.
+    // A recap would only get in between, and the reset below would end its claude.
+    const work = pendingWork(sessionKey);
+    if (work === 'working' || work === 'messages waiting') {
+      console.log(`[AutoResume] skip ${sessionKey}: ${work}`);
+      skipped.movedOn++;
+      continue;
+    }
+
     try {
       // A claude that kept running through the restart is on its conversation
       // already (adopt-claudes.ts), and stays.
       const keptRunning = getPtyProvider().hasLiveSession(sessionKey);
       const session = keptRunning
         ? sessionManager.getSession(sessionKey)
-        : sessionManager.resumeSession(sessionKey, entry.conversationId);
+        : sessionManager.resumeSession(sessionKey, entry.conversationId, { touch: false });
       if (!session) {
         console.warn(`[AutoResume] skip ${sessionKey}: sessionManager.resumeSession returned undefined (history entry exists with claudeSessionId=${entry.claudeSessionId})`);
         skipped.resumeReturnedUndefined++;
@@ -118,8 +127,8 @@ export async function autoResumeAfterReload(bot: Bot, notified: Set<string>): Pr
 
       if (!keptRunning) clearConversation(sessionKey);
 
-      // Restore the topic in memory, for the status line and the thread name.
-      setSessionTopic(sessionKey, entry.topic || '');
+      // Told already that its turn was cut off, with the prompt and the task list.
+      const wasTold = notified.has(sessionKey);
 
       const projectName = path.basename(session.workingDirectory);
       const opts = threadOpts(threadId);
@@ -148,7 +157,7 @@ export async function autoResumeAfterReload(bot: Bot, notified: Set<string>): Pr
       // (chunked if long). User input is treated as literal text — sent
       // plain rather than rendered as markdown so a literal `*` or `_` doesn't
       // become formatting noise.
-      if (entry.lastMessagePreview) {
+      if (entry.lastMessagePreview && !wasTold) {
         await bot.api.sendMessage(chatId, '📝 Last prompt:', opts);
         await sendBlockWithPlainFallback(bot, chatId, opts, entry.lastMessagePreview, 'AutoResume');
       }
@@ -160,7 +169,7 @@ export async function autoResumeAfterReload(bot: Bot, notified: Set<string>): Pr
         await bot.api.sendMessage(chatId, '💬 Last response:', opts);
         await sendBlockWithPlainFallback(bot, chatId, opts, entry.lastAssistantPreview, 'AutoResume', 'render');
       }
-      await taskListDisplay.showRestored(bot.api, sessionKey, session.claudeSessionId);
+      if (!wasTold) await taskListDisplay.showRestored(bot.api, sessionKey, session.claudeSessionId);
       resumed++;
       notified.add(sessionKey);
     } catch (err) {

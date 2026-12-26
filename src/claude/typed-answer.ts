@@ -28,6 +28,7 @@ import type { Context, MiddlewareFn } from 'grammy';
 import { clip } from '../telegram/entities.js';
 import { repliedForceReplyFlow } from '../telegram/force-reply-tracker.js';
 import { getSessionKeyFromCtx } from '../utils/session-key.js';
+import { hasBeenInLine } from '../bot/middleware/second-pass.js';
 
 /** The line a question ends on, saying it takes a typed answer. */
 export const TYPED_ANSWER_HINT = '✏️ Or reply with your own answer.';
@@ -115,6 +116,8 @@ export const captureTypedAnswers: MiddlewareFn<Context> = async (ctx, next) => {
   if (!message || text === undefined || text.startsWith('/') || repliedForceReplyFlow(ctx)) return next();
   // Forwarded, or leading others: material for Claude, not an answer typed at the question.
   if (message.forward_origin || (message as { bundle?: unknown }).bundle) return next();
+  // It was waiting in line before the bot restarted, so it was a message of its own.
+  if (hasBeenInLine(ctx.update)) return next();
 
   const keyInfo = getSessionKeyFromCtx(ctx);
   const taker = keyInfo ? pickTaker(keyInfo.sessionKey, message.reply_to_message?.message_id) : undefined;

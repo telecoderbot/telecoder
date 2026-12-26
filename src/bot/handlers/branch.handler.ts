@@ -1043,26 +1043,22 @@ export async function handleSpinoffCommand(ctx: Context): Promise<void> {
     console.warn('[Spinoff] Could not confirm:', sanitizeError(err));
   }
 
-  // The compact and then the task, each as if typed in the new thread. Each
-  // replay settles once its turn is over, so the task waits for the compact.
-  // Their own ids, or the message handler would take the second for a retry
-  // of the first: the /spinoff's for the compact (the handler never saw it),
-  // the You line's for the task.
+  // The compact and then the task, each as if typed in the new thread. Their
+  // own ids, or the message handler would take the second for a retry of the
+  // first: the /spinoff's for the compact (the handler never saw it), the You
+  // line's for the task, or the thread's own when that line didn't go up.
   const compact = `/compact ${spinoffCompactFocus(task)}`;
-  const taskEntities = message.entities
-    ?.filter((e) => e.offset >= argStart && e.type !== 'bot_command')
+  const taskEntities = (message.entities ?? [])
+    .filter((e) => e.offset >= argStart && e.type !== 'bot_command')
     .map((e) => ({ ...e, offset: e.offset - argStart }));
-  void (async () => {
-    await replayIntoThread(ctx.update, opened.threadId, {
-      text: compact,
-      entities: [{ type: 'bot_command', offset: 0, length: '/compact'.length }],
-    });
-    await replayIntoThread(ctx.update, opened.threadId, {
-      text: task,
-      entities: taskEntities?.length ? taskEntities : undefined,
-      ...(taskLineId ? { message_id: taskLineId } : {}),
-    });
-  })().catch((err: unknown) => {
+  void replayIntoThread(ctx.update, opened.threadId, {
+    text: compact,
+    entities: [{ type: 'bot_command', offset: 0, length: '/compact'.length }],
+  }, {
+    text: task,
+    entities: taskEntities,
+    message_id: taskLineId ?? opened.threadId,
+  }).catch((err: unknown) => {
     console.error(`[Spinoff] Starting the spinoff in thread ${opened.threadId} failed:`, sanitizeError(err));
   });
 }

@@ -18,10 +18,14 @@
  */
 
 import { type Context, type MiddlewareFn } from 'grammy';
+import type { Message } from 'grammy/types';
 import { buildSessionKey } from '../../utils/session-key.js';
 import { config } from '../../config.js';
+import { absorb } from '../inbox.js';
+import { hasBeenInLine } from './second-pass.js';
 
 interface PendingBatch {
+  lead: Message;
   texts: string[];
   timer: NodeJS.Timeout;
   resolve: () => void;
@@ -51,7 +55,7 @@ export function createBatchMiddleware(): MiddlewareFn<Context> {
 
     // Skip batching if disabled or not a text message
     // A message leading others (middleware/forward-collector.ts) goes as it is.
-    if (timeoutMs <= 0 || !ctx.message?.text || (ctx.message as { bundle?: unknown }).bundle) {
+    if (timeoutMs <= 0 || !ctx.message?.text || (ctx.message as { bundle?: unknown }).bundle || hasBeenInLine(ctx.update)) {
       return next();
     }
 
@@ -68,6 +72,7 @@ export function createBatchMiddleware(): MiddlewareFn<Context> {
     if (existing) {
       // Subsequent message: merge into existing batch, reset timer, drop this update
       existing.texts.push(text);
+      absorb(ctx.message, existing.lead);
       clearTimeout(existing.timer);
       existing.timer = setTimeout(() => {
         batches.delete(sessionKey);
@@ -84,8 +89,10 @@ export function createBatchMiddleware(): MiddlewareFn<Context> {
 
     // First message: create batch and await the timer
     const batchTexts: string[] = [text];
+    const lead = ctx.message;
     await new Promise<void>((resolve) => {
       batches.set(sessionKey, {
+        lead,
         texts: batchTexts,
         timer: setTimeout(() => {
           batches.delete(sessionKey);
