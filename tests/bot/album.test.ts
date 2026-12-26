@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Context } from 'grammy';
 import type { Message } from 'grammy/types';
-import { ALBUM_WAIT_MS, albumParts, createAlbumMiddleware } from '../../src/bot/middleware/album-collector.js';
+import { ALBUM_WAIT_MS, createAlbumMiddleware } from '../../src/bot/middleware/album-collector.js';
+import { albumParts } from '../../src/bot/middleware/gathered.js';
 import { markSecondPass } from '../../src/bot/middleware/second-pass.js';
 import { albumPrompt } from '../../src/bot/handlers/album.handler.js';
 import { summarizeUserPrompt } from '../../src/telegram/prompt-label.js';
@@ -73,11 +74,10 @@ describe('album collector', () => {
     await done;
 
     expect(next).toHaveBeenCalledOnce();
-    expect(albumParts(first.message)?.map((m) => m.message_id)).toEqual([2]);
-    expect(first.message!.caption).toBe('compare these');
+    expect(albumParts(first.message)?.map((m) => [m.message_id, m.caption])).toEqual([[2, 'compare these']]);
   });
 
-  it('moves the caption onto the part it hands on', async () => {
+  it('leaves the caption on the file it was typed on', async () => {
     const collect = createAlbumMiddleware();
     const next = vi.fn(async () => {});
     const first = partCtx(1);
@@ -88,9 +88,8 @@ describe('album collector', () => {
     await vi.advanceTimersByTimeAsync(ALBUM_WAIT_MS);
     await done;
 
-    expect(first.message!.caption).toBe('@bot compare these');
-    expect(first.message!.caption_entities).toHaveLength(1);
-    expect(second.message!.caption).toBeUndefined();
+    expect(albumParts(first.message)?.map((m) => m.caption)).toEqual(['@bot compare these']);
+    expect(first.message!.caption).toBeUndefined();
   });
 
   it('takes the groups one send was split into as one', async () => {

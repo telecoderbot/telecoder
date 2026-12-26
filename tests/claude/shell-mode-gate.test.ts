@@ -119,6 +119,19 @@ describe('screenShellCommand', () => {
     expect(outcome.message).toBe('🔐 Nobody approved within 10 minutes. Denied: sudo. Nothing ran.');
   });
 
+  it('closes the question when the message is cancelled, and runs nothing', async () => {
+    const { ctx, sendMessage } = fakeCtx();
+    const cancel = new AbortController();
+    const pending = screenShellCommand(ctx, SESSION_KEY, '!sudo reboot', undefined, cancel.signal);
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalled());
+
+    cancel.abort();
+
+    expect((await pending).proceed).toBe(false);
+    expect(ctx.api.editMessageText).toHaveBeenCalledTimes(1);
+    expect(resolvePendingQuestion(questionId(sendMessage), 0, 1)).not.toBe('resolved');
+  });
+
   it('blocks it when an admin denies', async () => {
     const { ctx, sendMessage } = fakeCtx();
     const pending = screenShellCommand(ctx, SESSION_KEY, '!git push --force');

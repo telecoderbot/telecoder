@@ -52,7 +52,8 @@ vi.mock('../../src/claude/pty-idle-reaper.js', () => ({
   sessionHasWork: () => false,
 }));
 
-vi.mock('../../src/claude/ask-user.js', () => ({
+vi.mock('../../src/claude/ask-user.js', async (importOriginal) => ({
+  answerOrHangUp: (await importOriginal<typeof import('../../src/claude/ask-user.js')>()).answerOrHangUp,
   questionTimeoutMs: () => 600_000,
   withdrawPendingQuestion: () => { fake.withdrawn++; },
   createPendingQuestion: (labels: string[], _timeoutMs: number, _key: string, _who: number[], opts: { id?: string }) => {
@@ -268,6 +269,43 @@ describe('guardSpawn', () => {
     expect(fake.edited[1]).toContain("Memory is tight");
     expect(fake.edited[1]).toContain("Waited 10 min for room and it didn't come.");
     expect(fake.deleted).toEqual([7]);
+  });
+
+  it.each([
+    ['it asks', ['hold']],
+    ['it waits for room', [2, 'hold']],
+  ])('takes the question down when the message is cancelled while %s', async (_when, answers) => {
+    fake.availableMB = [700];
+    fake.answers = [...answers] as typeof fake.answers;
+    const cancel = new AbortController();
+    const outcome = guardSpawn(ctx(), KEY, undefined, cancel.signal);
+    await vi.waitFor(() => expect(fake.asked).toHaveLength(answers.length));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    cancel.abort();
+
+    expect(await outcome).toEqual({ proceed: false, message: '' });
+    expect(fake.deleted).toEqual([7]);
+    expect(fake.withdrawn).toBe(1);
+  });
+
+  it('says a question it cannot take down was cancelled', async () => {
+    fake.availableMB = [700];
+    fake.answers = ['hold'];
+    fake.deleteFails = true;
+    const cancel = new AbortController();
+    const outcome = guardSpawn(ctx(), KEY, undefined, cancel.signal);
+    await vi.waitFor(() => expect(fake.asked).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    cancel.abort();
+    await outcome;
+    expect(fake.edited.at(-1)).toMatch(/🛑 Cancelled\.$/);
+  });
+
+  it('has nothing to ask about a message that was cancelled already', async () => {
+    fake.availableMB = [700];
+    expect(await guardSpawn(ctx(), KEY, undefined, AbortSignal.abort())).toEqual({ proceed: false, message: '' });
+    expect(fake.asked).toEqual([]);
   });
 
   describe('when the bot restarts while it asks', () => {

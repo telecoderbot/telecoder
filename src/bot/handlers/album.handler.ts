@@ -1,7 +1,8 @@
 import { Context } from 'grammy';
 import type { Message } from 'grammy/types';
+import { stoppedOnTheWay } from '../../claude/request-queue.js';
 import { config } from '../../config.js';
-import { albumParts } from '../middleware/album-collector.js';
+import { albumParts } from '../middleware/gathered.js';
 import { startTurn } from '../turns.js';
 import { sanitizeError } from '../../utils/sanitize.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
@@ -115,6 +116,7 @@ export async function handleAlbum(ctx: Context): Promise<void> {
   const uploadsDir = ensureUploadsDir(session.workingDirectory);
   const stamp = Date.now();
   const files = await Promise.all(parts.map((part, i) => saveAlbumPart(ctx, uploadsDir, part, `${stamp}_${i + 1}`)));
+  if (stoppedOnTheWay(ctx.update)) return;
 
   const skipped = files.filter(isSkipped);
   if (skipped.length > 0) {
@@ -126,11 +128,11 @@ export async function handleAlbum(ctx: Context): Promise<void> {
     if (skipped.length === files.length) return;
   }
 
-  // The collector moved the album's caption onto the message it handed on.
-  const caption = message.caption?.trim() || undefined;
   const imagePaths = files.filter(isSaved).filter((f) => f.kind === 'image').map((f) => f.path);
-  // The leading message's caption is the album's, so it isn't repeated per file.
-  const listed = files.map((f) => (isSaved(f) && f.caption === caption ? { ...f, caption: undefined } : f));
+  // What was typed with the lot is the caption of one of the files, the last one when they weren't sent as an album.
+  const captioned = parts.findIndex((part) => part.caption?.trim());
+  const listed = files.map((f, i) => (isSaved(f) && i === captioned ? { ...f, caption: undefined } : f));
+  const prompt = albumPrompt(listed, parts[captioned]?.caption?.trim());
 
-  await startTurn(ctx, sessionKey, { prompt: albumPrompt(listed, caption), label: 'Upload', imagePaths });
+  await startTurn(ctx, sessionKey, { prompt, label: 'Upload', imagePaths });
 }

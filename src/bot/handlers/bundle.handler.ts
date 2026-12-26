@@ -8,8 +8,9 @@
 
 import { Context } from 'grammy';
 import type { Message, MessageOrigin } from 'grammy/types';
+import { stoppedOnTheWay } from '../../claude/request-queue.js';
 import { config } from '../../config.js';
-import { bundleParts } from '../middleware/text-collector.js';
+import { bundleParts } from '../middleware/gathered.js';
 import { startTurn } from '../turns.js';
 import { sanitizeError } from '../../utils/sanitize.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
@@ -190,6 +191,7 @@ export async function handleBundle(ctx: Context): Promise<void> {
   const uploadsDir = ensureUploadsDir(session.workingDirectory);
   const stamp = Date.now();
   const described = await Promise.all(parts.map((part, i) => describe(ctx, uploadsDir, part, `${stamp}_${i + 1}`)));
+  if (stoppedOnTheWay(ctx.update)) return;
 
   const skipped = described.flatMap((d) => (d.skipped ? [d.skipped] : []));
   const empty = described.every((d) => d.skipped && d.item.lines.length === 1);

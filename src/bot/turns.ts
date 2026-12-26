@@ -19,7 +19,7 @@ import { unansweredDialogNotice } from '../claude/dialog-left-open.js';
 import { scoped, type Journal } from '../claude/journal.js';
 import { dropGuardQuestion, guardSpawn } from '../claude/memory-guard.js';
 import { markTurnEnd } from '../claude/monitor-relay.js';
-import { cancelRequest, queueRequest, setAbortController } from '../claude/request-queue.js';
+import { becomesTurn, cancelRequest, queueRequest, setAbortController } from '../claude/request-queue.js';
 import { turnWithClaude } from '../claude/sent-turn.js';
 import { sessionManager } from '../claude/session-manager.js';
 import { TurnCutOffError } from '../claude/turn-cut-off.js';
@@ -47,9 +47,11 @@ const cutOff = new Map<SessionKey, Promise<void>>();
 
 /**
  * Run a turn, behind any other in its session, and say in the chat what went
- * wrong if it fails. Resolves once it's over, to the error if there was one.
+ * wrong if it fails. Resolves once it's over, to the error if there was one. A
+ * message that was stopped before it got this far doesn't become one.
  */
 export async function startTurn(ctx: Context, sessionKey: SessionKey, spec: TurnSpec): Promise<Error | undefined> {
+  if (!becomesTurn(ctx.update)) return undefined;
   const turn: StoredTurn = { ...spec, done: {} };
   // A schedule's turn comes of no update that was in the inbox.
   const waiting = itemOf(ctx.update);
@@ -128,17 +130,21 @@ export async function carryOut(ctx: Context, item: InboxItem, turn: StoredTurn):
 
 async function runTurn(ctx: Context, sessionKey: SessionKey, turn: StoredTurn, journal: Journal): Promise<void> {
   const { prompt, scheduled = false } = turn;
-  if (!scheduled && !await passesGuard(ctx, sessionKey, turn, journal)) return;
+  // Before anything that takes time, so /cancel can always reach the turn.
+  const abortController = new AbortController();
+  const { signal } = abortController;
+  setAbortController(sessionKey, abortController);
+  if (journal.get('cancelled')) await cancelRequest(sessionKey);
+  else signal.addEventListener('abort', () => journal.set('cancelled', true));
+
+  if (!scheduled && !await passesGuard(ctx, sessionKey, turn, journal, signal)) return;
+  // Stopped before the chat or Claude had anything of it.
+  if (signal.aborted && !messageSender.hasLive(journal) && !turnWithClaude(journal)) return;
   const startedAt = await journal.step('started', () => Date.now());
 
   // The prompt is shown again at the bottom of the action log, which pushes the
   // message it came in off screen.
   await messageSender.startStreaming(ctx, prompt, journal);
-  // Before the provider is called, so /cancel can always reach the turn.
-  const abortController = new AbortController();
-  setAbortController(sessionKey, abortController);
-  if (journal.get('cancelled')) await cancelRequest(sessionKey);
-  else abortController.signal.addEventListener('abort', () => journal.set('cancelled', true));
 
   try {
     let response = journal.get<AgentResponse>('response');
@@ -154,7 +160,7 @@ async function runTurn(ctx: Context, sessionKey: SessionKey, turn: StoredTurn, j
     const reply = response;
     await messageSender.finishStreaming(ctx, reply.text, {
       nextPromptSuggestion: scheduled ? undefined : reply.nextPromptSuggestion,
-      stopped: abortController.signal.aborted,
+      stopped: signal.aborted,
     });
     await journal.step('caught-up', () => relayCatchUpIfMissed(ctx, sessionKey, reply));
     // Editing the live message notifies nobody, so a turn that took long says it's done.
@@ -194,11 +200,13 @@ function resendButton(ctx: Context, sessionKey: SessionKey, spec: TurnSpec, dele
  * Whether the turn may go ahead. A message that would start a new claude on a
  * machine short of memory is held until the chat says so (memory-guard.ts); one
  * to a running claude passes straight through. One the guard drops gets a button
- * that sends it again, so nobody has to retype it.
+ * that sends it again, so nobody has to retype it. One that is stopped while it is
+ * held just goes.
  */
-async function passesGuard(ctx: Context, sessionKey: SessionKey, spec: TurnSpec, journal: Journal): Promise<boolean> {
-  const guard = await journal.wait('guard', () => guardSpawn(ctx, sessionKey, scoped(journal, 'guard')));
+async function passesGuard(ctx: Context, sessionKey: SessionKey, spec: TurnSpec, journal: Journal, signal: AbortSignal): Promise<boolean> {
+  const guard = await journal.wait('guard', () => guardSpawn(ctx, sessionKey, scoped(journal, 'guard'), signal));
   if (guard.proceed) return true;
+  if (signal.aborted) return false;
   await journal.step('dropped', async () => {
     await ctx.reply(guard.message, { reply_markup: resendButton(ctx, sessionKey, spec, true) });
   });

@@ -43,7 +43,7 @@ function holdTimeoutMs(): number {
 
 /**
  * Run a guest's message past the charter judge, and hold it for an admin if the
- * judge flags it.
+ * judge flags it. `signal` aborts when the message is cancelled.
  *
  * Admins skip the judge: a message that would only ever be held for the person
  * who sent it costs a Haiku call and a button tap to arrive back where it
@@ -56,6 +56,7 @@ export async function screenPrompt(
   sessionKey: string,
   message: string,
   journal: Journal = memoryJournal(),
+  signal?: AbortSignal,
 ): Promise<HoldOutcome> {
   if (!isCharterJudgeEnabled()) return PROCEED;
   if (!ctx?.chat?.id) return PROCEED;
@@ -66,7 +67,7 @@ export async function screenPrompt(
   if (!verdict.hold) return PROCEED;
 
   console.log(`[PromptHold] held session:${sessionKey} user:${ctx.from?.id ?? '?'} — ${verdict.reason}`);
-  return askApprovers(ctx, sessionKey, message, verdict.reason, journal);
+  return askApprovers(ctx, sessionKey, message, verdict.reason, journal, signal);
 }
 
 /**
@@ -79,6 +80,7 @@ async function askApprovers(
   message: string,
   reason: string,
   journal: Journal,
+  signal: AbortSignal | undefined,
 ): Promise<HoldOutcome> {
   const { chatId, threadId } = parseSessionKey(sessionKey);
   // Admins, plus any approver who is not the person who sent the held message.
@@ -94,6 +96,7 @@ async function askApprovers(
       labels,
       timeoutMs,
       responderIds,
+      signal,
       expiredNote: `No answer within ${minutes} min, so nothing ran.`,
       post: async (id) => {
         const { text, entities } = buildHoldMessage({
@@ -121,7 +124,8 @@ async function askApprovers(
     };
   }
 
-  if (!answer || answer === 'hung-up') {
+  if (answer === 'hung-up') return { proceed: false, message: '🚧 Cancelled while it was held for approval. Nothing ran.' };
+  if (!answer) {
     return { proceed: false, message: `🚧 Held for approval — ${reason}. Nobody answered in ${minutes} min, so nothing ran.` };
   }
   return answer.index === 1 ? { proceed: false, message: `🚧 Blocked — ${reason}. Nothing ran.` } : PROCEED;

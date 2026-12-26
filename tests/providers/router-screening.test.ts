@@ -80,4 +80,22 @@ describe('sendToAgent screening', () => {
     expect(response.text).toBe('🚧 Blocked — opens a tunnel. Nothing ran.');
     expect(providerSend).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['the gate', screenShellCommand, 4],
+    ['the hold', screenPrompt, 4],
+  ])('says nothing about a message that was cancelled while %s asked', async (_which, screen, signalAt) => {
+    const abortController = new AbortController();
+    screen.mockImplementation((...args: unknown[]) => new Promise((resolve) => {
+      (args[signalAt] as AbortSignal).addEventListener('abort', () => resolve({ proceed: false, message: 'Blocked.', approved: false }));
+    }));
+    const response = sendToAgent(KEY, '!sudo reboot', { telegramCtx: ctx, abortController });
+    await vi.waitFor(() => expect(screen).toHaveBeenCalled());
+
+    abortController.abort();
+
+    // How the turn ends says that it was cancelled.
+    expect(await response).toEqual({ text: '', toolsUsed: [] });
+    expect(providerSend).not.toHaveBeenCalled();
+  });
 });

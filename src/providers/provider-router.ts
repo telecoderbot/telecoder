@@ -67,22 +67,24 @@ export function getAvailableProviders(): ProviderName[] {
  * the streaming UI already in flight renders the explanation in place.
  *
  * What was decided is in the turn's journal, so a restart doesn't put a prompt
- * Claude already has to anyone again.
+ * Claude already has to anyone again. A /cancel while it's held closes the
+ * question, and there is nothing to say about it then.
  */
 async function screened(sessionKey: string, message: string, options: AgentOptions): Promise<AgentResponse | null> {
   const { journal = memoryJournal() } = options;
+  const signal = options.abortController?.signal;
   return journal.wait('screened', async () => {
     const ctx = options.telegramCtx as Context | undefined;
+    const blocked = (text: string): AgentResponse => ({ text: signal?.aborted ? '' : text, toolsUsed: [] });
 
     const { screenShellCommand } = await import('../claude/shell-mode-gate.js');
-    const shell = await screenShellCommand(ctx, sessionKey, message, scoped(journal, 'shell'));
-    if (!shell.proceed) return { text: shell.message, toolsUsed: [] };
+    const shell = await screenShellCommand(ctx, sessionKey, message, scoped(journal, 'shell'), signal);
+    if (!shell.proceed) return blocked(shell.message);
     if (shell.approved) return null;
 
     const { screenPrompt } = await import('../claude/prompt-hold.js');
-    const outcome = await screenPrompt(ctx, sessionKey, message, scoped(journal, 'hold'));
-    if (outcome.proceed) return null;
-    return { text: outcome.message, toolsUsed: [] };
+    const outcome = await screenPrompt(ctx, sessionKey, message, scoped(journal, 'hold'), signal);
+    return outcome.proceed ? null : blocked(outcome.message);
   });
 }
 

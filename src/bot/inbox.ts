@@ -369,6 +369,12 @@ export function settle(item: InboxItem | undefined): void {
   if (written && gone.includes(true)) save();
 }
 
+/** It has been through the chain, which deals with it, unless it was gathered into another message: then it leaves with that one. */
+export function settleUnlessGathered(item: InboxItem): void {
+  const { message } = item.update;
+  if (!message || !absorbedInto.has(message)) settle(item);
+}
+
 /** `part` goes on in `lead`, whose handling is now what deals with it. */
 export function absorb(part: Message, lead: Message): void {
   const item = [...items.values()].find(({ update }) => update.message === lead);
@@ -462,7 +468,7 @@ export const keepUntilHandled: MiddlewareFn<Context> = async (ctx, next) => {
   try {
     await next();
   } finally {
-    if (!ctx.message || !absorbedInto.has(ctx.message)) settle(item);
+    settleUnlessGathered(item);
   }
 };
 

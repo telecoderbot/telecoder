@@ -48,13 +48,15 @@ export function shellModeCommand(prompt: string): string | undefined {
 
 /**
  * Put a `!command` to the permission gate before it runs. Anything else, and
- * everything while the gate is off, proceeds untouched.
+ * everything while the gate is off, proceeds untouched. `signal` aborts when the
+ * message is cancelled.
  */
 export async function screenShellCommand(
   ctx: Context | undefined,
   sessionKey: string,
   prompt: string,
   journal?: Journal,
+  signal?: AbortSignal,
 ): Promise<ShellScreenOutcome> {
   const command = shellModeCommand(prompt);
   if (command === undefined) return { proceed: true, message: '', approved: false };
@@ -66,6 +68,7 @@ export async function screenShellCommand(
     telegramCtx: ctx,
     toolLabel: SHELL_MODE_LABEL,
     journal,
+    signal,
   });
   if (decision.block) {
     console.log(`[ShellModeGate] blocked session:${sessionKey} user:${ctx?.from?.id ?? '?'}`);

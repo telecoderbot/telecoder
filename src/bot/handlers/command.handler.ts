@@ -229,8 +229,8 @@ export async function handleCancel(ctx: Context): Promise<void> {
       message += ` (${clearedCount} queued request${clearedCount > 1 ? 's' : ''} cleared)`;
     }
     await ctx.reply(message);
-  } else if (!wasProcessing) {
-    await ctx.reply('ℹ️ Nothing to cancel.');
+  } else {
+    await ctx.reply(wasProcessing ? '🛑 Already stopping.' : 'ℹ️ Nothing to cancel.');
   }
 }
 

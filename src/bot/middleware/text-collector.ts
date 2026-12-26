@@ -11,7 +11,7 @@
  * Claude with nothing to comment on.
  *
  * So the first to arrive waits a moment for the others, takes them in, and goes on
- * alone:
+ * alone, carrying them (gathered.ts):
  *
  *  - A text long enough to be the front of a split takes in every text behind it,
  *    however short (the last part usually is), and even one that starts with a slash,
@@ -65,20 +65,6 @@ export const FORWARD_GAP_MS = 1000;
  * part can come out well short of that.
  */
 export const SPLIT_PART_MIN_LENGTH = 2000;
-
-/** The other messages this one leads, or undefined when it leads none. */
-export function bundleParts(message: object | undefined): Message[] | undefined {
-  return (message as { bundle?: Message[] } | undefined)?.bundle;
-}
-
-/**
- * Whether this message carries the text of several. An edit to one of them can't
- * be applied, since it would replace the text of the lot. The mark is on the
- * message itself so it stays with a message saved to disk.
- */
-export function wasSplit(message: object): boolean {
-  return (message as { batched?: boolean }).batched === true;
-}
 
 interface Gathering {
   /** The parts of one text, the first of which leads all that's gathered here. */

@@ -29,6 +29,7 @@ import type { Message } from 'grammy/types';
 import { clip } from '../telegram/entities.js';
 import { repliedForceReplyFlow } from '../telegram/force-reply-tracker.js';
 import { getSessionKeyFromCtx } from '../utils/session-key.js';
+import { bundleParts } from '../bot/middleware/gathered.js';
 import { isSecondPass } from '../bot/middleware/second-pass.js';
 
 /** The line a question ends on, saying it takes a typed answer. */
@@ -123,7 +124,7 @@ export const captureTypedAnswers: MiddlewareFn<Context> = async (ctx, next) => {
   const text = message?.text;
   if (!message || text === undefined || text.startsWith('/') || repliedForceReplyFlow(ctx)) return next();
   // Forwarded, or leading others: material for Claude, not an answer typed at the question.
-  if (message.forward_origin || (message as { bundle?: unknown }).bundle) return next();
+  if (message.forward_origin || bundleParts(message)) return next();
   // It was a message for Claude before, and still is.
   if (isSecondPass(ctx.update)) return next();
 

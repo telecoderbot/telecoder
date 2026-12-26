@@ -19,20 +19,23 @@
  * in Telegram, so people reply to the bot to talk *about* what it said as
  * often as to answer it. GROUP_REPLY_IS_MENTION brings the old behaviour back.
  *
+ * Messages that were gathered into one (gathered.ts) are for the bot when one of them is.
+ *
  * Private chats are never gated: a DM is addressed to the bot by definition.
  */
 
 import { type Context, type MiddlewareFn } from 'grammy';
-import type { MessageEntity, UserFromGetMe } from 'grammy/types';
+import type { Message, MessageEntity, UserFromGetMe } from 'grammy/types';
 import { config } from '../../config.js';
 import { isForceReplyPrompt } from '../../telegram/force-reply-tracker.js';
 import { isOpenQuestionMessage } from '../../claude/typed-answer.js';
+import { allIn } from './gathered.js';
 import { isSecondPass } from './second-pass.js';
 
 type TextAndEntities = { text: string; entities: MessageEntity[] };
 
 /** A message's text or its media caption, whichever carries the words. */
-function textAndEntities(msg: NonNullable<Context['message']>): TextAndEntities {
+function textAndEntities(msg: Message): TextAndEntities {
   if (typeof msg.text === 'string') return { text: msg.text, entities: msg.entities ?? [] };
   return { text: msg.caption ?? '', entities: msg.caption_entities ?? [] };
 }
@@ -74,26 +77,26 @@ function isCommandForBot({ text, entities }: TextAndEntities, me: UserFromGetMe)
  * a button tap is already an explicit interaction with the bot.
  */
 export function isAddressedToBot(ctx: Context): boolean {
-  const chatType = ctx.chat?.type;
-  if (chatType !== 'group' && chatType !== 'supergroup') return true;
+  const { chat, message, me } = ctx;
+  if (chat?.type !== 'group' && chat?.type !== 'supergroup') return true;
+  return !message || allIn(message).some((one) => addresses(one, chat.id, me));
+}
 
-  const msg = ctx.message;
-  if (!msg) return true;
-
+function addresses(msg: Message, chatId: number, me: UserFromGetMe): boolean {
   const content = textAndEntities(msg);
 
   const repliedTo = msg.reply_to_message;
-  if (repliedTo?.from?.id === ctx.me.id) {
+  if (repliedTo?.from?.id === me.id) {
     if (config.GROUP_REPLY_IS_MENTION) return true;
     // An answer to a ForceReply prompt is addressed by construction: the user
     // typed into a composer the bot opened, and could not have mentioned it.
-    if (isForceReplyPrompt(ctx.chat!.id, repliedTo.message_id)) return true;
+    if (isForceReplyPrompt(chatId, repliedTo.message_id)) return true;
     // Likewise a reply to a question Claude is waiting on: quoting one to
     // talk about it can wait until it's answered.
-    if (isOpenQuestionMessage(ctx.chat!.id, repliedTo.message_id)) return true;
+    if (isOpenQuestionMessage(chatId, repliedTo.message_id)) return true;
   }
 
-  return isCommandForBot(content, ctx.me) || mentionsBot(content, ctx.me);
+  return isCommandForBot(content, me) || mentionsBot(content, me);
 }
 
 /**
@@ -103,7 +106,7 @@ export function isAddressedToBot(ctx: Context): boolean {
  * place is safe; a message that is *only* a mention keeps its text, since an
  * empty prompt is worse than a redundant one.
  */
-export function stripBotMention(msg: NonNullable<Context['message']>, me: UserFromGetMe): void {
+export function stripBotMention(msg: Message, me: UserFromGetMe): void {
   const { text, entities } = textAndEntities(msg);
   if (!text) return;
 
@@ -133,6 +136,6 @@ export function stripBotMention(msg: NonNullable<Context['message']>, me: UserFr
 export const groupMentionMiddleware: MiddlewareFn<Context> = async (ctx, next) => {
   if (!config.GROUP_REQUIRE_MENTION || isSecondPass(ctx.update)) return next();
   if (!isAddressedToBot(ctx)) return;
-  if (ctx.message) stripBotMention(ctx.message, ctx.me);
+  if (ctx.message) for (const message of allIn(ctx.message)) stripBotMention(message, ctx.me);
   return next();
 };

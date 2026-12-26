@@ -96,10 +96,11 @@ import {
   handleUnsupportedAudio,
   handleUnsupportedMediaDocument,
 } from './handlers/media-fallback.js';
-import { bundleParts, createTextMiddleware } from './middleware/text-collector.js';
+import { createTextMiddleware } from './middleware/text-collector.js';
 import { handleBundle } from './handlers/bundle.handler.js';
 import { collectMessages, handleCollect, handleCollectCallback, initCollections } from './handlers/collect.handler.js';
-import { albumParts, createAlbumMiddleware } from './middleware/album-collector.js';
+import { createAlbumMiddleware } from './middleware/album-collector.js';
+import { albumParts, bundleParts } from './middleware/gathered.js';
 import { handleAlbum } from './handlers/album.handler.js';
 import { noteUpdatesInFlight } from '../restart-when-idle.js';
 import {

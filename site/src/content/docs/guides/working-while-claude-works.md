@@ -176,21 +176,22 @@ along with that tool's result, and the reply you get is the turn's own. The noti
 reads *📨 Passed to Claude, in the turn that was running.* and stays under your message. A
 turn that runs no further tool leaves the message queued, and it goes as the next prompt.
 
-A voice note, a file, a slash command, a `!` line and a text of more than about 10,000
-characters wait for the turn's end, and so does everything behind one of them, so messages
-never overtake each other. On a bot with guests, only the person whose turn it is, and the
-admins, can add to a running turn.
+A voice note, a file, forwarded messages, a slash command, a `!` line, a text of more than
+about 10,000 characters and a tap on a 💡 suggestion wait for the turn's end, and so does
+everything behind one of them, so messages never overtake each other. On a bot with guests,
+only the person whose turn it is, and the admins, can add to a running turn.
 
 Until Claude has the message, the notice has these buttons:
 
 - **🗑 Take back**: withdraw it.
 - **🔔 Ask me after**: set it aside, as `/later` does.
-- **💬 Ask as /btw**: ask it on the side instead.
+- **💬 Ask as /btw**: ask it on the side instead, when it's nothing but text.
 - **🌱 Ask in a branch**: ask it in a branch of the conversation as it was before this turn,
   in a new thread. ([Threads and branches](threads-and-branches.md))
 - **⚡ Interrupt & send**: stop the turn and send it now, as `/steer` does.
 
-Editing a waiting message changes what gets sent.
+Editing a waiting message changes what gets sent, also when it waits together with others,
+as a comment on forwarded messages does.
 
 A restart of the bot doesn't lose what's waiting, and neither does a crash. The turn they
 wait for goes on, if [Claude Code keeps running through it](multiple-bots.md), and then the
@@ -200,7 +201,8 @@ first, with **📤 Send** and **🗑 Drop**.
 
 ## Stopping
 
-`/cancel` stops the turn and drops the messages waiting behind it. Set-aside
+`/cancel` stops the turn and drops the messages waiting behind it. It works from the moment
+you send a message, so also on a voice note that is still being transcribed. Set-aside
 messages stay. `/botstatus` answers straight away even mid-turn, so you can
 tell a busy bot from a stuck one: it shows how many `claude` processes the bot has running
 and how many are working on a reply.

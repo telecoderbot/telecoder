@@ -71,6 +71,7 @@ import { isHomeProject } from '../../utils/home-project.js';
 import { userPreferences } from '../../providers/user-preferences.js';
 import { buildSyntheticCtx } from '../../claude/synthetic-ctx.js';
 import { journalOfUpdate } from '../inbox.js';
+import { firstWords } from '../middleware/gathered.js';
 import { replayIntoThread } from '../middleware/queued-messages.js';
 import { sanitizeError } from '../../utils/sanitize.js';
 import { summarizeTopicWithHaiku } from '../../claude/auto-topic-haiku.js';
@@ -598,8 +599,8 @@ export const STILL_RUNNING_NOTE = 'TeleCoder branched this conversation while th
 
 /** What one sent while a turn was running says, on one line, for the `You:` line in the branch. */
 function describeMessage(message: Message): string {
-  const words = message.text ?? message.caption;
-  if (words?.trim()) return words;
+  const words = firstWords(message);
+  if (words) return words;
   return message.voice ? '🎤 voice note' : message.photo ? '🖼 photo' : message.document ? '📎 file' : 'message';
 }
 

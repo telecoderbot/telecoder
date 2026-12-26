@@ -1,339 +1,50 @@
 /**
  * What the bot was still waiting to deal with when it went down, and what the
- * next one makes of it.
- *
- * A restart here is a real one as far as the code can tell: the modules are
- * loaded again, so all that's left of the last bot is what it had on disk. The
- * bot is the one createBot assembles, with real auth, collectors, sequentialize
- * and handlers. Only Telegram and the provider are stood in for. The one for the
- * provider gives a turn's prompt to Claude once and then waits for the answer,
- * over restarts too, as the real one does.
+ * next one makes of it. See helpers/whole-bot.ts for what a restart is here.
  */
 
-import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, onTestFinished, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Api, type Bot, type Context } from 'grammy';
-import type { BranchOpener } from '../../src/bot/middleware/queued-messages.js';
-import type { Journal } from '../../src/claude/journal.js';
+import type { Context } from 'grammy';
 import { claudeLog } from '../helpers/claude-log.js';
+import {
+  CHAT,
+  FORWARDED,
+  GROUP,
+  HOME,
+  HOUR,
+  INBOX,
+  WAIT,
+  answer,
+  callsTo,
+  deliver,
+  edit,
+  fx,
+  later,
+  now,
+  onDisk,
+  pause,
+  promptsAre,
+  repliesTo,
+  restart,
+  send,
+  shownIn,
+  start,
+  tap,
+  textsSent,
+  updateFor,
+  useWholeBot,
+  waitingBehindATurn,
+  waitingNotice,
+} from '../helpers/whole-bot.js';
 
-// Every bot in here loads its modules afresh, which on a busy machine takes a while.
-vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
-
-const fx = vi.hoisted(() => {
-  // Before any import: the state directories are resolved as modules load.
-  const nodeFs = process.getBuiltinModule('fs');
-  const nodeOs = process.getBuiltinModule('os');
-  const nodePath = process.getBuiltinModule('path');
-  process.env.TELECODER_TEST_HOME = nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'telecoder-inbox-'));
-  return {
-    calls: [] as { method: string; payload: Record<string, unknown>; sentId?: number }[],
-    /** What was typed at Claude. */
-    prompts: [] as string[],
-    /** How each turn that is waited on ends, by its prompt. */
-    ends: new Map<string, { answer: () => void }>(),
-    /** What a prompt waits for before it can go in, as behind a turn of Claude's own. */
-    busy: undefined as Promise<void> | undefined,
-    /** Whether the claude of the turns from before the restart ended with them unfinished. */
-    claudeGone: false,
-    /** Whether Claude takes its time to stop when told to. */
-    slowToStop: false,
-    nextId: 5000,
-    /** Whether Claude is waiting for the user to send a secret. */
-    secretAsked: false,
-    /** Calls to Telegram, by the text in them or their method, that don't land until `until` resolves. */
-    held: undefined as { text?: RegExp; method?: string; until: Promise<void> } | undefined,
-    /** What opens a branch, in place of the real thing. */
-    openBranch: undefined as BranchOpener | undefined,
-    /** Claude Code's /btw, for the tests that ask it something: what was asked, and the answer it gives. */
-    btw: undefined as { asked: string[]; answer: Promise<string> } | undefined,
-  };
-});
-
-vi.mock('os', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('os')>();
-  return { ...actual, default: actual, homedir: () => process.env.TELECODER_TEST_HOME ?? actual.homedir() };
-});
-
-vi.mock('../../src/providers/provider-router.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/providers/provider-router.js')>();
-  return {
-    ...actual,
-    sendToAgent: async (_key: string, message: string, { journal, abortController, telegramCtx }: SendOptions) => {
-      // The timers of a dead bot go on in here, and it would send Claude what it held.
-      await telegramCtx.api.getMe();
-      if (journal.get('sent') && fx.claudeGone) {
-        const { TurnCutOffError } = await import('../../src/claude/turn-cut-off.js');
-        throw new TurnCutOffError();
-      }
-      if (!journal.get('sent')) {
-        journal.waiting();
-        await fx.busy;
-      }
-      await journal.step('sent', () => {
-        fx.prompts.push(message);
-        journal.set('turn', { pid: 1 });
-        return true;
-      });
-      // Many a step gives nothing.
-      await journal.step('quiet', () => {});
-      const over = new Promise((resolve) => {
-        fx.ends.set(message, { answer: () => resolve({ text: `answer to ${message}`, toolsUsed: [] }) });
-        const stop = () => { if (!fx.slowToStop) resolve({ text: '', toolsUsed: [] }); };
-        if (abortController.signal.aborted) stop();
-        else abortController.signal.addEventListener('abort', stop);
-      });
-      journal.waiting();
-      return over;
-    },
-  };
-});
-
-vi.mock('../../src/providers/claude-provider.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/providers/claude-provider.js')>();
-  const getPtyProvider = () => {
-    const pty = actual.getPtyProvider();
-    if (!fx.btw) return pty;
-    return Object.assign(pty, {
-      hasLiveSession: () => true,
-      askBtw: async (_key: string, question: string) => {
-        fx.btw!.asked.push(question);
-        return { ok: true, answer: await fx.btw!.answer, complete: true };
-      },
-    });
-  };
-  return { ...actual, getPtyProvider };
-});
-
-// A real side call to Haiku for the topic, on every message.
-vi.mock('../../src/claude/auto-topic-haiku.js', () => ({ summarizeTopicWithHaiku: async () => null, topicCallsInFlight: () => 0 }));
-
-// Nothing here spawns a claude to call back, and a listener would outlive the test.
-vi.mock('../../src/claude/ipc-server.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/claude/ipc-server.js')>();
-  return { ...actual, startIpcServer: async () => ({ port: 45678 }) };
-});
-
-vi.mock('../../src/claude/secret-request.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/claude/secret-request.js')>();
-  return { ...actual, mayBeSecret: (...[key, message]: Parameters<typeof actual.mayBeSecret>) => fx.secretAsked || actual.mayBeSecret(key, message) };
-});
-
-interface SendOptions { journal: Journal; abortController: AbortController; telegramCtx: Context }
-
-const CHAT = 1; // In the suite's ALLOWED_USER_IDS.
-const GROUP = -1009990001; // In the suite's ALLOWED_GROUP_IDS.
-const WAIT = { timeout: 5_000, interval: 20 };
-const HOME = process.env.TELECODER_TEST_HOME!;
-const INBOX = path.join(HOME, '.telecoder', 'inbox-123456789.json');
-const FORWARDED = { forward_origin: { type: 'hidden_user', date: 0, sender_user_name: 'Ada' } };
 const LEFT_OVER = '🔔 I was gone for a while, and this was waiting for Claude.';
 const CUT_OFF = '⚠️ I was interrupted while running a task. The last action may not have completed.';
-const HOUR = 60 * 60_000;
 /** For what a bot waits for until it goes down. In here its timers go on after that. */
 const NOT_BEFORE_THE_END = HOUR;
 
-interface Running {
-  bot: Bot;
-  queue: typeof import('../../src/bot/middleware/queued-messages.js');
-  turns: typeof import('../../src/startup/carry-on-turns.js');
-  closing: typeof import('../../src/utils/closing.js');
-  config: typeof import('../../src/config.js')['config'];
-}
-
-let now: Running;
-let nextUpdateId = 1;
-let nextMessageId = 100;
-/** How long a plain message waits for forwards behind it. */
-let commentWaitMs = 0;
-
-/** Start a bot with nothing in memory. The last one, if any, is as good as dead: nothing gives it time to do anything. */
-async function start(): Promise<Running> {
-  // Or that one would go on saying in the file that it's alive.
-  (await import('../../src/bot/inbox.js')).forgetInbox();
-  vi.resetModules();
-  const { createBot } = await import('../../src/bot/bot.js');
-  const queue = await import('../../src/bot/middleware/queued-messages.js');
-  const turns = await import('../../src/startup/carry-on-turns.js');
-  const closing = await import('../../src/utils/closing.js');
-  const { config } = await import('../../src/config.js');
-  const { sessionManager } = await import('../../src/claude/session-manager.js');
-  const bot = await createBot();
-  if (fx.openBranch) queue.setBranchOpener(fx.openBranch);
-  config.FORWARD_COMMENT_WAIT_MS = commentWaitMs;
-  bot.botInfo = {
-    id: 123456789,
-    is_bot: true,
-    first_name: 'probe',
-    username: 'probe_bot',
-    can_join_groups: false,
-    can_read_all_group_messages: false,
-    supports_inline_queries: false,
-    can_connect_to_business: false,
-    has_main_web_app: false,
-  } as never;
-  bot.api.config.use(async (_prev, method, payload) => {
-    // A dead process sends nothing.
-    if (now.bot !== bot) await new Promise<never>(() => {});
-    if (method === 'getMe') return { ok: true, result: bot.botInfo } as never;
-    const call: (typeof fx.calls)[number] = { method, payload: payload as Record<string, unknown> };
-    fx.calls.push(call);
-    if (fx.held && (fx.held.method === method || fx.held.text?.test(String(call.payload.text)))) await fx.held.until;
-    if (method === 'sendMessage') {
-      call.sentId = fx.nextId++;
-      return { ok: true, result: { message_id: call.sentId, date: 0, chat: { id: CHAT, type: 'private' } } } as never;
-    }
-    return { ok: true, result: true } as never;
-  });
-  for (const chat of [CHAT, GROUP]) sessionManager.createSession(String(chat), HOME);
-  if (fx.btw) sessionManager.setClaudeSessionId(String(CHAT), 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
-  now = { bot, queue, turns, closing, config };
-  return now;
-}
-
-/**
- * The bot is gone, and another one is started: with `goneFor` set, that much
- * later. With `crashes`, it goes down again before it gets anywhere. The chats that
- * have heard that their turn was cut off.
- */
-async function restart({ goneFor = 0, crashes = false }: { goneFor?: number; crashes?: boolean } = {}): Promise<string[]> {
-  if (goneFor > 0) {
-    const file = JSON.parse(fs.readFileSync(INBOX, 'utf-8')) as { aliveAt: number };
-    fs.writeFileSync(INBOX, JSON.stringify({ ...file, aliveAt: file.aliveAt - goneFor }));
-  }
-  fx.calls.length = 0;
-  fx.prompts.length = 0;
-  fx.ends.clear();
-  const { bot, queue, turns, closing } = await start();
-  if (crashes) closing.beginClosing();
-  const notified = new Set<string>();
-  // Where those end up is of no interest when it crashes, and they never get there.
-  const carriedOn = turns.carryOnTurns(bot, notified);
-  if (!crashes) await carriedOn;
-  await queue.resendWaiting();
-  return [...notified];
-}
-
-function chatFor(chatId: number) {
-  return chatId === GROUP
-    ? { id: GROUP, type: 'supergroup', title: 'g' }
-    : { id: chatId, type: 'private', first_name: 'u' };
-}
-
-/** The entities Telegram would attach: a command at the start, and a mention per @handle. */
-function entitiesFor(text: string) {
-  const command = text.match(/^\/\w+/);
-  return [
-    ...(command ? [{ type: 'bot_command', offset: 0, length: command[0].length }] : []),
-    ...[...text.matchAll(/@\w+/g)].map((m) => ({ type: 'mention', offset: m.index, length: m[0].length })),
-  ];
-}
-
-function deliver(update: object): void {
-  void now.bot.handleUpdate(update as never);
-}
-
-function updateFor(text: string, chatId = CHAT, extra: Record<string, unknown> = {}) {
-  return {
-    update_id: nextUpdateId++,
-    message: {
-      message_id: nextMessageId++,
-      date: Math.floor(Date.now() / 1000),
-      chat: chatFor(chatId),
-      from: { id: CHAT, is_bot: false, first_name: 'u' },
-      text,
-      entities: entitiesFor(text),
-      ...extra,
-    },
-  };
-}
-
-function send(text: string, chatId = CHAT, extra: Record<string, unknown> = {}): number {
-  const update = updateFor(text, chatId, extra);
-  deliver(update);
-  return update.message.message_id;
-}
-
-function edit(messageId: number, text: string): Promise<void> {
-  return now.bot.handleUpdate({
-    update_id: nextUpdateId++,
-    edited_message: { ...updateFor(text).message, message_id: messageId, edit_date: Math.floor(Date.now() / 1000) },
-  } as never);
-}
-
-function tap(data: string, onMessage = 4000): Promise<void> {
-  return now.bot.handleUpdate({
-    update_id: nextUpdateId++,
-    callback_query: {
-      id: `cb${nextUpdateId}`,
-      from: { id: CHAT, is_bot: false, first_name: 'u' },
-      chat_instance: 'x',
-      data,
-      message: { message_id: onMessage, date: 0, chat: chatFor(CHAT), from: { id: 123456789, is_bot: true, first_name: 'probe' }, text: '⏳' },
-    },
-  } as never);
-}
-
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const callsTo = (method: string) => fx.calls.filter((c) => c.method === method);
-const textsSent = () => callsTo('sendMessage').map((c) => String(c.payload.text));
-const repliesTo = (messageId: number) => callsTo('sendMessage').filter((c) =>
-  (c.payload.reply_parameters as { message_id?: number } | undefined)?.message_id === messageId);
-/** What the message with this id says now. */
-const shownIn = (id: number) => callsTo('editMessageText').filter((c) => c.payload.message_id === id).map((c) => String(c.payload.text)).at(-1);
-const promptsAre = (...prompts: string[]) => vi.waitFor(() => expect(fx.prompts).toEqual(prompts), WAIT);
-/** Has Claude answer a prompt it has. */
-const answer = async (prompt: string) => {
-  await vi.waitFor(() => expect(fx.ends.has(prompt)).toBe(true), WAIT);
-  fx.ends.get(prompt)!.answer();
-};
-/** Resolves with the id of the notice saying the message is waiting. */
-const waitingNotice = (messageId: number) => vi.waitFor(() => {
-  const ack = repliesTo(messageId).find((c) => String(c.payload.text).startsWith('⏳'));
-  expect(ack?.sentId).toBeDefined();
-  return ack!.sentId!;
-}, WAIT);
-/** What is on disk, as the texts of the messages in it. */
-const onDisk = () => (JSON.parse(fs.readFileSync(INBOX, 'utf-8')) as {
-  items: { update: { message?: { text?: string }; callback_query?: { data: string } } }[];
-}).items.map(({ update }) => update.message?.text ?? update.callback_query?.data);
-
-/** A turn on 'first', and each of `texts` waiting behind it. */
-async function waitingBehindATurn(...texts: string[]): Promise<number[]> {
-  send('first');
-  await promptsAre('first');
-  const ids = texts.map((text) => send(text));
-  for (const id of ids) await waitingNotice(id);
-  return ids;
-}
-
-beforeAll(() => {
-  // createBot sets the command menu before there's a chance to stub the API.
-  vi.spyOn(Api.prototype, 'setMyCommands').mockResolvedValue(true);
-});
-
-afterAll(() => {
-  fs.rmSync(HOME, { recursive: true, force: true });
-  delete process.env.TELECODER_TEST_HOME;
-  vi.restoreAllMocks();
-});
-
-beforeEach(async () => {
-  fs.rmSync(path.join(HOME, '.telecoder'), { recursive: true, force: true });
-  fx.calls.length = 0;
-  fx.prompts.length = 0;
-  fx.ends.clear();
-  fx.held = undefined;
-  fx.btw = undefined;
-  fx.openBranch = undefined;
-  fx.secretAsked = false;
-  fx.busy = undefined;
-  fx.claudeGone = false;
-  fx.slowToStop = false;
-  commentWaitMs = 0;
-  await start();
-});
+useWholeBot();
 
 describe('a message waiting behind a turn when the bot goes down', () => {
   it('goes to Claude once the bot is back, and the notice over it comes down', async () => {
@@ -669,7 +380,7 @@ describe('a message that something was waiting for', () => {
   ])('is for Claude when that was called off with %s, however slow Telegram is', async (_how, texts, prompt) => {
     await askForSecret();
     fx.held = { method: 'editMessageText', until: new Promise(() => {}) };
-    for (const text of texts) send(text, CHAT, { message_id: fx.nextId + 1_000 + nextMessageId++ });
+    for (const text of texts) send(text, CHAT, later());
 
     await promptsAre(prompt);
     expect(callsTo('deleteMessage')).toEqual([]);
@@ -896,7 +607,7 @@ describe('a bot that stops on request', () => {
 describe('messages still being gathered when the bot goes down', () => {
   it('are gathered by the next one', async () => {
     now.config.FORWARD_COMMENT_WAIT_MS = NOT_BEFORE_THE_END;
-    commentWaitMs = 200;
+    fx.commentWaitMs = 200;
     send('which of these is right?');
     send('it is 4', CHAT, FORWARDED);
     send('it is 5', CHAT, FORWARDED);
@@ -909,9 +620,38 @@ describe('messages still being gathered when the bot goes down', () => {
     expect(onDisk()).toHaveLength(1);
   });
 
+  it.each([
+    ['a long paste', () => { send('x'.repeat(2_500)); send('the tail'); }],
+    ['forwards', () => { send('one', CHAT, FORWARDED); send('the tail', CHAT, FORWARDED); }],
+  ])('are all still there when the next one goes down too: %s', async (_what, sendThem) => {
+    sendThem();
+    await vi.waitFor(() => expect(onDisk()).toHaveLength(2), WAIT);
+    await restart();
+    await pause(100);
+    await restart();
+
+    await vi.waitFor(() => expect(fx.prompts).toHaveLength(1), WAIT);
+    expect(fx.prompts[0]).toContain('the tail');
+  });
+
+  it('are asked about as one when that was long ago', async () => {
+    const date = Math.floor((Date.now() - 2 * HOUR) / 1000);
+    const lead = send('x'.repeat(2_500), CHAT, { date });
+    send('the tail', CHAT, { date });
+    await vi.waitFor(() => expect(onDisk()).toHaveLength(2), WAIT);
+
+    await restart({ goneFor: 2 * HOUR });
+
+    await vi.waitFor(() => expect(repliesTo(lead).map((c) => c.payload.text)).toEqual([expect.stringContaining(LEFT_OVER)]), WAIT);
+    await pause(1_500);
+    expect(textsSent().filter((text) => text.startsWith('🔔'))).toHaveLength(1);
+    await tap(`queued:send:${lead}`);
+    await promptsAre(`${'x'.repeat(2_500)}\nthe tail`);
+  });
+
   it('go in the order they were sent, also with what was sent while there was no bot', async () => {
     now.config.FORWARD_COMMENT_WAIT_MS = NOT_BEFORE_THE_END;
-    commentWaitMs = 100;
+    fx.commentWaitMs = 100;
     send('first');
     await vi.waitFor(() => expect(onDisk()).toEqual(['first']), WAIT);
 
@@ -944,7 +684,7 @@ describe('messages still being gathered when the bot goes down', () => {
 
   it('go as they were once in line, and are not gathered with each other', async () => {
     now.config.FORWARD_COMMENT_WAIT_MS = 100;
-    commentWaitMs = 100;
+    fx.commentWaitMs = 100;
     send('first');
     await promptsAre('first');
     const comment = send('these two');
@@ -995,7 +735,7 @@ describe('what is said in a group', () => {
 
   it('is kept whole when one of the messages in it mentions the bot', async () => {
     now.config.FORWARD_COMMENT_WAIT_MS = NOT_BEFORE_THE_END;
-    commentWaitMs = 200;
+    fx.commentWaitMs = 200;
     send('@probe_bot which of these is right?', GROUP);
     send('it is 4', GROUP, FORWARDED);
     send('it is 5', GROUP, FORWARDED);

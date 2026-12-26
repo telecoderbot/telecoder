@@ -35,7 +35,7 @@ import { readMemory, type MemoryReading } from '../utils/memory-pressure.js';
 import { getPtyProvider } from '../providers/claude-provider.js';
 import { endIdlePtySessions, sessionHasWork } from './pty-idle-reaper.js';
 import { timeLeft } from './ask.js';
-import { createPendingQuestion, questionTimeoutMs, withdrawPendingQuestion, type AskUserAnswer } from './ask-user.js';
+import { answerOrHangUp, createPendingQuestion, questionTimeoutMs, withdrawPendingQuestion, type AskUserAnswer } from './ask-user.js';
 import { memoryJournal, uninterrupted, type Journal } from './journal.js';
 import { getAdminIds } from '../utils/admins.js';
 import { parseSessionKey } from '../utils/session-key.js';
@@ -50,6 +50,9 @@ export interface SpawnGuardOutcome {
 }
 
 const PROCEED: SpawnGuardOutcome = { proceed: true, message: '' };
+/** The message was cancelled while it was held, which whoever did that has been told. */
+const STOPPED: SpawnGuardOutcome = { proceed: false, message: '' };
+const STOPPED_NOTE = '🛑 Cancelled.';
 
 /** What a fresh claude takes within its first seconds, before any work: measured 160–470 MB, with its MCP servers. */
 export const SPAWN_RESERVE_MB = 350;
@@ -125,16 +128,21 @@ export function formatIdle(ms: number): string {
 /**
  * Check the machine before `sessionKey`'s next turn, and ask the chat when it
  * can't be made to fit. Returns at once for a chat with a claude already
- * running, or a guard turned off.
+ * running, or a guard turned off. `signal` aborts when the message is cancelled.
  */
 export async function guardSpawn(
   ctx: Context | undefined,
   sessionKey: string,
   journal: Journal = memoryJournal(),
+  signal?: AbortSignal,
 ): Promise<SpawnGuardOutcome> {
+  if (ctx?.api && signal?.aborted) {
+    await removeQuestion(exchangeIn(ctx, sessionKey, journal), STOPPED_NOTE);
+    return STOPPED;
+  }
   const room = await roomFor(sessionKey);
   if (!ctx?.api) return room.fits ? PROCEED : noteSpawn(sessionKey); // nobody to ask, so it goes ahead
-  const exchange = exchangeIn(ctx, sessionKey, journal);
+  const exchange = exchangeIn(ctx, sessionKey, journal, signal);
   if (!room.fits) return askChat(exchange, room);
   // Room came while the bot was restarting, with the question up.
   await removeQuestion(exchange, '✅ It fits now, so Claude is starting.');
@@ -230,11 +238,13 @@ interface Exchange {
   threadId?: number;
   responders: number[];
   journal: Journal;
+  /** Aborts when the message is cancelled. */
+  signal?: AbortSignal;
   /** It was up when the bot restarted, and is to be gone on with. */
   resumed?: OpenQuestion;
 }
 
-function exchangeIn(ctx: Context, sessionKey: string, journal: Journal): Exchange {
+function exchangeIn(ctx: Context, sessionKey: string, journal: Journal, signal?: AbortSignal): Exchange {
   return {
     api: ctx.api,
     sessionKey,
@@ -242,6 +252,7 @@ function exchangeIn(ctx: Context, sessionKey: string, journal: Journal): Exchang
     // The sender and the admins; in a group, a bystander's tap shouldn't start it.
     responders: [...new Set([ctx.from?.id, ...getAdminIds()].filter((id): id is number => typeof id === 'number'))],
     journal,
+    signal,
     resumed: journal.get<OpenQuestion>('open'),
   };
 }
@@ -273,7 +284,12 @@ async function askChat(exchange: Exchange, room: { mem: MemoryReading; starting:
         mem, others, starting, waitedMin, timeoutMin: inMinutes(until - Date.now()), swapLimitMB: config.MEMORY_GUARD_MAX_SWAP_USED_MB,
       }));
       if (!question) return noteSpawn(sessionKey); // better one claude too many than a message silently lost
-      const answer = await question.answer;
+      const answer = await answerOrHangUp(question.answer, exchange.signal);
+      if (answer === 'hung-up') {
+        withdrawPendingQuestion(question.open.id);
+        await removeQuestion(exchange, STOPPED_NOTE);
+        return STOPPED;
+      }
       if (answer === null) {
         const min = inMinutes(question.open.until - question.open.since);
         await removeQuestion(exchange, `⏱️ No answer within ${min} min, so the message was dropped.`);
@@ -297,6 +313,10 @@ async function askChat(exchange: Exchange, room: { mem: MemoryReading; starting:
     if (chosen === WAIT) {
       console.log(`[MemoryGuard] ${sessionKey} waits for room`);
       const waited = await waitForRoom(exchange, mem, starting);
+      if (waited.kind === 'stopped') {
+        await removeQuestion(exchange, STOPPED_NOTE);
+        return STOPPED;
+      }
       if (waited.kind === 'fits') {
         console.log(`[MemoryGuard] room came free after ${formatIdle(waited.waitedMs)}; starting ${sessionKey}`);
         await removeQuestion(exchange, `✅ Room came free after ${formatIdle(waited.waitedMs)}, so Claude is starting.`);
@@ -325,14 +345,15 @@ async function askChat(exchange: Exchange, room: { mem: MemoryReading; starting:
 }
 
 type WaitOutcome =
+  | { kind: 'stopped' }
   | { kind: 'fits'; waitedMs: number }
   | { kind: 'timeout'; waitedMin: number; mem: MemoryReading; starting: number }
   | { kind: 'answer'; label: string };
 
 /**
  * Check the machine every {@link WAIT_POLL_MS} until the claude fits, the
- * question's timeout runs out, or the chat taps one of the buttons that stay
- * up meanwhile (start anyway, end the longest-idle one, drop). Each tick reaps
+ * question's timeout runs out, the message is cancelled, or the chat taps one of
+ * the buttons that stay up meanwhile (start anyway, end the longest-idle one, drop). Each tick reaps
  * and re-reads like the first check did, and the message shows the latest
  * figure. A tap and a tick that both land are settled by whichever came
  * first; the question is withdrawn either way.
@@ -349,6 +370,7 @@ async function waitForRoom(exchange: Exchange, mem: MemoryReading, starting: num
 
   let settled = false;
   let timer: NodeJS.Timeout | undefined;
+  let drawing: Promise<unknown> | undefined;
   const poll = new Promise<WaitOutcome>((resolve) => {
     const tick = async () => {
       const room = await roomAfterReap(sessionKey, mem);
@@ -358,19 +380,25 @@ async function waitForRoom(exchange: Exchange, mem: MemoryReading, starting: num
         return;
       }
       ({ mem, starting } = room);
-      await showQuestion(exchange, { ...open, shown: render(open) });
+      drawing = showQuestion(exchange, { ...open, shown: render(open) });
+      await drawing;
       if (!settled) timer = setTimeout(tick, WAIT_POLL_MS);
     };
     timer = setTimeout(tick, WAIT_POLL_MS);
   });
-  const tapped = answer.then((a): WaitOutcome => (a === null
-    ? { kind: 'timeout', waitedMin: inMinutes(open.until - open.since), mem, starting }
-    : { kind: 'answer', label: a.label }));
+  const tapped = answerOrHangUp(answer, exchange.signal).then((a): WaitOutcome => {
+    if (a === 'hung-up') return { kind: 'stopped' };
+    return a === null
+      ? { kind: 'timeout', waitedMin: inMinutes(open.until - open.since), mem, starting }
+      : { kind: 'answer', label: a.label };
+  });
 
   const outcome = await Promise.race([poll, tapped]);
   settled = true;
   if (timer) clearTimeout(timer);
   withdrawPendingQuestion(open.id); // a no-op when a tap already resolved it
+  // Landing after the question is taken down, it would put it up again.
+  await drawing;
   return outcome;
 }
 

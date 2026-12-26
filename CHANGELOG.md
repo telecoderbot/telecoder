@@ -81,6 +81,19 @@ reasoning — the commit bodies are the long form, this is the index.
   crossed one, as when Claude asked while the bot was restarting, answered a
   permission prompt nobody had seen, or was taken for the secret Claude had asked
   for. It now waits for Claude like any other.
+- **`/cancel` and `/steer` work from the moment you send a message.** While a voice
+  note was being transcribed or a photo fetched, while the bot asked what to do about
+  low memory or waited for an admin to approve a message, and in the first moment of
+  any turn, they stopped nothing, and the message went to Claude all the same.
+- **Whatever waits behind a turn says so, and can be stopped.** A 💡 suggestion or
+  ↩️ *Send it again* tapped during a turn, and messages forwarded with a video or a
+  sticker as the first, waited without a word. `/cancel` didn't drop them, and what
+  you sent after them could get to Claude first.
+- **A message taken back while its branch is being opened stays back.** It was asked
+  there all the same. The thread opened for it now goes again. *Ask as /btw* is no
+  longer offered for a comment on forwarded messages, since only the comment was asked.
+- **In a group, one mention of the bot is for all you send together.** Forwards with
+  the bot named only in the comment typed after them were ignored.
 - **What you send stays in the order you sent it.** Of three or more messages in the
   same moment, as when the bot comes back after a restart, the third could go ahead
   of the second. A photo, a voice note or a tap right behind a long paste went ahead
@@ -103,8 +116,9 @@ reasoning — the commit bodies are the long form, this is the index.
   second was taken for a repeat and dropped.
 - **Editing a queued message keeps what was sent with it.** An edit to the comment
   on forwarded messages, or to the caption of an album, sent Claude that one alone.
-  An edit made at once, before the message was queued, was ignored, and now counts.
-  An edited `/steer` went to Claude with the command still in front.
+  An edit made at once, before the message was queued, was ignored, and so was one to
+  a comment typed after the forwards or on a later file of the album. They all count
+  now. An edited `/steer` went to Claude with the command still in front.
 - **The log leaves out secrets.** A failed request to Telegram could be logged with
   its URL, which has the bot's token in it.
 - **A dialog closes when its Claude Code dies.** With a permission prompt or a menu

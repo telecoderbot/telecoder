@@ -32,7 +32,8 @@
  * as the backstop for a turn that starts in the moment after this lets go.
  *
  * Bot commands get the ack and the button while sequentialize holds them, and
- * nothing more. They don't need Claude, so they don't wait for it.
+ * nothing more. They don't need Claude, so they don't wait for it. A tap on a button
+ * that sends Claude something waits as the prompt it stands for.
  *
  * Whether a message is still worth sending can depend on the answer it's waiting
  * behind, so one bound for Claude can also be set aside, to decide on once that
@@ -112,7 +113,15 @@ import { BOT_ID, config } from '../../config.js';
 import { isForClaude } from '../../claude/command-parser.js';
 import { finish } from '../../claude/journal.js';
 import { hasSelfStartedTurn, whenRepliesSent } from '../../claude/monitor-relay.js';
-import { cancelRequest, clearQueue, isProcessing } from '../../claude/request-queue.js';
+import {
+  becomesTurn,
+  cancelRequest,
+  clearQueue,
+  isProcessing,
+  isTurnComing,
+  onTheWayToTurn,
+  stopOnTheWay,
+} from '../../claude/request-queue.js';
 import { cancelSecretRequest } from '../../claude/secret-request.js';
 import { stopTypedAnswers } from '../../claude/typed-answer.js';
 import { fitsNextStep, setMidTurnSource, stepState, type ToolStep } from '../../claude/mid-turn-messages.js';
@@ -137,6 +146,7 @@ import {
   onItsWay,
   putBack,
   settle,
+  settleUnlessGathered,
   succeed,
   waitingItems,
   whenInLine,
@@ -145,9 +155,9 @@ import {
 import { sanitizeError } from '../../utils/sanitize.js';
 import { forceReplyFlow } from '../../telegram/force-reply-tracker.js';
 import { getSessionKeyFromCtx, parseSessionKey, type SessionKey } from '../../utils/session-key.js';
+import { albumParts, allIn, bundleParts, firstWords, wasSplit } from './gathered.js';
 import { stripBotMention } from './group-mention.middleware.js';
 import { isSecondPass, markSecondPass } from './second-pass.js';
-import { wasSplit } from './text-collector.js';
 
 /**
  * How long a message must have been waiting before it says so. Long enough that
@@ -183,6 +193,9 @@ const LEFT_OVER_AFTER_MS = 60 * 60_000;
 const MAX_TRIES = 3;
 /** How long the next message waits for one from before a restart to join the line ahead of it. */
 const JOIN_WAIT_MS = 5_000;
+
+/** The buttons that send Claude something: a 💡 suggestion, and ↩️ Send it again. A tap waits in line as the prompt it stands for. */
+const PROMPT_TAP = /^(?:sgt|rsd):/;
 
 const CALLBACK_PREFIX = 'queued:';
 /** A bare message id is Take back. */
@@ -225,18 +238,22 @@ const ASKED_IN_BRANCH = '🌱 Asked in a branch instead:';
 /** An update carrying a message, the only kind this file holds on to. */
 type MessageUpdate = Update & { message: NonNullable<Update['message']> };
 
+/** A message in line, or a tap that stands for one (PROMPT_TAP). */
 interface QueuedMessage {
   chatId: number;
   threadId: number | undefined;
   sessionKey: SessionKey;
+  /** For a tap, that of the message with the button. */
   messageId: number;
   senderId: number | undefined;
-  update: MessageUpdate;
+  update: Update;
   /** Bound for Claude, so it also waits for whatever Claude is doing. */
   forClaude: boolean;
   takenBack: boolean;
   /** Set aside: it leaves the line the way a taken-back message does, but isn't gone. */
   parked: boolean;
+  /** A message for Claude, so there's an answer to read first. */
+  canPark: boolean;
   /** Plain text, which is all /btw takes. */
   canBtw: boolean;
   /** In a chat where a branch gets a thread of its own. */
@@ -265,6 +282,8 @@ const inPlace = new WeakSet<Update>();
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
+
+const hasMessage = (update: Update): update is MessageUpdate => update.message !== undefined;
 
 const parkedMessageSchema = z.object({
   chatId: z.number(),
@@ -327,6 +346,16 @@ function entryKey(chatId: number, messageId: number): string {
   return `${chatId}:${messageId}`;
 }
 
+/** The message an update waits in line as: itself, or for a tap that stands for a prompt, the one with the button. */
+function waitsAs({ message, callbackQuery: tap }: Context): Pick<Message, 'chat' | 'message_id'> | undefined {
+  return message ?? (tap?.data !== undefined && PROMPT_TAP.test(tap.data) ? tap.message : undefined);
+}
+
+function entryFor(ctx: Context): QueuedMessage | undefined {
+  const message = waitsAs(ctx);
+  return message && queued.get(entryKey(message.chat.id, message.message_id));
+}
+
 /**
  * Whether a message would go to Claude, or null for one with nothing to take
  * back: a video gets told it isn't supported, a sticker gets nothing. A slash
@@ -334,6 +363,8 @@ function entryKey(chatId: number, messageId: number): string {
  * and so does one of the bot's that stands for a prompt, such as /refocus.
  */
 function boundForClaude(msg: Message): boolean | null {
+  // One that leads others goes there with them, whatever it is itself.
+  if (bundleParts(msg) || albumParts(msg)) return true;
   if (msg.text !== undefined) {
     const command = msg.text.match(/^\/(\w+)/)?.[1];
     return command === undefined || isForClaude(command);
@@ -359,8 +390,7 @@ function ackKeyboard(entry: QueuedMessage) {
   const first = [takeBackButton(entry.messageId)];
   // The turn is already being stopped for it, so there's nothing else to wait out.
   if (entry.steering) return { inline_keyboard: [first] };
-  // A bot command has no answer to read first, so there's nothing to decide after.
-  if (entry.forClaude) {
+  if (entry.canPark) {
     first.push({ text: '🔔 Ask me after', callback_data: `${CALLBACK_PREFIX}park:${entry.messageId}` });
   }
   // Four don't fit across a phone, so the ways around the wait get a row of their own.
@@ -403,34 +433,35 @@ function stopAckTimer(entry: QueuedMessage): void {
 
 /** Note a message that has just arrived, `item` its place in the inbox. Null when it isn't one we track. */
 function noteArrival(ctx: Context, item: InboxItem | undefined): QueuedMessage | null {
-  const msg = ctx.message;
+  const { api, message: msg } = ctx;
   const keyInfo = getSessionKeyFromCtx(ctx);
-  if (!msg || !keyInfo) return null;
+  const at = waitsAs(ctx);
+  if (!at || !keyInfo) return null;
 
-  const forClaude = boundForClaude(msg);
+  const forClaude = msg ? boundForClaude(msg) : true;
   if (forClaude === null) return null;
 
   // Asked in a branch, and here before the original has left the line.
-  const key = entryKey(keyInfo.chatId, msg.message_id);
+  const key = entryKey(keyInfo.chatId, at.message_id);
   if (queued.has(key)) return null;
 
-  const { api } = ctx;
   // A slash command typed at Claude means something to the conversation it's
   // in, so it neither goes on the side nor somewhere new.
-  const typed = msg.text ?? msg.caption ?? '';
-  const command = typed.trimStart().startsWith('/');
+  const typed = msg?.text ?? msg?.caption ?? '';
+  const said = forClaude && msg !== undefined && !typed.trimStart().startsWith('/');
   const entry: QueuedMessage = {
     chatId: keyInfo.chatId,
     threadId: keyInfo.threadId,
     sessionKey: keyInfo.sessionKey,
-    messageId: msg.message_id,
+    messageId: at.message_id,
     senderId: ctx.from?.id,
-    update: ctx.update as MessageUpdate,
+    update: ctx.update,
     forClaude,
     takenBack: false,
     parked: false,
-    canBtw: forClaude && msg.text !== undefined && msg.text.trim() !== '' && !command,
-    canBranch: forClaude && !command && ctx.chat?.type === 'private' && ctx.me?.has_topics_enabled === true,
+    canPark: forClaude && msg !== undefined,
+    canBtw: said && msg.text !== undefined && msg.text.trim() !== '' && !bundleParts(msg),
+    canBranch: said && ctx.chat?.type === 'private' && ctx.me?.has_topics_enabled === true,
     diverting: item?.branching === true,
     steering: item?.steering === true,
     handedOver: item?.handedOver,
@@ -536,8 +567,9 @@ export function takeBackAllQueued(api: Api, sessionKey: SessionKey, kept?: Queue
 /**
  * What /cancel does to a session: drop what's waiting, withdraw a request for a
  * secret, stop taking messages as answers to a question, and stop the turn,
- * whoever started it. `kept` stays in line, to go once the turn has stopped.
- * Whether anything was stopped, and how many were dropped.
+ * whoever started it, also one that a message is still being made into. `kept`
+ * stays in line, to go once the turn has stopped. Whether anything was stopped,
+ * and how many were dropped.
  */
 export async function stopTurn(api: Api, sessionKey: SessionKey, kept?: QueuedMessage):
   Promise<{ stopped: boolean; dropped: number }> {
@@ -554,9 +586,10 @@ export async function stopTurn(api: Api, sessionKey: SessionKey, kept?: QueuedMe
   // would still be taken for the secret it asked for.
   const secretCancelled = cancelSecretRequest(sessionKey);
   stopTypedAnswers(sessionKey);
+  const coming = stopOnTheWay(sessionKey);
   // A turn claude started itself has no handle for cancelRequest to find.
-  const stopped = await cancelRequest(sessionKey) || getPtyProvider().interruptOwnTurn(sessionKey) || secretCancelled;
-  return { stopped, dropped: takenBack + clearQueue(sessionKey) };
+  const running = await cancelRequest(sessionKey) || getPtyProvider().interruptOwnTurn(sessionKey);
+  return { stopped: coming || running || secretCancelled, dropped: takenBack + clearQueue(sessionKey) };
 }
 
 function parkedFile(): string {
@@ -587,9 +620,10 @@ export function forgetParkedMessages(): void {
   reminding = false;
 }
 
-/** Whether Claude is on a turn in the session, whoever started it. */
+/** Whether Claude is on a turn in the session, whoever started it, or is about to be. */
 function turnRunning(sessionKey: SessionKey): boolean {
   return isProcessing(sessionKey)
+    || isTurnComing(sessionKey)
     || getPtyProvider().isSessionGenerating(sessionKey)
     || hasSelfStartedTurn(sessionKey);
 }
@@ -786,8 +820,8 @@ function firstLine(text: string): string {
 /** One line of the list: what the message says, and what it's waiting for. */
 function describeSetAside(message: ParkedMessage): string {
   const msg = message.update.message;
-  const words = msg.text ?? msg.caption;
-  const what = words !== undefined && words.trim()
+  const words = firstWords(msg);
+  const what = words !== undefined
     ? firstLine(words)
     : msg.voice ? '🎤 voice note' : msg.photo ? '🖼 photo' : msg.document ? '📎 file' : 'message';
   const state = message.reminderId !== undefined ? 'asked, see below the reply'
@@ -906,7 +940,7 @@ function midTurnText(entry: QueuedMessage): string | null {
   if (!entry.forClaude || entry.takenBack || entry.parked || entry.diverting || entry.steering || entry.handedOver) return null;
   const msg = entry.update.message;
   // A forward, or a message leading others, goes to the bundle handler, which labels it.
-  if (msg.forward_origin || (msg as { bundle?: unknown }).bundle) return null;
+  if (!msg || msg.forward_origin || bundleParts(msg)) return null;
   const text = msg.text?.trim();
   if (!text || /^[/!]/.test(text)) return null;
   const replyTo = msg.reply_to_message;
@@ -1028,6 +1062,10 @@ function cameLate({ update, message }: Context): boolean {
 
 /** Registered just ahead of sequentialize. */
 export const trackQueuedMessage: MiddlewareFn<Context> = async (ctx, next) => {
+  if (ctx.callbackQuery && entryFor(ctx)?.takenBack === false) {
+    await ctx.answerCallbackQuery({ text: 'Already waiting its turn.' });
+    return;
+  }
   const item = joinedLine(ctx);
   if (item && cameLate(ctx)) {
     askAboutLeftOver(item, 'gone-long');
@@ -1057,12 +1095,12 @@ export const trackQueuedMessage: MiddlewareFn<Context> = async (ctx, next) => {
 
 /** Registered just behind sequentialize. */
 export const holdQueuedMessage: MiddlewareFn<Context> = async (ctx, next) => {
-  const msg = ctx.message;
-  const chatId = ctx.chat?.id;
-  const found = msg && chatId !== undefined ? queued.get(entryKey(chatId, msg.message_id)) : undefined;
+  const { update } = ctx;
+  const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
+  const found = entryFor(ctx);
   // A message asked in a branch arrives again under its own id, in the branch's
   // thread, while the original is still being dropped here.
-  const entry = found?.sessionKey === getSessionKeyFromCtx(ctx)?.sessionKey ? found : undefined;
+  const entry = found?.sessionKey === sessionKey ? found : undefined;
   if (entry?.forClaude) await waitForClaude(entry);
 
   if (entry && (entry.takenBack || entry.parked || entry.passedOn)) {
@@ -1074,9 +1112,22 @@ export const holdQueuedMessage: MiddlewareFn<Context> = async (ctx, next) => {
   }
   await unlessClosing();
   if (entry) release(ctx.api, entry);
-  await next();
-  await follow(itemOf(ctx.update));
+  const goesToClaude = ctx.message ? boundForClaude(ctx.message) === true : entry !== undefined;
+  if (!sessionKey || !goesToClaude) return next();
+  // Out of the inbox when it's stopped, or the next bot would go on with it.
+  await onTheWayToTurn(sessionKey, update, () => settle(itemOf(update)), next);
+  await follow(itemOf(update));
 };
+
+/** The message of this one's id in what waits: itself, or a part of what it was gathered into. */
+function sameIn(waiting: Update | undefined, { message_id: id }: Message): Message | undefined {
+  return waiting?.message && allIn(waiting.message).find((one) => one.message_id === id);
+}
+
+/** The one in `held` that is this message, or that it was gathered into. */
+function holderOf<T extends QueuedMessage | ParkedMessage>(message: Message, held: Map<string, T>): T | undefined {
+  return [...held.values()].find((one) => one.chatId === message.chat.id && sameIn(one.update, message));
+}
 
 /**
  * An edit to a message that hasn't gone out yet is what should go out. Telegram
@@ -1086,11 +1137,10 @@ export const holdQueuedMessage: MiddlewareFn<Context> = async (ctx, next) => {
 export async function handleEditedMessage(ctx: Context): Promise<void> {
   const edited = ctx.editedMessage;
   if (!edited) return;
-  const key = entryKey(edited.chat.id, edited.message_id);
-  const inLine = queued.get(key);
-  const setAside = parked.get(key);
+  const inLine = holderOf(edited, queued);
+  const setAside = holderOf(edited, parked);
   const onTheWay = inLine || setAside ? undefined : onItsWay(edited);
-  const message = (inLine ?? setAside ?? onTheWay)?.update.message;
+  const message = sameIn((inLine ?? setAside ?? onTheWay)?.update, edited);
   if (!message) return;
 
   if (wasSplit(message)) {
@@ -1100,8 +1150,8 @@ export async function handleEditedMessage(ctx: Context): Promise<void> {
   // The gate did this for the message as it arrived, and passes edits untouched.
   if (config.GROUP_REQUIRE_MENTION && !onTheWay) stripBotMention(edited, ctx.me);
   // As did the handlers of /later and /steer, which an edit doesn't reach either.
-  if (setAside?.command) stripCommand(edited, LATER_COMMAND);
-  else if (!onTheWay && STEER_COMMAND.test(edited.text ?? '')) stripCommand(edited, STEER_COMMAND);
+  const command = onTheWay ? undefined : [LATER_COMMAND, STEER_COMMAND].find((one) => one.test(edited.text ?? ''));
+  if (command) stripCommand(edited, command);
   // In the message itself, which a collector may be holding. What was gathered
   // into it still goes with it.
   const { album, bundle } = message as { album?: Message[]; bundle?: Message[] };
@@ -1160,20 +1210,8 @@ async function handleTakeBackTap(ctx: Context, key: string): Promise<void> {
 }
 
 async function handleParkTap(ctx: Context, key: string): Promise<void> {
-  const entry = queued.get(key);
-  if (!entry) return answerNoLongerWaiting(ctx);
-
-  if (entry.takenBack || entry.parked || withClaude(entry)) {
-    await ctx.answerCallbackQuery({
-      text: entry.takenBack ? 'Already taken back.' : entry.parked ? 'Already set aside.' : ALREADY_PASSED_ON,
-    });
-    return;
-  }
-
-  if (!maySettle(ctx, entry.senderId)) {
-    await ctx.answerCallbackQuery({ text: NOT_YOURS, show_alert: true });
-    return;
-  }
+  const entry = await claimWaiting(ctx, key);
+  if (!entry || !hasMessage(entry.update)) return;
 
   // Before anything that awaits, or the turn could end and let the message through.
   entry.parked = true;
@@ -1226,12 +1264,16 @@ async function claimWaiting(ctx: Context, key: string): Promise<QueuedMessage | 
 
 async function handleBtwTap(ctx: Context, key: string): Promise<void> {
   const entry = await claimWaiting(ctx, key);
-  const question = entry?.update.message.text?.trim();
-  if (!entry || !question) return;
+  if (!entry || !hasMessage(entry.update)) return;
+  // The ack can be from before a restart, when the bot offered this for more.
+  if (!entry.canBtw) {
+    await ctx.answerCallbackQuery({ text: 'Only a message that is nothing but text can go as /btw.' });
+    return;
+  }
 
   // As if it had been sent with /btw in front.
   const update = structuredClone(entry.update);
-  update.message.text = `/btw ${question}`;
+  update.message.text = `/btw ${update.message.text?.trim()}`;
   // grammY finds commands by their entity.
   update.message.entities = [{ type: 'bot_command', offset: 0, length: '/btw'.length }];
   // Not awaited: the answer can take minutes, and the tap is done with. In the
@@ -1353,9 +1395,10 @@ function madeInto(update: Update, changes: Partial<Message>): MessageUpdate {
 /**
  * For a command behind sequentialize that stands for something else, as /refocus
  * does for a compact with its task behind it: go on as that, in its place in line.
- * `changes` and `then` are as in replayIntoThread.
+ * `changes` and `then` are as in replayIntoThread. Not when it was stopped by now.
  */
 export async function goOnAs(update: Update, changes: Partial<Message>, then?: Partial<Message>): Promise<void> {
+  if (!becomesTurn(update)) return;
   const item = itemOf(update);
   if (!item) throw new Error('Not in line');
   await sendInPlace(item, changes, then);
@@ -1391,8 +1434,16 @@ async function sendItem(item: InboxItem): Promise<void> {
   try {
     await botRef?.handleUpdate(item.update);
   } finally {
-    settle(item);
+    settleUnlessGathered(item);
   }
+}
+
+/**
+ * Whether a message may have others with it that are to be gathered first. That goes
+ * by itself: it's what they are together that is asked about, in line (cameLate).
+ */
+function stillGathering({ inLine, sentOn, update: { message } }: InboxItem): boolean {
+  return !inLine && !sentOn && message !== undefined && boundForClaude(message) !== false;
 }
 
 /** Why something from before the restart isn't gone on with unasked, if it isn't. */
@@ -1416,7 +1467,7 @@ export async function resendWaiting(): Promise<void> {
   console.log(`[Queued] ${waiting.length} from before the restart still to deal with`);
   for (const item of waiting) {
     const leftOver = whyLeftOver(item);
-    if (leftOver) {
+    if (leftOver && !(leftOver === 'gone-long' && stillGathering(item))) {
       askAboutLeftOver(item, leftOver);
       continue;
     }
@@ -1487,10 +1538,12 @@ async function handleBranchTap(ctx: Context, key: string): Promise<void> {
  * the message's own `ctx`.
  */
 async function askInBranch(ctx: Context, entry: QueuedMessage): Promise<void> {
-  const journal = journalOfUpdate(entry.update);
+  const { update } = entry;
+  if (!hasMessage(update)) return;
+  const journal = journalOfUpdate(update);
   const opened = await journal.step('branch', async (): ReturnType<BranchOpener> => {
     try {
-      if (openBranch) return await openBranch(ctx, entry.sessionKey, entry.update.message);
+      if (openBranch) return await openBranch(ctx, entry.sessionKey, update.message);
     } catch (err) {
       console.error(`[Queued] Branch for message ${entry.messageId} failed:`, sanitizeError(err));
     }
@@ -1498,9 +1551,16 @@ async function askInBranch(ctx: Context, entry: QueuedMessage): Promise<void> {
   });
   entry.diverting = false;
 
+  if (entry.takenBack) {
+    // Meanwhile. There's nothing to ask in that thread any more, and no place in line to give back.
+    if ('error' in opened) return;
+    // Lazy, since that stops turns through this file.
+    const { deleteThread } = await import('../handlers/command/thread.js');
+    await deleteThread(ctx.api, opened.threadKey, 'what it was opened for was taken back');
+    return;
+  }
+
   if ('error' in opened) {
-    // Cancelled meanwhile, so there's no place in line to give back.
-    if (entry.takenBack) return;
     journal.forget('branch');
     noteOn(entry.item, { branching: undefined });
     await changeAck(entry, (ackId) => ctx.api.editMessageText(entry.chatId, ackId, `${ackText(entry)}\n🌱 ${opened.error}`, {
@@ -1512,7 +1572,7 @@ async function askInBranch(ctx: Context, entry: QueuedMessage): Promise<void> {
   entry.takenBack = true;
   stopAckTimer(entry);
   console.log(`[Queued] Asked message ${entry.messageId} in ${entry.sessionKey} in a branch, thread ${opened.threadId}`);
-  sendIntoThread(entry.update, opened.threadId);
+  sendIntoThread(update, opened.threadId);
   settle(entry.item);
   await changeAck(entry, async (ackId) => {
     await ctx.api.editMessageText(entry.chatId, ackId, `${ASKED_IN_BRANCH} ${opened.name}`, {

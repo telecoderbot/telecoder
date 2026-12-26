@@ -6,6 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { config } from '../../config.js';
 import { uninterrupted } from '../../claude/journal.js';
+import { stoppedOnTheWay } from '../../claude/request-queue.js';
 import { messageSender } from '../../telegram/message-sender.js';
 import { transcribeFile } from '../../audio/transcribe.js';
 import { downloadFileSecure, getTelegramFileUrl } from '../../utils/download.js';
@@ -65,7 +66,7 @@ export async function handleVoice(ctx: Context): Promise<void> {
     console.log(`[Voice] Transcript received (${transcript.length} chars)`);
 
     // Show full transcript if configured (uses smart Telegram chunking)
-    if (config.VOICE_SHOW_TRANSCRIPT) {
+    if (config.VOICE_SHOW_TRANSCRIPT && !stoppedOnTheWay(ctx.update)) {
       try {
         await ctx.api.editMessageText(chatId, ackMsg.message_id, '🎤 Transcript received.');
       } catch {

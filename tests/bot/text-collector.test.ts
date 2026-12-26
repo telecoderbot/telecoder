@@ -14,10 +14,9 @@ vi.mock('../../src/claude/secret-request.js', async (importOriginal) => ({
 
 import { registerBotCommandName } from '../../src/claude/command-parser.js';
 import { acceptTypedAnswers } from '../../src/claude/typed-answer.js';
+import { bundleParts, wasSplit } from '../../src/bot/middleware/gathered.js';
 import { markSecondPass } from '../../src/bot/middleware/second-pass.js';
-import {
-  FORWARD_GAP_MS, SPLIT_PART_MIN_LENGTH, bundleParts, createTextMiddleware, wasSplit,
-} from '../../src/bot/middleware/text-collector.js';
+import { FORWARD_GAP_MS, SPLIT_PART_MIN_LENGTH, createTextMiddleware } from '../../src/bot/middleware/text-collector.js';
 
 function msgCtx(messageId: number, extra: Partial<Message> = {}, from = 1): Context {
   const message = { message_id: messageId, date: 0, chat: { id: 1, type: 'private' }, ...extra };

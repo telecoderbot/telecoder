@@ -16,6 +16,20 @@ const cancelledChats: Set<string> = new Set();
 /** One action per session, run when its running turn ends. */
 const afterTurn = new Map<string, () => void>();
 
+/** A message on its way to a turn. */
+interface OnItsWay {
+  sessionKey: string;
+  stopped: boolean;
+  onStop: () => void;
+}
+
+/**
+ * The messages that have left the line and aren't in the queue here yet, by what
+ * came in. That can take a while: a voice note is transcribed first, and a photo
+ * fetched.
+ */
+const onTheirWay = new Map<object, OnItsWay>();
+
 export function getAbortController(sessionKey: string): AbortController | undefined {
   return activeAbortControllers.get(sessionKey);
 }
@@ -68,6 +82,46 @@ function turnIsOver(sessionKey: string): void {
   } catch (err) {
     console.warn(`[RequestQueue] After-turn action for ${sessionKey} failed:`, sanitizeError(err));
   }
+}
+
+/**
+ * Run what makes a turn of `what`, a message or a tap. Until it has (`becomesTurn`), a
+ * stop reaches it here, and `onStop` is called for it.
+ */
+export async function onTheWayToTurn(sessionKey: string, what: object, onStop: () => void, run: () => Promise<void>): Promise<void> {
+  onTheirWay.set(what, { sessionKey, stopped: false, onStop });
+  try {
+    await run();
+  } finally {
+    onTheirWay.delete(what);
+  }
+}
+
+/** Whether `what` was stopped before it became a turn, so it isn't to become one any more. */
+export function stoppedOnTheWay(what: object): boolean {
+  return onTheirWay.get(what)?.stopped === true;
+}
+
+/** `what` goes into the queue now, so that is where a stop finds it from here on. False when it was stopped before. */
+export function becomesTurn(what: object): boolean {
+  if (stoppedOnTheWay(what)) return false;
+  onTheirWay.delete(what);
+  return true;
+}
+
+/** Whether a message is about to become a turn in this session. */
+export function isTurnComing(sessionKey: string): boolean {
+  return [...onTheirWay.values()].some((one) => one.sessionKey === sessionKey && !one.stopped);
+}
+
+/** Stop the messages on their way to a turn in this session. Whether there were any. */
+export function stopOnTheWay(sessionKey: string): boolean {
+  const coming = [...onTheirWay.values()].filter((one) => one.sessionKey === sessionKey && !one.stopped);
+  for (const one of coming) {
+    one.stopped = true;
+    one.onStop();
+  }
+  return coming.length > 0;
 }
 
 export async function queueRequest<T>(sessionKey: string, handler: () => Promise<T>): Promise<T> {

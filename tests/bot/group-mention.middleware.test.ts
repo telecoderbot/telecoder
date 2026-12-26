@@ -203,6 +203,15 @@ describe('groupMentionMiddleware', () => {
     expect(ctx.message?.caption).toBe('what is this?');
   });
 
+  it.each(['bundle', 'album'])('takes a mention in one message of a lot (%s) as being for all of them', async (kind) => {
+    const ctx = makeCtx({ text: 'what someone else wrote' });
+    const { message: other } = makeCtx({ caption: `@${BOT_USERNAME} what is this?` });
+    Object.assign(ctx.message!, { [kind]: [other] });
+    await groupMentionMiddleware(ctx, next);
+    expect(next).toHaveBeenCalledOnce();
+    expect(other?.caption).toBe('what is this?');
+  });
+
   it('keeps the text of a bare mention rather than passing an empty prompt', async () => {
     const ctx = makeCtx({ text: `@${BOT_USERNAME}` });
     await groupMentionMiddleware(ctx, next);

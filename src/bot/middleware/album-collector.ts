@@ -16,27 +16,23 @@
  * the others that may be behind it.
  *
  * The parts are gathered into the first to arrive, which carries the others in
- * `album` and goes on alone. handlers/album.handler.ts sends the lot as one
+ * `album` (gathered.ts) and goes on alone. handlers/album.handler.ts sends the lot as one
  * prompt. The others leave the stream. Anything else the sender sends or taps ends
  * the wait, and the files go first (in-order.ts).
  *
- * The caption moves onto that first part when another has it. The group
- * mention gate reads it to decide whether a message is for the bot, and this
- * runs ahead of the gate, since a part without the caption would fail it on its
- * own. It runs behind auth, so only an allowed sender's parts are gathered, and
- * ahead of sequentialize, like the text collector: the parts would otherwise wait
- * there behind the first one's turn.
- *
- * The parts ride on the message itself, so they stay with a message set aside
- * and sent later.
+ * It runs ahead of the group mention gate, which looks for the bot's name in the
+ * caption: the files without one would fail it on their own. It runs behind auth,
+ * so only an allowed sender's parts are gathered, and ahead of sequentialize, like
+ * the text collector: the parts would otherwise wait there behind the first one's
+ * turn.
  */
 
 import { type Context, type MiddlewareFn } from 'grammy';
 import type { Message } from 'grammy/types';
 import { absorb } from '../inbox.js';
+import { bundleParts } from './gathered.js';
 import { keepOrder, senderKey, sentWithin } from './in-order.js';
 import { isSecondPass } from './second-pass.js';
-import { bundleParts } from './text-collector.js';
 
 /**
  * How long after the last file the lot is taken as complete. The files of one
@@ -53,11 +49,6 @@ interface PendingAlbum {
 }
 
 const lastOf = ({ lead, parts }: PendingAlbum): Message => parts.at(-1) ?? lead;
-
-/** The other parts of the album this message leads, or undefined when it leads none. */
-export function albumParts(message: object | undefined): Message[] | undefined {
-  return (message as { album?: Message[] } | undefined)?.album;
-}
 
 /** Whether a message is a file that can be sent with others: what an album can hold. */
 function isFile(message: Message): boolean {
@@ -99,12 +90,6 @@ export function createAlbumMiddleware(): MiddlewareFn<Context> {
     });
 
     if (parts.length > 0) {
-      const captioned = message.caption ? undefined : parts.find((part) => part.caption);
-      if (captioned) {
-        Object.assign(message, { caption: captioned.caption, caption_entities: captioned.caption_entities });
-        delete (captioned as { caption?: string }).caption;
-        delete (captioned as { caption_entities?: unknown }).caption_entities;
-      }
       console.log(`[Album] Gathered ${parts.length + 1} files sent together`);
       Object.assign(message, { album: parts });
     }
