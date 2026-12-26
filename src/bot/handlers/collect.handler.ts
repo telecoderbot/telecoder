@@ -21,8 +21,11 @@
  *
  * The command and the buttons sit ahead of sequentialize: starting or sending a
  * collection shouldn't wait for a turn to end, and what Send puts through waits
- * its turn anyway. The middleware sits right behind auth, ahead of everything
- * that would gather, hold or answer a message.
+ * its turn anyway. The middleware sits behind the collectors, which keep what one
+ * person sends and taps in order: what's sent right behind /collect is in it, and
+ * what's sent right behind a tap on Send isn't. Their parts go in one by one again.
+ * And it sits ahead of the mention gate, since what's collected in a group is for
+ * the bot.
  */
 
 import * as path from 'path';
@@ -30,6 +33,7 @@ import type { Api, Context, MiddlewareFn } from 'grammy';
 import type { InlineKeyboardMarkup, Message, Update } from 'grammy/types';
 import { z } from 'zod';
 import { BOT_ID } from '../../config.js';
+import { isCommand } from '../../claude/command-parser.js';
 import { mayBeSecret } from '../../claude/secret-request.js';
 import { isOpenQuestionMessage } from '../../claude/typed-answer.js';
 import { repliedForceReplyFlow } from '../../telegram/force-reply-tracker.js';
@@ -37,10 +41,12 @@ import { isAdmin } from '../../utils/admins.js';
 import { ensureStateDir, getStateDir, readJsonFile, writeJsonFile } from '../../utils/json-store.js';
 import { sanitizeError } from '../../utils/sanitize.js';
 import { getSessionKeyFromCtx, parseSessionKey, type SessionKey } from '../../utils/session-key.js';
+import { leading, takenApart, wasSplit } from '../middleware/gathered.js';
 import { replayInPlace } from '../middleware/queued-messages.js';
 import { isSecondPass } from '../middleware/second-pass.js';
 
-type MessageUpdate = Update & { message: Message };
+type Sent = NonNullable<Update['message']>;
+type MessageUpdate = Update & { message: Sent };
 
 interface Collection {
   sessionKey: SessionKey;
@@ -168,9 +174,16 @@ async function close(api: Api, c: Collection, note: string): Promise<void> {
     .catch((err: unknown) => console.warn('[Collect] Could not update the status:', sanitizeError(err)));
 }
 
-/** Whether a message answers something further down the chain, which it has to reach. */
-function answersSomething(ctx: Context, m: Message, sessionKey: SessionKey): boolean {
+/** What a message has for the collection: with /collect itself, what's typed behind it. */
+function withoutCommand(m: Sent): Sent {
+  if (!m.text || !COMMAND.test(m.text)) return m;
+  return { ...m, text: m.text.replace(COMMAND, '').trim(), entities: undefined } as Sent;
+}
+
+/** Whether a message is for something further down the chain: a command, or an answer to what was asked there. */
+function goesPast(ctx: Context, m: Message, sessionKey: SessionKey): boolean {
   if (repliedForceReplyFlow(ctx) || mayBeSecret(sessionKey, m)) return true;
+  if (!m.forward_origin && isCommand(m.text ?? '')) return true;
   const replyTo = m.reply_to_message?.message_id;
   return replyTo !== undefined && isOpenQuestionMessage(m.chat.id, replyTo);
 }
@@ -180,9 +193,15 @@ export const collectMessages: MiddlewareFn<Context> = async (ctx, next) => {
   const edited = ctx.editedMessage;
   if (edited) {
     const c = collections.get(getSessionKeyFromCtx({ chat: ctx.chat, message: edited })?.sessionKey ?? '');
-    const i = c?.updates.findIndex((u) => u.message.message_id === edited.message_id) ?? -1;
-    if (!c || i === -1) return next();
-    c.updates[i] = { ...c.updates[i]!, message: edited };
+    const held = c?.updates.find((u) => u.message.message_id === edited.message_id);
+    if (!c || !held) return next();
+    // It would take the place of all its parts.
+    if (wasSplit(held.message)) return;
+    held.message = withoutCommand(edited);
+    if (!hasContent(held.message)) {
+      c.updates.splice(c.updates.indexOf(held), 1);
+      scheduleRepost(ctx.api, c);
+    }
     save();
     return;
   }
@@ -192,9 +211,10 @@ export const collectMessages: MiddlewareFn<Context> = async (ctx, next) => {
   const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
   const c = sessionKey ? collections.get(sessionKey) : undefined;
   if (!c || !sessionKey || c.ownerId !== ctx.from.id) return next();
-  if (m.text?.startsWith('/') || answersSomething(ctx, m, sessionKey)) return next();
+  if (goesPast(ctx, m, sessionKey)) return next();
 
-  c.updates.push(structuredClone(ctx.update) as MessageUpdate);
+  const { update_id } = ctx.update;
+  c.updates.push(...structuredClone(takenApart(m) as Sent[]).map((message) => ({ update_id, message })));
   save();
   scheduleRepost(ctx.api, c);
 };
@@ -213,13 +233,8 @@ export async function handleCollect(ctx: Context): Promise<void> {
   }
 
   const c = existing ?? { sessionKey, ownerId: ctx.from.id, updates: [] };
-  const rest = (m.text ?? '').replace(COMMAND, '').trim();
-  if (rest) {
-    const update = structuredClone(ctx.update) as MessageUpdate;
-    (update.message as { text: string }).text = rest;
-    delete (update.message as { entities?: unknown }).entities;
-    c.updates.push(update);
-  }
+  const typed = withoutCommand(m);
+  if (typed.text) c.updates.push({ update_id: ctx.update.update_id, message: structuredClone(typed) });
   collections.set(sessionKey, c);
   save();
   clearTimeout(repostTimers.get(sessionKey));
@@ -245,8 +260,10 @@ export async function handleCollectCallback(ctx: Context): Promise<void> {
 
   if (action === 'discard') {
     const n = c.updates.length;
-    await ctx.answerCallbackQuery().catch(() => {});
-    await close(ctx.api, c, n === 0 ? '🗑 Stopped collecting.' : `🗑 Discarded ${n} ${n === 1 ? 'message' : 'messages'}.`);
+    await Promise.all([
+      close(ctx.api, c, n === 0 ? '🗑 Stopped collecting.' : `🗑 Discarded ${n} ${n === 1 ? 'message' : 'messages'}.`),
+      ctx.answerCallbackQuery().catch(() => {}),
+    ]);
     return;
   }
   if (action !== 'send') {
@@ -264,7 +281,7 @@ export async function handleCollectCallback(ctx: Context): Promise<void> {
   // Taken off the list and sent in one go: a second tap finds nothing to send,
   // and a restart finds it in one place or the other.
   collections.delete(c.sessionKey);
-  void replayInPlace(first, { bundle: rest.map((u) => u.message) } as Partial<Message>).catch((err: unknown) => {
+  void replayInPlace(first, leading(first.message, rest.map((u) => u.message))).catch((err: unknown) => {
     console.error('[Collect] Sending the collection failed:', sanitizeError(err));
   });
   await Promise.all([

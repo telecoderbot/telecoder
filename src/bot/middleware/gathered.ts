@@ -6,7 +6,7 @@
  * looked for in all of them.
  */
 
-import type { Message } from 'grammy/types';
+import type { Message, MessageEntity } from 'grammy/types';
 
 interface Lead {
   /** Forwards, and what was typed along with them. Empty on a forward by itself, which is labelled the same way. */
@@ -33,6 +33,15 @@ export function albumParts(message: object | undefined): Message[] | undefined {
  */
 export function wasSplit(message: object): boolean {
   return (message as Lead).batched === true;
+}
+
+/** What a command goes by, which nothing said among other messages is. */
+const withoutCommand = (entities: MessageEntity[] | undefined): MessageEntity[] | undefined =>
+  entities?.filter(({ type, offset }) => type !== 'bot_command' || offset > 0);
+
+/** What to put on a message for it to go on with these others as one. Whatever it says, it's not run as a command then. */
+export function leading({ entities, caption_entities }: Message, others: Message[]): Partial<Message> {
+  return { bundle: others, entities: withoutCommand(entities), caption_entities: withoutCommand(caption_entities) } as Partial<Message>;
 }
 
 /** This message and those gathered into it. */

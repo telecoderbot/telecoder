@@ -57,6 +57,7 @@ import { config } from '../config.js';
 import { gapBehind, mayHaveMore } from '../telegram/split-text.js';
 import { messageOf, timeLeft, type OpenQuestion } from './ask.js';
 import { closeWithdrawnQuestion, noteAwaitingUser, questionTimeoutMs } from './ask-user.js';
+import { isCommand } from './command-parser.js';
 import { memoryJournal, type Journal } from './journal.js';
 import { sessionManager } from './session-manager.js';
 import { SetupTokenRun, looksLikeOAuthToken, type CodeOutcome } from './setup-token.js';
@@ -365,15 +366,12 @@ export function hasPendingSecret(sessionKey: string): boolean {
   return pending.has(sessionKey);
 }
 
-/** A command: /cancel, /my-plugin:skill. Not just anything that starts with a slash: in base64, one key in 64 does. */
-const COMMAND = /^\/(?:\w{1,32}|\w+(?:[:-]\w+)+)(?:@\w+)?(?:\s|$)/;
-
 /** Whether a message can be the answer to a request for a secret, and so mustn't be kept anywhere. */
 export function mayBeSecret(sessionKey: string, { text, message_id, date }: Pick<Message, 'text' | 'message_id' | 'date'>): boolean {
   const entry = pending.get(sessionKey);
   const left = entry ? undefined : leftOpen.get(sessionKey);
   const request = entry ?? left;
-  if (!request || text === undefined || COMMAND.test(text)) return false;
+  if (!request || text === undefined || isCommand(text)) return false;
   // Message ids only go up in a chat, so this goes for a message that gets here late too.
   // While the request is on its way to the chat, someone there may have it already.
   if (request.messageId !== undefined && message_id <= request.messageId) return false;

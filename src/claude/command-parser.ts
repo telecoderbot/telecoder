@@ -44,6 +44,15 @@ export function isClaudeCommand(message: string): boolean {
 }
 
 /**
+ * Whether a text is a command, to the bot or to Claude Code: `/cancel`,
+ * `/compact@MyBot keep the plan`, `/my-plugin:a-skill`. More than that starts with a
+ * slash: a path does, and in base64 one key in 64.
+ */
+export function isCommand(text: string): boolean {
+  return /^\/(?:\w{1,32}|\w+(?:[:-]\w+)+)(?:@\w+)?(?:\s|$)/.test(text);
+}
+
+/**
  * Telegram appends `@BotName` to slash commands sent in group chats
  * (`/compact@MyBot`, `/compact@MyBot keep the plan`). Strip the mention off the
  * leading command token so downstream command detection — and the PTY TUI,

@@ -155,7 +155,7 @@ import {
 import { sanitizeError } from '../../utils/sanitize.js';
 import { forceReplyFlow } from '../../telegram/force-reply-tracker.js';
 import { getSessionKeyFromCtx, parseSessionKey, type SessionKey } from '../../utils/session-key.js';
-import { albumParts, allIn, bundleParts, firstWords, wasSplit } from './gathered.js';
+import { albumParts, allIn, bundleParts, firstWords, leading, wasSplit } from './gathered.js';
 import { stripBotMention } from './group-mention.middleware.js';
 import { isSecondPass, markSecondPass } from './second-pass.js';
 
@@ -1156,7 +1156,7 @@ export async function handleEditedMessage(ctx: Context): Promise<void> {
   // into it still goes with it.
   const { album, bundle } = message as { album?: Message[]; bundle?: Message[] };
   for (const field of Object.keys(message)) delete (message as unknown as Record<string, unknown>)[field];
-  Object.assign(message, edited, album && { album }, bundle && { bundle });
+  Object.assign(message, edited, album && { album }, bundle && leading(edited, bundle));
   if (setAside) saveParked();
   else noteEdited(inLine?.item ?? onTheWay);
 }

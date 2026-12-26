@@ -76,7 +76,8 @@ like the *Type something else* row in Claude Code: send your answer as a message
 Claude as your answer, not as a new prompt, and the bot reacts to it with 👌. In a form
 of several questions, it answers the question on screen and moves on to the next. With
 several questions open, reply to the one you mean. In a group, reply to the question
-rather than @mentioning the bot.
+rather than @mentioning the bot. Commands such as `/cancel` still work, and a path like
+`/etc/hosts` counts as an answer.
 
 To leave the question unanswered instead, tap **🛑 Cancel** under it. That works like Esc
 at Claude Code's own question dialog: the question closes, Claude's turn stops, and your

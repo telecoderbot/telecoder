@@ -64,6 +64,12 @@ describe('captureTypedAnswers', () => {
     expect(q.taken).toEqual(['neither, use C']);
   });
 
+  it('takes a path, which starts with a slash like a command does', async () => {
+    const q = openQuestion(10);
+    expect(await send('/etc/nginx/nginx.conf')).toBe(false);
+    expect(q.taken).toEqual(['/etc/nginx/nginx.conf']);
+  });
+
   it('lets commands through, so /cancel still works', async () => {
     const q = openQuestion(10);
     expect(await send('/cancel')).toBe(true);

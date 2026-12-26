@@ -52,6 +52,7 @@ import { repliedForceReplyFlow } from '../../telegram/force-reply-tracker.js';
 import { gapBehind, mayHaveMore } from '../../telegram/split-text.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
 import { absorb } from '../inbox.js';
+import { leading } from './gathered.js';
 import { keepOrder, senderKey, sentWithin } from './in-order.js';
 import { isSecondPass } from './second-pass.js';
 
@@ -184,7 +185,7 @@ export function createTextMiddleware(): MiddlewareFn<Context> {
     }
     if (forwards > 0) {
       console.log(`[Texts] Gathered ${bundle.length + 1} messages, ${forwards} forwarded`);
-      Object.assign(message, { bundle });
+      Object.assign(message, leading(message, bundle));
     }
     return goOn();
   };

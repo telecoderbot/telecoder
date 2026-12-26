@@ -340,11 +340,6 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // can turn on: tell them how, with the first message they send it.
   initThreadsSetup(bot);
 
-  // While /collect is open, everything its owner sends goes into it, so ahead
-  // of everything below that would gather, hold or answer a message.
-  initCollections();
-  bot.use(collectMessages);
-
   // The parts of a long text that Telegram split, and messages forwarded together
   // with the comment sent just ahead of them: gather them into one. Ahead of the
   // commands below, which can be that long too, of the mention gate, which reads the
@@ -355,6 +350,12 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // Files sent together arrive one message each: gather them into one. Ahead of
   // the mention gate, which reads the caption only one of them carries.
   bot.use(createAlbumMiddleware());
+
+  // While /collect is open, everything its owner sends goes into it, so ahead of the
+  // mention gate and of all below that would answer a message. Behind the two above,
+  // which keep it in order with the command and with the taps on Send and Discard.
+  initCollections();
+  bot.use(collectMessages);
 
   // In groups, ignore messages that aren't addressed to the bot, so people can
   // talk to each other without triggering a turn. Runs before the command

@@ -26,6 +26,7 @@ import {
   pause,
   promptsAre,
   repliesTo,
+  restart,
   send,
   shownIn,
   start,
@@ -146,6 +147,20 @@ describe('a message with others that cannot go to Claude by itself, such as a fo
   });
 });
 
+describe('a forwarded message that starts with a command', () => {
+  it.each([
+    ['by itself', () => { send('/clear did not work', CHAT, FORWARDED); }],
+    ['with others behind it', () => {
+      send('/clear did not work', CHAT, FORWARDED);
+      send('it did for me', CHAT, FORWARDED);
+    }],
+  ])('is something to read: %s', async (_how, sendThem) => {
+    sendThem();
+    await vi.waitFor(() => expect(fx.prompts).toEqual([expect.stringContaining('/clear did not work')]), WAIT);
+    expect(textsSent()).not.toContainEqual(expect.stringMatching(/new conversation/i));
+  });
+});
+
 describe('messages sent together in a group', () => {
   it('are for the bot when the comment typed after the forwards says so', async () => {
     send('it is 4', GROUP, FORWARDED);
@@ -209,6 +224,95 @@ describe('while Claude waits for a secret', () => {
     await promptsAre(`${long}\nand that`);
     expect(kept()).toBeUndefined();
     expect(callsTo('deleteMessage')).toHaveLength(0);
+  });
+});
+
+describe('/collect', () => {
+  /** The message with the buttons, once there is one that says `text`. */
+  const status = (text: string) => vi.waitFor(() => {
+    const id = callsTo('sendMessage').find((c) => String(c.payload.text).includes(text))?.sentId;
+    expect(id).toBeDefined();
+    return id!;
+  }, WAIT);
+  const collected = () => (JSON.parse(fs.readFileSync(path.join(HOME, '.telecoder', 'collections-123456789.json'), 'utf-8')) as {
+    collections: { updates: { message: { text?: string } }[] }[];
+  }).collections.flatMap((c) => c.updates.map((u) => u.message.text));
+
+  it('has what is sent right behind it, and not what comes right behind a tap on Send', async () => {
+    send('/collect');
+    send('one');
+    const buttons = await status('1 message so far.');
+    expect(collected()).toEqual(['one']);
+    expect(fx.prompts).toEqual([]);
+
+    send('two');
+    void tap('collect:send', buttons);
+    send('a message for Claude');
+    await vi.waitFor(() => expect(fx.prompts).toHaveLength(1), WAIT);
+    expect(fx.prompts[0]).toMatch(/^User sent 2 messages together\./);
+    await answer(fx.prompts[0]!);
+    await vi.waitFor(() => expect(fx.prompts.slice(1)).toEqual(['a message for Claude']), WAIT);
+    expect(collected()).toEqual([]);
+  });
+
+  it('is over with a tap on Discard, before Telegram has heard of it', async () => {
+    send('/collect');
+    const buttons = await status('Nothing yet.');
+    const land = hold({ method: 'answerCallbackQuery' });
+    void tap('collect:discard', buttons);
+    send('a message for Claude');
+    await promptsAre('a message for Claude');
+    land();
+    expect(collected()).toEqual([]);
+  });
+
+  it('counts an edit, also one to what was typed with the command', async () => {
+    const command = send('/collect look at tehse');
+    const teh = send('teh first');
+    send('second');
+    const buttons = await status('3 messages so far.');
+    await edit(command, '/collect look at these');
+    await edit(teh, 'the first');
+    expect(collected()).toEqual(['look at these', 'the first', 'second']);
+    await edit(command, '/collect');
+    expect(collected()).toEqual(['the first', 'second']);
+    await edit(teh, '/clear is the first');
+
+    await tap('collect:send', buttons);
+    await vi.waitFor(() => expect(fx.prompts).toEqual([expect.stringMatching(/^User sent 2 messages together\./)]), WAIT);
+    expect(fx.prompts[0]).toContain('/clear is the first');
+  });
+
+  it('takes messages forwarded in one go each for its own, whatever the first says', async () => {
+    send('/collect');
+    await status('Nothing yet.');
+    send('/clear did not work', CHAT, FORWARDED);
+    send('it did for me', CHAT, FORWARDED);
+    await status('2 messages so far, all forwarded.');
+    expect(collected()).toEqual(['/clear did not work', 'it did for me']);
+  });
+
+  it('lets a long /steer go past it whole', async () => {
+    now.config.MESSAGE_BATCH_TIMEOUT_MS = 300;
+    send('/collect');
+    await status('Nothing yet.');
+    const long = 'fix this. '.repeat(300).trim();
+    send(`/steer ${long}`);
+    send('and that');
+    await promptsAre(`${long}\nand that`);
+    expect(collected()).toEqual([]);
+  });
+
+  it('has what was still being gathered when the bot went down', async () => {
+    fx.commentWaitMs = 300;
+    await start();
+    send('/collect');
+    await status('Nothing yet.');
+    send('one');
+    await vi.waitFor(() => expect(onDisk()).toEqual(['one']), WAIT);
+    await restart();
+    await vi.waitFor(() => expect(collected()).toEqual(['one']), WAIT);
+    expect(fx.prompts).toEqual([]);
   });
 });
 

@@ -31,6 +31,7 @@ import { repliedForceReplyFlow } from '../telegram/force-reply-tracker.js';
 import { getSessionKeyFromCtx } from '../utils/session-key.js';
 import { bundleParts } from '../bot/middleware/gathered.js';
 import { isSecondPass } from '../bot/middleware/second-pass.js';
+import { isCommand } from './command-parser.js';
 
 /** The line a question ends on, saying it takes a typed answer. */
 export const TYPED_ANSWER_HINT = '✏️ Or reply with your own answer.';
@@ -122,7 +123,7 @@ export async function acknowledgeTypedAnswer(ctx: Context): Promise<void> {
 export const captureTypedAnswers: MiddlewareFn<Context> = async (ctx, next) => {
   const message = ctx.message;
   const text = message?.text;
-  if (!message || text === undefined || text.startsWith('/') || repliedForceReplyFlow(ctx)) return next();
+  if (!message || text === undefined || isCommand(text) || repliedForceReplyFlow(ctx)) return next();
   // Forwarded, or leading others: material for Claude, not an answer typed at the question.
   if (message.forward_origin || bundleParts(message)) return next();
   // It was a message for Claude before, and still is.

@@ -106,6 +106,14 @@ reasoning — the commit bodies are the long form, this is the index.
   Of a key too long for one message only the first part was used, and of two messages in
   the same moment the second could be taken for it. After a `/cancel`, what you sent while
   the command still ran was deleted from the chat. It goes to Claude now.
+- **`/collect` has what you send, in order.** A message right behind the command went to
+  Claude instead, and one right behind a tap on **✅ Send** or **🗑 Discard** was collected
+  after all, and lost with it. After an edit to what you typed with the command, Send
+  started a new collection and the rest was gone.
+- **A forwarded message is never run as a command.** Forwarding one that starts with
+  `/clear` cleared the conversation.
+- **A path can be the answer to a question.** `/etc/hosts` was taken for a command, and
+  waited for the turn that was waiting for the answer.
 - **What the bot sends on for you gets to Claude.** With `/collect` open, a message you
   had set aside, or one that waited out a restart, went into the collection. The text
   of a `/steer` could be taken for the secret Claude had asked for, and so could

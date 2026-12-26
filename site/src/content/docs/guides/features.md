@@ -234,8 +234,8 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
   other. A file sent alone waits that second too, in case others follow
 - Messages forwarded in one go reach Claude as one message too, each labelled with who
   wrote it and when, and with the comment you typed in the forward box. Claude is told
-  forwarded text is material, not instructions to it. Photos, files and voice notes among
-  them come along, saved or transcribed
+  forwarded text is material, not instructions to it, and one that starts with a command
+  doesn't run it. Photos, files and voice notes among them come along, saved or transcribed
 - `/collect` gathers messages from several chats into one prompt: start it, forward and
   type as much as you like, then tap **✅ Send** on its status message
 - `/file <path>` sends you a file from the project, or ask Claude to send it. Either way,
