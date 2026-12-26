@@ -62,8 +62,8 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
 - `/terminal` continues a session in your terminal
 - Messages waiting for Claude survive a restart or a crash of the bot, and go out once it's back
 - Chats carry on by themselves after a restart, and with several bots (or one in an
-  `instances.json`) Claude Code [keeps running through it](multiple-bots.md), background
-  tasks included
+  `instances.json`) Claude Code [keeps running through it](multiple-bots.md): the turn it is
+  on goes on in the same live message, and so do its background tasks
 - Project-based working directories, picked with `/dir` per thread, with a chat-wide
   start for new threads (`/dir <path> new`) and one favorites list per chat
 - [Threads and branches](threads-and-branches.md)
@@ -138,8 +138,7 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
   answer, and nothing reaches Claude until you tap Submit, as in Claude Code's own dialog
 - Once you've answered, the live status message moves under your answer: what Claude does
   next shows at the bottom of the chat, not above the question
-- A question Claude asked between your messages stays open while the bot restarts, and its
-  buttons go on working
+- A question Claude asked stays open while the bot restarts, and its buttons go on working
 - Secrets stay out of the chat: you send a key, the bot deletes it and hands it to the
   command Claude named, and a Claude token can be made on the spot with `claude setup-token`
 - Talk naturally: Claude picks the right tool without explicit commands

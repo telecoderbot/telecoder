@@ -57,7 +57,8 @@ import { isBoxTop } from './tui-state.js';
 const RECORD_SEPARATOR = '\n\n';
 
 /**
- * A turn's text records, read from the session log as they land.
+ * A turn's text records, read from the session log as they land, up to the
+ * record that ends it.
  *
  * Reads only what was appended since the last poll, starting where the log
  * ended at submit, and only whole lines: claude appends a record in more than
@@ -70,6 +71,7 @@ export class TurnProseReader {
   private pending: Buffer = Buffer.alloc(0);
   private texts: string[] = [];
   private promptSeen = false;
+  private endSeen = false;
 
   /**
    * `commandMode` is for a slash command, which is answered by every text
@@ -85,8 +87,12 @@ export class TurnProseReader {
   /** Whether the turn's prompt is in the log, which is when its prose can start. */
   get started(): boolean { return this.promptSeen; }
 
+  /** Whether the log has the turn's end. What comes after it is another turn's. */
+  get ended(): boolean { return this.endSeen; }
+
   /** Read whatever has been appended since the last poll. */
   poll(): void {
+    if (this.endSeen) return;
     let size: number;
     try { size = fs.statSync(this.filePath).size; }
     catch { return; }
@@ -117,7 +123,11 @@ export class TurnProseReader {
     this.pending = Buffer.from(buf.subarray(lastNewline + 1));
     for (const line of buf.subarray(0, lastNewline).toString('utf-8').split('\n')) {
       const rec = turnRecordIn(line);
-      if (rec?.kind === 'prompt') {
+      if (rec?.kind === 'end') {
+        // Before the turn's prompt it is the end of the turn before, written late.
+        this.endSeen = this.promptSeen;
+        if (this.endSeen) return;
+      } else if (rec?.kind === 'prompt') {
         this.promptSeen = true;
         // Another real prompt is another turn. Not ours to stream, but the
         // end-of-turn read slices from the last one, so do as it does.

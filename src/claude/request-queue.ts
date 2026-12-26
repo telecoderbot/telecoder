@@ -1,8 +1,7 @@
 import { isClosing } from '../utils/closing.js';
-import { markInFlight, clearInFlight } from './in-flight-tracker.js';
+import { sanitizeError } from '../utils/sanitize.js';
 
 type QueuedRequest<T> = {
-  message: string;
   handler: () => Promise<T>;
   resolve: (value: T) => void;
   reject: (error: Error) => void;
@@ -14,6 +13,8 @@ const processingFlags: Map<string, boolean> = new Map();
 // Chats where a cancel was initiated — checked by the pty provider to tell a
 // /cancel from a turn that failed on its own.
 const cancelledChats: Set<string> = new Set();
+/** One action per session, run when its running turn ends. */
+const afterTurn = new Map<string, () => void>();
 
 export function getAbortController(sessionKey: string): AbortController | undefined {
   return activeAbortControllers.get(sessionKey);
@@ -48,14 +49,30 @@ export function busySessionCount(): number {
   return busy;
 }
 
-export async function queueRequest<T>(
-  sessionKey: string,
-  message: string,
-  handler: () => Promise<T>
-): Promise<T> {
+/**
+ * Run `action` once the turn now running in this session ends, before the
+ * next queued one starts: for a setting change that needs a fresh claude
+ * but shouldn't cut a turn short. A later call for the same session replaces
+ * the earlier one, which only ever restarts the same pty.
+ */
+export function runAfterTurn(sessionKey: string, action: () => void): void {
+  afterTurn.set(sessionKey, action);
+}
+
+function turnIsOver(sessionKey: string): void {
+  const action = afterTurn.get(sessionKey);
+  if (!action) return;
+  afterTurn.delete(sessionKey);
+  try {
+    action();
+  } catch (err) {
+    console.warn(`[RequestQueue] After-turn action for ${sessionKey} failed:`, sanitizeError(err));
+  }
+}
+
+export async function queueRequest<T>(sessionKey: string, handler: () => Promise<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const request: QueuedRequest<T> = {
-      message,
       handler,
       resolve: resolve as (value: unknown) => void,
       reject,
@@ -86,9 +103,6 @@ async function processQueue(sessionKey: string): Promise<void> {
 
   processingFlags.set(sessionKey, true);
   const request = queue.shift()!;
-  // Persist a marker so an unexpected exit during this turn can be surfaced
-  // to the user on next startup.
-  markInFlight(sessionKey, request.message);
 
   try {
     const result = await request.handler();
@@ -99,7 +113,7 @@ async function processQueue(sessionKey: string): Promise<void> {
     processingFlags.set(sessionKey, false);
     clearAbortController(sessionKey);
     clearCancelled(sessionKey);
-    clearInFlight(sessionKey);
+    turnIsOver(sessionKey);
 
     if (queue.length > 0) {
       processQueue(sessionKey);

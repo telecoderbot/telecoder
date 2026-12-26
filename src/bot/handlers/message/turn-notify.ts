@@ -11,7 +11,7 @@
 
 import { Context } from 'grammy';
 import { sessionManager } from '../../../claude/session-manager.js';
-import { readLastAssistantTurnText } from '../../../claude/session-jsonl.js';
+import { lastAssistantTurnText, readTurnInLog } from '../../../claude/session-jsonl.js';
 import { getPtyProvider } from '../../../providers/claude-provider.js';
 import { getCachedUsage } from '../../../providers/provider-router.js';
 import type { AgentResponse } from '../../../providers/types.js';
@@ -36,17 +36,23 @@ import { sendStatusLine, type StatusLineOptions } from '../command/settings.js';
  * on the reply alone, a turn that asked anything looked as if its first half
  * had been lost, and the whole of it was posted again as a catch-up.
  *
+ * The log is read as far as the turn goes: Claude may have started one of its own
+ * since, and what it says there is posted by the relay.
+ *
  * Best-effort: any failure logs and swallows so a catch-up bug can never
  * break the primary relay path. Skips silently when the session has no
- * claudeSessionId yet, since there is no log to compare against.
+ * claudeSessionId yet, since there is no log to compare against, and for a
+ * response that didn't come from the log: a prompt that was held back, or a turn
+ * that was stopped. The latest reply in the log is an older one's then.
  */
 export async function relayCatchUpIfMissed(
   ctx: Context,
   sessionKey: string,
-  response: Pick<AgentResponse, 'text' | 'sentEarlier'>,
+  response: Pick<AgentResponse, 'text' | 'sentEarlier' | 'logFrom'>,
 ): Promise<void> {
   // Joined as the log's read joins a turn's text records (turn-prose.ts).
   const relayedText = [response.sentEarlier, response.text].filter(Boolean).join('\n\n');
+  if (response.logFrom === undefined) return;
   try {
     const session = sessionManager.getSession(sessionKey);
     if (!session?.claudeSessionId) {
@@ -54,7 +60,8 @@ export async function relayCatchUpIfMissed(
       return;
     }
 
-    const jsonlText = readLastAssistantTurnText(session.workingDirectory, session.claudeSessionId) ?? '';
+    const log = readTurnInLog(session.workingDirectory, session.claudeSessionId, response.logFrom);
+    const jsonlText = (log && lastAssistantTurnText(log.upToEnd)) ?? '';
     if (!jsonlText) {
       sessionManager.setLastRelayedAssistantText(sessionKey, relayedText);
       return;

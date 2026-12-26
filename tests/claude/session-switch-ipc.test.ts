@@ -70,6 +70,7 @@ const {
   IPC_TOKEN_ENV,
   IPC_STARTED_AS_ENV,
 } = await import('../../src/claude/ipc-server.js');
+const { memoryJournal } = await import('../../src/claude/journal.js');
 const { PtyProvider, switchNote } = await import('../../src/claude/pty-provider.js');
 const { buildSettingsJson, SESSION_END_MATCHER, SESSION_START_MATCHER } =
   await import('../../src/claude/pty-spawn-config.js');
@@ -181,10 +182,13 @@ describe('following claude into another session', () => {
   });
 
   it('notes a move made mid-turn, for the turn to read its reply in the new log', async () => {
-    live.inTurn = true;
+    const journal = memoryJournal();
+    const sent = { claudeSessionId: STARTED, logSize: 5_000, promptMarker: { id: 'p1', text: 'before' } };
+    live.turn = { sent, journal };
     await runHook('SessionEnd', { session_id: STARTED, reason: 'clear' }, STARTED);
     await runHook('SessionStart', { session_id: CLEARED, source: 'clear' }, STARTED);
-    expect(live.switchedThisTurn).toBe('clear');
+    // In the journal, where the next bot looks for it as well.
+    expect(journal.get('turn')).toEqual({ claudeSessionId: CLEARED, switched: 'clear', logSize: 0, promptMarker: undefined });
   });
 
   it('does not follow a claude that only started', async () => {

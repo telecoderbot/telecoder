@@ -5,13 +5,19 @@
  * A restart here is a real one as far as the code can tell: the modules are
  * loaded again, so all that's left of the last bot is what it had on disk. The
  * bot is the one createBot assembles, with real auth, collectors, sequentialize
- * and handlers. Only Telegram and the provider are stood in for.
+ * and handlers. Only Telegram and the provider are stood in for. The one for the
+ * provider gives a turn's prompt to Claude once and then waits for the answer,
+ * over restarts too, as the real one does.
  */
 
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Api, type Bot } from 'grammy';
+import type { Journal } from '../../src/claude/journal.js';
+
+// Every bot in here loads its modules afresh, which on a busy machine takes a while.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
 const fx = vi.hoisted(() => {
   // Before any import: the state directories are resolved as modules load.
@@ -21,9 +27,16 @@ const fx = vi.hoisted(() => {
   process.env.TELECODER_TEST_HOME = nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'telecoder-inbox-'));
   return {
     calls: [] as { method: string; payload: Record<string, unknown>; sentId?: number }[],
-    /** What reached the provider, which is to say Claude. */
+    /** What was typed at Claude. */
     prompts: [] as string[],
-    finish: new Map<string, () => void>(),
+    /** How each turn that is waited on ends, by its prompt. */
+    ends: new Map<string, { answer: () => void }>(),
+    /** What a prompt waits for before it can go in, as behind a turn of Claude's own. */
+    busy: undefined as Promise<void> | undefined,
+    /** Whether the claude of the turns from before the restart ended with them unfinished. */
+    claudeGone: false,
+    /** Whether Claude takes its time to stop when told to. */
+    slowToStop: false,
     nextId: 5000,
     /** Whether Claude is waiting for the user to send a secret. */
     secretAsked: false,
@@ -41,14 +54,29 @@ vi.mock('../../src/providers/provider-router.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/providers/provider-router.js')>();
   return {
     ...actual,
-    sendToAgent: (_key: string, message: string, options?: { abortController?: AbortController }) =>
-      new Promise((resolve) => {
+    sendToAgent: async (_key: string, message: string, { journal, abortController }: SendOptions) => {
+      if (journal.get('sent') && fx.claudeGone) {
+        const { TurnCutOffError } = await import('../../src/claude/turn-cut-off.js');
+        throw new TurnCutOffError();
+      }
+      if (!journal.get('sent')) {
+        journal.waiting();
+        await fx.busy;
+      }
+      await journal.step('sent', () => {
         fx.prompts.push(message);
-        fx.finish.set(message, () => resolve({ text: `answer to ${message}`, toolsUsed: [] }));
-        options?.abortController?.signal.addEventListener('abort', () => {
-          resolve({ text: '🛑 Cancelled.', toolsUsed: [] });
-        });
-      }),
+        journal.set('turn', { pid: 1 });
+        return true;
+      });
+      const over = new Promise((resolve) => {
+        fx.ends.set(message, { answer: () => resolve({ text: `answer to ${message}`, toolsUsed: [] }) });
+        const stop = () => { if (!fx.slowToStop) resolve({ text: '🛑 Cancelled.', toolsUsed: [] }); };
+        if (abortController.signal.aborted) stop();
+        else abortController.signal.addEventListener('abort', stop);
+      });
+      journal.waiting();
+      return over;
+    },
   };
 });
 
@@ -66,6 +94,8 @@ vi.mock('../../src/claude/secret-request.js', async (importOriginal) => {
   return { ...actual, mayBeSecret: (key: string, message: { date: number }) => fx.secretAsked || actual.mayBeSecret(key, message) };
 });
 
+interface SendOptions { journal: Journal; abortController: AbortController }
+
 const CHAT = 1; // In the suite's ALLOWED_USER_IDS.
 const GROUP = -1009990001; // In the suite's ALLOWED_GROUP_IDS.
 const WAIT = { timeout: 5_000, interval: 20 };
@@ -73,10 +103,13 @@ const HOME = process.env.TELECODER_TEST_HOME!;
 const INBOX = path.join(HOME, '.telecoder', 'inbox-123456789.json');
 const FORWARDED = { forward_origin: { type: 'hidden_user', date: 0, sender_user_name: 'Ada' } };
 const LEFT_OVER = '🔔 This was waiting for Claude when I went down';
+const CUT_OFF = '⚠️ I was interrupted while running a task. The last action may not have completed.';
+const HOUR = 60 * 60_000;
 
 interface Running {
   bot: Bot;
   queue: typeof import('../../src/bot/middleware/queued-messages.js');
+  turns: typeof import('../../src/startup/carry-on-turns.js');
   closing: typeof import('../../src/utils/closing.js');
   config: typeof import('../../src/config.js')['config'];
 }
@@ -92,6 +125,7 @@ async function start(): Promise<Running> {
   vi.resetModules();
   const { createBot } = await import('../../src/bot/bot.js');
   const queue = await import('../../src/bot/middleware/queued-messages.js');
+  const turns = await import('../../src/startup/carry-on-turns.js');
   const closing = await import('../../src/utils/closing.js');
   const { config } = await import('../../src/config.js');
   const { sessionManager } = await import('../../src/claude/session-manager.js');
@@ -121,25 +155,31 @@ async function start(): Promise<Running> {
     return { ok: true, result: true } as never;
   });
   for (const chat of [CHAT, GROUP]) sessionManager.createSession(String(chat), HOME);
-  now = { bot, queue, closing, config };
+  now = { bot, queue, turns, closing, config };
   return now;
 }
 
 /**
  * The bot is gone, and another one is started: with `goneFor` set, that much
- * later. With `crashes`, it goes down again before a turn has started.
+ * later. With `crashes`, it goes down again before it gets anywhere. The chats that
+ * have heard that their turn was cut off.
  */
-async function restart({ goneFor = 0, crashes = false }: { goneFor?: number; crashes?: boolean } = {}): Promise<void> {
+async function restart({ goneFor = 0, crashes = false }: { goneFor?: number; crashes?: boolean } = {}): Promise<string[]> {
   if (goneFor > 0) {
     const file = JSON.parse(fs.readFileSync(INBOX, 'utf-8')) as { aliveAt: number };
     fs.writeFileSync(INBOX, JSON.stringify({ ...file, aliveAt: file.aliveAt - goneFor }));
   }
   fx.calls.length = 0;
   fx.prompts.length = 0;
-  fx.finish.clear();
-  const { queue, closing } = await start();
+  fx.ends.clear();
+  const { bot, queue, turns, closing } = await start();
   if (crashes) closing.beginClosing();
+  const notified = new Set<string>();
+  // Where those end up is of no interest when it crashes, and they never get there.
+  const carriedOn = turns.carryOnTurns(bot, notified);
+  if (!crashes) await carriedOn;
   await queue.resendWaiting();
+  return [...notified];
 }
 
 function chatFor(chatId: number) {
@@ -207,7 +247,14 @@ const callsTo = (method: string) => fx.calls.filter((c) => c.method === method);
 const textsSent = () => callsTo('sendMessage').map((c) => String(c.payload.text));
 const repliesTo = (messageId: number) => callsTo('sendMessage').filter((c) =>
   (c.payload.reply_parameters as { message_id?: number } | undefined)?.message_id === messageId);
+/** What the message with this id says now. */
+const shownIn = (id: number) => callsTo('editMessageText').filter((c) => c.payload.message_id === id).map((c) => String(c.payload.text)).at(-1);
 const promptsAre = (...prompts: string[]) => vi.waitFor(() => expect(fx.prompts).toEqual(prompts), WAIT);
+/** Has Claude answer a prompt it has. */
+const answer = async (prompt: string) => {
+  await vi.waitFor(() => expect(fx.ends.has(prompt)).toBe(true), WAIT);
+  fx.ends.get(prompt)!.answer();
+};
 /** Resolves with the id of the notice saying the message is waiting. */
 const waitingNotice = (messageId: number) => vi.waitFor(() => {
   const ack = repliesTo(messageId).find((c) => String(c.payload.text).startsWith('⏳'));
@@ -243,9 +290,12 @@ beforeEach(async () => {
   fs.rmSync(path.join(HOME, '.telecoder'), { recursive: true, force: true });
   fx.calls.length = 0;
   fx.prompts.length = 0;
-  fx.finish.clear();
+  fx.ends.clear();
   fx.held = undefined;
   fx.secretAsked = false;
+  fx.busy = undefined;
+  fx.claudeGone = false;
+  fx.slowToStop = false;
   commentWaitMs = 0;
   await start();
 });
@@ -256,6 +306,7 @@ describe('a message waiting behind a turn when the bot goes down', () => {
     const notice = await waitingNotice(second!);
 
     await restart();
+    await answer('first');
 
     await promptsAre('second');
     await vi.waitFor(() => expect(callsTo('deleteMessage').map((c) => c.payload.message_id)).toContain(notice), WAIT);
@@ -268,17 +319,19 @@ describe('a message waiting behind a turn when the bot goes down', () => {
 
     await restart();
     send('new');
+    await answer('first');
 
     await promptsAre('second');
-    fx.finish.get('second')!();
+    await answer('second');
     await promptsAre('second', 'third');
-    fx.finish.get('third')!();
+    await answer('third');
     await promptsAre('second', 'third', 'new');
   });
 
   it('is not sent again by the restart after that', async () => {
     await waitingBehindATurn('second');
     await restart();
+    await answer('first');
     await promptsAre('second');
 
     await restart();
@@ -292,6 +345,7 @@ describe('a message waiting behind a turn when the bot goes down', () => {
     await edit(second!, 'second, fixed');
 
     await restart();
+    await answer('first');
 
     await promptsAre('second, fixed');
   });
@@ -304,6 +358,7 @@ describe('a message waiting behind a turn when the bot goes down', () => {
     await settleIt(second!);
 
     await restart();
+    await answer('first');
     await pause(700);
 
     expect(fx.prompts).toEqual([]);
@@ -315,6 +370,7 @@ describe('a message waiting behind a turn when the bot goes down', () => {
     expect(JSON.stringify(midTurnHookAnswer(String(CHAT), CHAT, {}))).toContain('second');
 
     await restart();
+    await answer('first');
     await pause(700);
 
     expect(fx.prompts).toEqual([]);
@@ -326,6 +382,7 @@ describe('a message waiting behind a turn when the bot goes down', () => {
     await waitingNotice(send('@probe_bot second', GROUP));
 
     await restart();
+    await answer('first');
 
     await promptsAre('second');
   });
@@ -337,10 +394,142 @@ describe('a message waiting behind a turn when the bot goes down', () => {
     await vi.waitFor(() => expect(textsSent().filter((t) => t.startsWith('⏳'))).toHaveLength(1), WAIT);
 
     await restart();
+    await answer('first');
 
     await vi.waitFor(() => expect(fx.prompts).toEqual([expect.stringMatching(/^\/compact .*The task: the task$/)]), WAIT);
-    fx.finish.get(fx.prompts[0]!)!();
+    await answer(fx.prompts[0]!);
     await vi.waitFor(() => expect(fx.prompts[1]).toBe('the task'), WAIT);
+  });
+});
+
+describe('a turn under way when the bot goes down', () => {
+  /** The id of the message a turn follows Claude in, which says "🧠 Thinking..." or the like. */
+  const liveMessage = () => vi.waitFor(() => {
+    const live = callsTo('sendMessage').find((c) => /\.\.\.$/.test(String(c.payload.text)));
+    expect(live?.sentId).toBeDefined();
+    return live!.sentId!;
+  }, WAIT);
+
+  /** A turn on `text` that Claude has, and the id of its live message. */
+  async function underWay(text = 'first'): Promise<number> {
+    send(text);
+    await promptsAre(text);
+    return liveMessage();
+  }
+
+  it('goes on under the same message, which gets the answer', async () => {
+    const live = await underWay();
+
+    expect(await restart()).toEqual([]);
+    await pause(200);
+    expect(callsTo('sendMessage')).toEqual([]);
+
+    await answer('first');
+    await vi.waitFor(() => expect(onDisk()).toEqual([]), WAIT);
+    expect(shownIn(live)).toBe('answer to first');
+    // Only the line that closes a turn.
+    expect(textsSent()).toEqual([expect.stringMatching(/^📁/)]);
+    expect(fx.prompts).toEqual([]);
+  });
+
+  it('goes on through one restart after the other', async () => {
+    const live = await underWay();
+    for (let i = 0; i < 4; i++) {
+      now.closing.beginClosing();
+      await now.queue.leaveWaiting();
+      await restart();
+    }
+
+    await answer('first');
+
+    await vi.waitFor(() => expect(shownIn(live)).toBe('answer to first'), WAIT);
+    expect(fx.prompts).toEqual([]);
+  });
+
+  it('gets its prompt to Claude after the restart when it had not before', async () => {
+    fx.busy = new Promise(() => {});
+    send('first');
+    const live = await liveMessage();
+
+    fx.busy = undefined;
+    await restart();
+
+    await promptsAre('first');
+    await answer('first');
+    await vi.waitFor(() => expect(shownIn(live)).toBe('answer to first'), WAIT);
+  });
+
+  it('is stopped by the next bot when /cancel came just before', async () => {
+    fx.slowToStop = true;
+    const live = await underWay();
+    send('/cancel');
+    await vi.waitFor(() => expect(textsSent().some((t) => t.includes('Cancelled'))).toBe(true), WAIT);
+
+    fx.slowToStop = false;
+    await restart();
+
+    await vi.waitFor(() => expect(onDisk()).toEqual([]), WAIT);
+    expect(shownIn(live)).toBe('🛑 Cancelled.');
+  });
+
+  it('is said to be cut off when its claude is gone, with the prompt, and what waited behind it goes', async () => {
+    const live = await underWay();
+    await waitingNotice(send('second'));
+
+    fx.claudeGone = true;
+    expect(await restart()).toEqual([String(CHAT)]);
+
+    expect(textsSent().slice(0, 3)).toEqual([CUT_OFF, '📝 Last prompt:', 'first']);
+    expect(shownIn(live)).toBe('⚠️ Interrupted');
+    await promptsAre('second');
+  });
+
+  it('is given up on when one bot after the other crashes on it', async () => {
+    const live = await underWay();
+    for (let i = 0; i < 3; i++) await restart({ crashes: true });
+
+    expect(await restart()).toEqual([String(CHAT)]);
+
+    expect(textsSent()).toEqual([CUT_OFF, '📝 Last prompt:', 'first']);
+    expect(shownIn(live)).toBe('⚠️ Interrupted');
+    expect(onDisk()).toEqual([]);
+    expect(fx.prompts).toEqual([]);
+  });
+
+  it('is asked about when the bot was gone for long and Claude never got the prompt', async () => {
+    fx.busy = new Promise(() => {});
+    const first = send('first');
+    const live = await liveMessage();
+
+    fx.busy = undefined;
+    expect(await restart({ goneFor: 2 * HOUR })).toEqual([]);
+    now.queue.armReminders();
+
+    await vi.waitFor(() => expect(repliesTo(first).map((c) => String(c.payload.text)))
+      .toEqual([expect.stringContaining(LEFT_OVER)]), WAIT);
+    expect(shownIn(live)).toBe('⚠️ Interrupted');
+    expect(fx.prompts).toEqual([]);
+  });
+
+  it('goes on when a schedule started it, and so does one waiting behind it', async () => {
+    const live = await underWay();
+    const { startTurn } = await import('../../src/bot/turns.js');
+    const { buildSyntheticCtx } = await import('../../src/claude/synthetic-ctx.js');
+    const ctx = buildSyntheticCtx({ api: now.bot.api, sessionKey: String(CHAT), syntheticText: 'check the build' });
+    void startTurn(ctx, String(CHAT), { prompt: 'check the build', label: 'Scheduled', scheduled: true });
+    await vi.waitFor(() => expect(onDisk()).toEqual(['first', 'check the build']), WAIT);
+
+    await restart();
+    await answer('first');
+    await promptsAre('check the build');
+    expect(shownIn(live)).toBe('answer to first');
+
+    await restart();
+    expect(onDisk()).toEqual(['check the build']);
+    await answer('check the build');
+    await vi.waitFor(() => expect(onDisk()).toEqual([]), WAIT);
+    expect(callsTo('editMessageText').map((c) => c.payload.text)).toContain('answer to check the build');
+    expect(fx.prompts).toEqual([]);
   });
 });
 
@@ -350,12 +539,15 @@ describe('a bot that stops on request', () => {
 
     now.closing.beginClosing();
     await now.queue.leaveWaiting();
-    fx.finish.get('first')!();
+    await answer('first');
     await pause(700);
     expect(fx.prompts).toEqual(['first']);
 
+    // Nor does it post the answer any more. The next one does.
+    expect(callsTo('editMessageText').filter((c) => String(c.payload.text).includes('answer to first'))).toEqual([]);
     await restart();
     await promptsAre('second');
+    expect(callsTo('editMessageText').filter((c) => String(c.payload.text).includes('answer to first'))).toHaveLength(1);
   });
 
   it('knows the notice that was on its way, so the next bot can take it down', async () => {
@@ -371,6 +563,7 @@ describe('a bot that stops on request', () => {
     await left;
     const notice = repliesTo(second)[0]!.sentId;
     await restart();
+    await answer('first');
 
     await promptsAre('second');
     await vi.waitFor(() => expect(callsTo('deleteMessage').map((c) => c.payload.message_id)).toContain(notice), WAIT);
@@ -406,10 +599,11 @@ describe('messages still being gathered when the bot goes down', () => {
     expect(onDisk()).toHaveLength(3); // The turn's, and the two waiting.
 
     await restart();
+    await answer('first');
 
     await vi.waitFor(() => expect(fx.prompts).toHaveLength(1), WAIT);
     expect(fx.prompts[0]).toMatch(/^User sent 2 messages together, 1 of them forwarded\./);
-    fx.finish.get(fx.prompts[0]!)!();
+    await answer(fx.prompts[0]!);
     await vi.waitFor(() => expect(fx.prompts).toHaveLength(2), WAIT);
     expect(fx.prompts[1]).toContain('it is 5');
     expect(fx.prompts[1]).not.toContain('it is 4');
@@ -432,7 +626,7 @@ describe('an update Telegram hands over twice', () => {
     deliver(structuredClone(update));
     await promptsAre('only once');
     deliver(structuredClone(update));
-    fx.finish.get('only once')!();
+    await answer('only once');
     await vi.waitFor(() => expect(onDisk()).toEqual([]), WAIT);
 
     // The bot went down before it could confirm it.
@@ -449,6 +643,7 @@ describe('a bot command', () => {
     await waitingBehindATurn('/effort');
 
     await restart();
+    await answer('first');
 
     await vi.waitFor(() => expect(textsSent().some((t) => /effort/i.test(t))).toBe(true), WAIT);
   });
@@ -486,6 +681,7 @@ describe('a button tapped during a turn', () => {
     await vi.waitFor(() => expect(onDisk()).toContain('effort:low'), WAIT);
 
     await restart();
+    await answer('first');
 
     await vi.waitFor(() => expect(callsTo('editMessageText').some((c) => /low/i.test(String(c.payload.text)))).toBe(true), WAIT);
     expect(onDisk()).toEqual([]);
@@ -493,14 +689,14 @@ describe('a button tapped during a turn', () => {
 });
 
 describe('a message that waited out more than a restart', () => {
-  const HOUR = 60 * 60_000;
-
   it('is asked about when the bot was gone for long, and goes on Send', async () => {
     const [second] = await waitingBehindATurn('second');
     const notice = await waitingNotice(second!);
 
     await restart({ goneFor: 2 * HOUR });
     now.queue.armReminders();
+    // Which Claude worked on all that time.
+    await answer('first');
 
     await vi.waitFor(() => expect(repliesTo(second!).map((c) => String(c.payload.text)))
       .toEqual([expect.stringContaining(LEFT_OVER)]), WAIT);

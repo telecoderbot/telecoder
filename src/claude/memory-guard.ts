@@ -14,7 +14,9 @@
  * claude first, check again, wait for room, or drop the message — because a
  * plain yes/no on every prompt is tapped "yes" every time and so protects
  * nothing. Waiting polls the machine and starts the moment it fits; what it
- * is really waiting for is the other claudes to cross the reap window.
+ * is really waiting for is the other claudes to cross the reap window. When the
+ * bot restarts meanwhile, the message is still held after it: the question is in
+ * the journal of whoever asked (journal.ts), and its buttons go on working.
  *
  * A message to a chat whose claude is already running never asks: it starts
  * nothing new.
@@ -28,15 +30,17 @@
  */
 
 import type { Api, Context } from 'grammy';
-import type { Message } from 'grammy/types';
 import { config } from '../config.js';
 import { readMemory, type MemoryReading } from '../utils/memory-pressure.js';
 import { getPtyProvider } from '../providers/claude-provider.js';
 import { endIdlePtySessions, sessionHasWork } from './pty-idle-reaper.js';
-import { createPendingQuestion, questionTimeoutMs, withdrawPendingQuestion } from './ask-user.js';
+import { timeLeft } from './ask.js';
+import { createPendingQuestion, questionTimeoutMs, withdrawPendingQuestion, type AskUserAnswer } from './ask-user.js';
+import { memoryJournal, uninterrupted, type Journal } from './journal.js';
 import { getAdminIds } from '../utils/admins.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { EntityText } from '../telegram/entities.js';
+import { isMessageGone } from '../telegram/send.js';
 
 export interface SpawnGuardOutcome {
   /** True when the message may go on to start a claude. */
@@ -123,24 +127,33 @@ export function formatIdle(ms: number): string {
  * can't be made to fit. Returns at once for a chat with a claude already
  * running, or a guard turned off.
  */
-export async function guardSpawn(ctx: Context | undefined, sessionKey: string): Promise<SpawnGuardOutcome> {
-  if (!isMemoryGuardEnabled()) return PROCEED;
-  const pty = getPtyProvider();
-  if (pty.hasLiveSession(sessionKey)) return PROCEED;
-  const starting = countStarting(sessionKey); // also drops the expired entries
-  // Let through a moment ago and not yet live: that is this chat's own spawn.
-  if (startingClaudes.has(sessionKey)) return PROCEED;
-  const mem = readMemory();
-  if (!isTight(mem, starting)) return noteSpawn(sessionKey);
-
-  const room = await roomAfterReap(sessionKey, mem);
-  if (room.fits) return noteSpawn(sessionKey);
-
-  if (!ctx?.api) return noteSpawn(sessionKey); // nobody to ask; a scheduled run goes ahead
-  return askChat(ctx, sessionKey, room.mem, room.starting);
+export async function guardSpawn(
+  ctx: Context | undefined,
+  sessionKey: string,
+  journal: Journal = memoryJournal(),
+): Promise<SpawnGuardOutcome> {
+  const room = await roomFor(sessionKey);
+  if (!ctx?.api) return room.fits ? PROCEED : noteSpawn(sessionKey); // nobody to ask, so it goes ahead
+  const exchange = exchangeIn(ctx, sessionKey, journal);
+  if (!room.fits) return askChat(exchange, room);
+  // Room came while the bot was restarting, with the question up.
+  await removeQuestion(exchange, '✅ It fits now, so Claude is starting.');
+  return PROCEED;
 }
 
 type Room = { fits: true } | { fits: false; mem: MemoryReading; starting: number };
+
+/** Whether `sessionKey`'s next turn may go ahead as things are, or once the idle claudes are gone. */
+async function roomFor(sessionKey: string): Promise<Room> {
+  if (!isMemoryGuardEnabled() || getPtyProvider().hasLiveSession(sessionKey)) return { fits: true };
+  const starting = countStarting(sessionKey); // also drops the expired entries
+  // Let through a moment ago and not yet live: that is this chat's own spawn.
+  if (startingClaudes.has(sessionKey)) return { fits: true };
+  const mem = readMemory();
+  const room: Room = isTight(mem, starting) ? await roomAfterReap(sessionKey, mem) : { fits: true };
+  if (room.fits) noteSpawn(sessionKey);
+  return room;
+}
 
 /**
  * Make room the cheap way and read the machine again. Idle claudes go first:
@@ -194,9 +207,46 @@ function surveyOthers(): OtherClaudes {
   return { busy, idle };
 }
 
-type QuestionApi = Pick<Api, 'sendMessage' | 'editMessageText' | 'editMessageReplyMarkup' | 'deleteMessage'>;
 type Shown = ReturnType<EntityText['build']>;
-type Keyboard = { text: string; callback_data: string }[][];
+
+/** The question as the journal has it. */
+interface OpenQuestion {
+  messageId: number;
+  /** The id its buttons carry, and what they say. */
+  id: string;
+  labels: string[];
+  since: number;
+  until: number;
+  /** The chat chose to wait for room, and it says so with the buttons that stay up meanwhile. */
+  waiting: boolean;
+  shown: Shown;
+}
+
+/** The question to a chat, from its first asking to its answer. */
+interface Exchange {
+  api: Pick<Api, 'sendMessage' | 'editMessageText' | 'editMessageReplyMarkup' | 'deleteMessage'>;
+  sessionKey: string;
+  chatId: number;
+  threadId?: number;
+  responders: number[];
+  journal: Journal;
+  /** It was up when the bot restarted, and is to be gone on with. */
+  resumed?: OpenQuestion;
+}
+
+function exchangeIn(ctx: Context, sessionKey: string, journal: Journal): Exchange {
+  return {
+    api: ctx.api,
+    sessionKey,
+    ...parseSessionKey(sessionKey),
+    // The sender and the admins; in a group, a bystander's tap shouldn't start it.
+    responders: [...new Set([ctx.from?.id, ...getAdminIds()].filter((id): id is number => typeof id === 'number'))],
+    journal,
+    resumed: journal.get<OpenQuestion>('open'),
+  };
+}
+
+const inMinutes = (ms: number): number => Math.max(1, Math.round(ms / 60_000));
 
 /**
  * Put the question to the chat and act on the answer. One Telegram message
@@ -209,100 +259,74 @@ type Keyboard = { text: string; callback_data: string }[][];
  * and its figures are a moment's, so left in the chat it reads as current long
  * after it stopped being true. A drop is told by the caller's own notice.
  */
-async function askChat(ctx: Context, sessionKey: string, mem: MemoryReading, starting: number): Promise<SpawnGuardOutcome> {
-  const { chatId, threadId } = parseSessionKey(sessionKey);
-  const api: QuestionApi = ctx.api;
-  const timeoutMs = questionTimeoutMs();
-  const timeoutMin = Math.round(timeoutMs / 60000);
-  // The sender and the admins; in a group, a bystander's tap shouldn't start it.
-  const responders = [...new Set([ctx.from?.id, ...getAdminIds()].filter((id): id is number => typeof id === 'number'))];
-  const swapLimitMB = config.MEMORY_GUARD_MAX_SWAP_USED_MB;
-
-  let sent: Message.TextMessage | undefined;
-  let waitedOut = false; // the last wait ran out; the re-ask says so
+async function askChat(exchange: Exchange, room: { mem: MemoryReading; starting: number }): Promise<SpawnGuardOutcome> {
+  const { sessionKey } = exchange;
+  let { mem, starting } = room;
+  let chosen = exchange.resumed?.waiting ? WAIT : undefined;
+  let waitedMin: number | undefined; // the last wait ran out; the re-ask says so
 
   for (;;) {
-    const others = surveyOthers();
-    const labels = others.idle.length > 0 ? [START, END_IDLE, CHECK, WAIT, DROP] : [START, CHECK, WAIT, DROP];
-    const { id, promise } = createPendingQuestion(labels, timeoutMs, sessionKey, responders, { ownerCloses: true });
-    let shown = buildMemoryGuardMessage({ mem, others, starting, timeoutMin, swapLimitMB, ...(waitedOut ? { waitedMin: timeoutMin } : {}) });
-    const keyboard = keyboardFor(labels, id);
-
-    if (!sent) {
-      try {
-        sent = await api.sendMessage(chatId, shown.text, {
-          entities: shown.entities,
-          reply_markup: { inline_keyboard: keyboard },
-          ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
-        });
-      } catch (err) {
-        withdrawPendingQuestion(id);
-        console.error('[MemoryGuard] failed to post the question:', err instanceof Error ? err.message : err);
-        return noteSpawn(sessionKey); // better one claude too many than a message silently lost
+    if (chosen === undefined) {
+      const others = surveyOthers();
+      const labels = others.idle.length > 0 ? [START, END_IDLE, CHECK, WAIT, DROP] : [START, CHECK, WAIT, DROP];
+      const question = await openQuestion(exchange, labels, false, ({ until }) => buildMemoryGuardMessage({
+        mem, others, starting, waitedMin, timeoutMin: inMinutes(until - Date.now()), swapLimitMB: config.MEMORY_GUARD_MAX_SWAP_USED_MB,
+      }));
+      if (!question) return noteSpawn(sessionKey); // better one claude too many than a message silently lost
+      const answer = await question.answer;
+      if (answer === null) {
+        const min = inMinutes(question.open.until - question.open.since);
+        await removeQuestion(exchange, `⏱️ No answer within ${min} min, so the message was dropped.`);
+        return { proceed: false, message: `🧠 Memory was tight and nobody answered in ${min} min, so that message was dropped.` };
       }
-      console.log(`[MemoryGuard] ${fmtMB(mem.availableMB)} available, asking ${sessionKey} before starting a claude`);
-    } else {
-      await showQuestion(api, sent, shown, keyboard);
+      chosen = answer.label;
     }
-
-    const answer = await promise;
-    if (answer === null) {
-      await removeQuestion(api, sent, shown, `⏱️ No answer within ${timeoutMin} min, so the message was dropped.`);
-      return { proceed: false, message: `🧠 Memory was tight and nobody answered in ${timeoutMin} min, so that message was dropped.` };
-    }
-    let chosen = labels[answer.index];
 
     if (chosen === CHECK) {
-      const room = await roomAfterReap(sessionKey, mem);
-      if (room.fits) {
-        await removeQuestion(api, sent, shown, '✅ Checked again: it fits now, so Claude is starting.');
+      const now = await roomAfterReap(sessionKey, mem);
+      if (now.fits) {
+        await removeQuestion(exchange, '✅ Checked again: it fits now, so Claude is starting.');
         return noteSpawn(sessionKey);
       }
-      ({ mem, starting } = room);
-      waitedOut = false;
+      ({ mem, starting } = now);
+      waitedMin = undefined;
+      chosen = undefined;
       continue;
     }
 
     if (chosen === WAIT) {
       console.log(`[MemoryGuard] ${sessionKey} waits for room`);
-      const waited = await waitForRoom(api, sent, sessionKey, responders, timeoutMs, mem, starting, others.idle.length > 0);
-      shown = waited.shown;
+      const waited = await waitForRoom(exchange, mem, starting);
       if (waited.kind === 'fits') {
         console.log(`[MemoryGuard] room came free after ${formatIdle(waited.waitedMs)}; starting ${sessionKey}`);
-        await removeQuestion(api, sent, shown, `✅ Room came free after ${formatIdle(waited.waitedMs)}, so Claude is starting.`);
+        await removeQuestion(exchange, `✅ Room came free after ${formatIdle(waited.waitedMs)}, so Claude is starting.`);
         return noteSpawn(sessionKey);
       }
       if (waited.kind === 'timeout') {
         ({ mem, starting } = waited);
-        waitedOut = true;
+        waitedMin = waited.waitedMin;
+        chosen = undefined;
         continue; // ask again rather than drop: the chat said it wanted this message
       }
       chosen = waited.label;
     }
 
-    if (chosen === START) {
-      await removeQuestion(api, sent, shown, `✅ Answered: ${START}`);
-      return noteSpawn(sessionKey);
-    }
+    await removeQuestion(exchange, `✅ Answered: ${chosen}`);
+    if (chosen === DROP) return { proceed: false, message: '🧠 Memory was tight, so that message was dropped.' };
     if (chosen === END_IDLE) {
-      await removeQuestion(api, sent, shown, `✅ Answered: ${END_IDLE}`);
       const ended = getPtyProvider().endLongestIdleSession(sessionHasWork);
-      if (ended) {
-        console.log(`[MemoryGuard] ended ${ended} on request before starting ${sessionKey}`);
-        return noteSpawn(sessionKey);
-      }
-      // Everything went busy while the question was open; the tap still meant "go".
-      console.log(`[MemoryGuard] nothing idle left to end; starting ${sessionKey} anyway`);
-      return noteSpawn(sessionKey);
+      // Everything may have gone busy while the question was open; the tap still meant "go".
+      console.log(ended
+        ? `[MemoryGuard] ended ${ended} on request before starting ${sessionKey}`
+        : `[MemoryGuard] nothing idle left to end; starting ${sessionKey} anyway`);
     }
-    await removeQuestion(api, sent, shown, `✅ Answered: ${DROP}`);
-    return { proceed: false, message: '🧠 Memory was tight, so that message was dropped.' };
+    return noteSpawn(sessionKey);
   }
 }
 
 type WaitOutcome =
   | { kind: 'fits'; waitedMs: number }
-  | { kind: 'timeout'; mem: MemoryReading; starting: number }
+  | { kind: 'timeout'; waitedMin: number; mem: MemoryReading; starting: number }
   | { kind: 'answer'; label: string };
 
 /**
@@ -313,24 +337,15 @@ type WaitOutcome =
  * figure. A tap and a tick that both land are settled by whichever came
  * first; the question is withdrawn either way.
  */
-async function waitForRoom(
-  api: QuestionApi,
-  sent: Message.TextMessage,
-  sessionKey: string,
-  responders: number[],
-  timeoutMs: number,
-  mem: MemoryReading,
-  starting: number,
-  hasIdle: boolean,
-): Promise<WaitOutcome & { shown: Shown }> {
-  const labels = hasIdle ? [START, END_IDLE, DROP] : [START, DROP];
-  const { id, promise } = createPendingQuestion(labels, timeoutMs, sessionKey, responders, { ownerCloses: true });
-  const keyboard = keyboardFor(labels, id);
-  const timeoutMin = Math.round(timeoutMs / 60000);
-  const startedAt = Date.now();
-  const render = () => buildWaitingMessage({ mem, starting, waitedMs: Date.now() - startedAt, timeoutMin });
-  let shown = render();
-  await showQuestion(api, sent, shown, keyboard);
+async function waitForRoom(exchange: Exchange, mem: MemoryReading, starting: number): Promise<WaitOutcome> {
+  const { sessionKey } = exchange;
+  const labels = surveyOthers().idle.length > 0 ? [START, END_IDLE, DROP] : [START, DROP];
+  const render = ({ since, until }: Pick<OpenQuestion, 'since' | 'until'>): Shown => buildWaitingMessage({
+    mem, starting, waitedMs: Date.now() - since, timeoutMin: inMinutes(until - Date.now()),
+  });
+  const question = await openQuestion(exchange, labels, true, render);
+  if (!question) return { kind: 'answer', label: START };
+  const { open, answer } = question;
 
   let settled = false;
   let timer: NodeJS.Timeout | undefined;
@@ -339,39 +354,90 @@ async function waitForRoom(
       const room = await roomAfterReap(sessionKey, mem);
       if (settled) return;
       if (room.fits) {
-        resolve({ kind: 'fits', waitedMs: Date.now() - startedAt });
+        resolve({ kind: 'fits', waitedMs: Date.now() - open.since });
         return;
       }
       ({ mem, starting } = room);
-      shown = render();
-      await showQuestion(api, sent, shown, keyboard);
+      await showQuestion(exchange, { ...open, shown: render(open) });
       if (!settled) timer = setTimeout(tick, WAIT_POLL_MS);
     };
     timer = setTimeout(tick, WAIT_POLL_MS);
   });
-  const tapped = promise.then((a): WaitOutcome => (a === null ? { kind: 'timeout', mem, starting } : { kind: 'answer', label: labels[a.index]! }));
+  const tapped = answer.then((a): WaitOutcome => (a === null
+    ? { kind: 'timeout', waitedMin: inMinutes(open.until - open.since), mem, starting }
+    : { kind: 'answer', label: a.label }));
 
   const outcome = await Promise.race([poll, tapped]);
   settled = true;
   if (timer) clearTimeout(timer);
-  withdrawPendingQuestion(id); // a no-op when a tap already resolved it
-  return { ...outcome, shown };
+  withdrawPendingQuestion(open.id); // a no-op when a tap already resolved it
+  return outcome;
 }
 
-function keyboardFor(labels: string[], id: string): Keyboard {
-  return labels.map((label, idx) => [{ text: label, callback_data: `q:${id}:${idx}` }]);
+/**
+ * Put the question up, over the last one when there was one, and take answers to
+ * it. One that was up when the bot restarted keeps the id its buttons carry, so
+ * that a tap from meanwhile counts, and the time it had left. Undefined when it
+ * couldn't be posted.
+ */
+async function openQuestion(
+  exchange: Exchange,
+  labels: string[],
+  waiting: boolean,
+  render: (times: Pick<OpenQuestion, 'since' | 'until'>) => Shown,
+): Promise<{ open: OpenQuestion; answer: Promise<AskUserAnswer | null> } | undefined> {
+  const { sessionKey, responders, resumed } = exchange;
+  exchange.resumed = undefined;
+  const timeoutMs = resumed ? timeLeft(resumed) : questionTimeoutMs();
+  const times = { since: resumed?.since ?? Date.now(), until: Date.now() + timeoutMs };
+  const said = resumed?.labels ?? labels;
+  const { id, promise } = createPendingQuestion(said, timeoutMs, sessionKey, responders, {
+    ownerCloses: true,
+    ...(resumed ? { id: resumed.id, since: resumed.since } : {}),
+  });
+  const open = await showQuestion(exchange, { id, labels: said, ...times, waiting, shown: render(times) });
+  if (open) return { open, answer: promise };
+  withdrawPendingQuestion(id);
+  return undefined;
 }
 
-/** Re-post the question over its own message. Best-effort: the question is live either way, and the old text still answers. */
-async function showQuestion(api: QuestionApi, sent: Message.TextMessage, shown: Shown, keyboard: Keyboard): Promise<void> {
-  try {
-    await api.editMessageText(sent.chat.id, sent.message_id, shown.text, {
-      entities: shown.entities,
-      reply_markup: { inline_keyboard: keyboard },
-    });
-  } catch (err) {
-    console.warn('[MemoryGuard] could not update the question:', err instanceof Error ? err.message : err);
-  }
+/** Show the question as it is now, in its own message. Undefined when it isn't in the chat. */
+async function showQuestion(exchange: Exchange, question: Omit<OpenQuestion, 'messageId'>): Promise<OpenQuestion | undefined> {
+  const { api, chatId, threadId, sessionKey, journal } = exchange;
+  const { shown, id, labels } = question;
+  const last = journal.get<OpenQuestion>('open');
+  const other = {
+    entities: shown.entities,
+    reply_markup: { inline_keyboard: labels.map((label, idx) => [{ text: label, callback_data: `q:${id}:${idx}` }]) },
+  };
+  return uninterrupted(async () => {
+    let messageId = last?.messageId;
+    if (messageId !== undefined) {
+      try {
+        await api.editMessageText(chatId, messageId, shown.text, other);
+      } catch (err) {
+        // The question is live either way, and the old text still answers. Unless it was deleted.
+        console.warn('[MemoryGuard] could not update the question:', err instanceof Error ? err.message : err);
+        if (isMessageGone(err)) messageId = undefined;
+      }
+    }
+    if (messageId === undefined) {
+      try {
+        const sent = await api.sendMessage(chatId, shown.text, {
+          ...other,
+          ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+        });
+        messageId = sent.message_id;
+        console.log(`[MemoryGuard] asking ${sessionKey} before starting a claude`);
+      } catch (err) {
+        console.error('[MemoryGuard] failed to post the question:', err instanceof Error ? err.message : err);
+        return undefined;
+      }
+    }
+    const open = { ...question, messageId };
+    journal.set('open', open);
+    return open;
+  });
 }
 
 /**
@@ -379,24 +445,29 @@ async function showQuestion(api: QuestionApi, sent: Message.TextMessage, shown: 
  * closed in place instead: the footer says how it ended, and the keyboard
  * comes down.
  */
-async function removeQuestion(api: QuestionApi, sent: Message.TextMessage, shown: Shown, footer: string): Promise<void> {
-  try {
-    await api.deleteMessage(sent.chat.id, sent.message_id);
-    return;
-  } catch (err) {
-    console.warn('[MemoryGuard] could not delete the question:', err instanceof Error ? err.message : err);
-  }
-  try {
-    await api.editMessageText(sent.chat.id, sent.message_id, `${shown.text}\n\n${footer}`, { entities: shown.entities });
-    return;
-  } catch {
-    // Losing the footer is cosmetic; a live keyboard on a closed question is not.
-  }
-  try {
-    await api.editMessageReplyMarkup(sent.chat.id, sent.message_id);
-  } catch (err) {
-    console.warn('[MemoryGuard] could not close the question:', err instanceof Error ? err.message : err);
-  }
+async function removeQuestion({ api, chatId, journal }: Exchange, footer: string): Promise<void> {
+  const open = journal.get<OpenQuestion>('open');
+  if (!open) return;
+  const { messageId, shown } = open;
+  await uninterrupted(async () => {
+    try {
+      await api.deleteMessage(chatId, messageId);
+      return;
+    } catch (err) {
+      console.warn('[MemoryGuard] could not delete the question:', err instanceof Error ? err.message : err);
+    }
+    try {
+      await api.editMessageText(chatId, messageId, `${shown.text}\n\n${footer}`, { entities: shown.entities });
+      return;
+    } catch {
+      // Losing the footer is cosmetic; a live keyboard on a closed question is not.
+    }
+    try {
+      await api.editMessageReplyMarkup(chatId, messageId);
+    } catch (err) {
+      console.warn('[MemoryGuard] could not close the question:', err instanceof Error ? err.message : err);
+    }
+  });
 }
 
 interface WaitParts {

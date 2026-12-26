@@ -25,11 +25,11 @@ vi.mock('../../src/utils/build-info.js', () => ({ describeRunningBuild: () => ru
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'telecoder-version-'));
 process.env.TELECODER_TEST_HOME = home;
 
-const { getReloadMarkerPath } = await import('../../src/config.js');
+const { BOT_ID, getReloadMarkerPath } = await import('../../src/config.js');
 const { sessionManager } = await import('../../src/claude/session-manager.js');
 const { autoResumeAfterReload } = await import('../../src/startup/auto-resume.js');
 const { notifyInterruptedSessions, notifyRestartComplete } = await import('../../src/startup/notices.js');
-const { markInFlight } = await import('../../src/claude/in-flight-tracker.js');
+const { getStateDir } = await import('../../src/utils/json-store.js');
 const { queueRequest } = await import('../../src/claude/request-queue.js');
 const { forgetThread } = await import('../../src/bot/deleted-threads.js');
 const { handleBotStatus } = await import('../../src/bot/handlers/command/admin.js');
@@ -48,6 +48,14 @@ function recentChat(key: string): void {
   sessionManager.setClaudeSessionId(key, `session-${key}`);
   sessionManager.clearSession(key);
 }
+
+/** As a build from before turns outlived the bot left it, going down in the middle of one. */
+function leaveCutOff(sessionKey: string, messagePreview: string): void {
+  fs.mkdirSync(getStateDir(), { recursive: true });
+  fs.writeFileSync(cutOffFile(), JSON.stringify({ entries: [{ sessionKey, messagePreview, startedAt: new Date().toISOString() }] }));
+}
+
+const cutOffFile = () => path.join(getStateDir(), `in-flight-${BOT_ID}.json`);
 
 function leaveReloadMarker(): void {
   fs.mkdirSync(path.dirname(getReloadMarkerPath()), { recursive: true });
@@ -92,7 +100,7 @@ describe('the session recap after a restart', () => {
     sessionManager.resumeLastSession('3');
     sessionManager.updateActivity('3', 'the prompt');
     sessionManager.clearSession('3');
-    markInFlight('3', 'the prompt');
+    leaveCutOff('3', 'the prompt');
     leaveReloadMarker();
     const notified = new Set<string>();
 
@@ -103,12 +111,14 @@ describe('the session recap after a restart', () => {
     expect(toThatChat[0]).toMatch(/^⚠️ I was interrupted/);
     expect(toThatChat.filter((text) => text === 'the prompt')).toHaveLength(1);
     expect(toThatChat.some((text) => text.startsWith('✅ Reloaded'))).toBe(true);
+    // Once: the turns of this build are in the inbox, and outlive it.
+    expect(fs.existsSync(cutOffFile())).toBe(false);
   });
 
   it('leaves out a chat that has moved on already, with a message that was waiting', async () => {
     recentChat('3');
     const session = sessionManager.resumeLastSession('3');
-    void queueRequest('3', 'was waiting', () => new Promise(() => {}));
+    void queueRequest('3', () => new Promise(() => {}));
     leaveReloadMarker();
 
     await autoResumeAfterReload(bot, new Set());

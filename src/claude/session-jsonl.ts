@@ -36,11 +36,15 @@ export interface ContentBlock {
 
 export interface JsonlMessage {
   role?: string;
+  /** Of an assistant record: `<synthetic>` for one Claude Code wrote itself. */
+  model?: string;
   content?: string | ContentBlock[];
 }
 
 export interface JsonlRecord {
   type?: string;
+  /** What a system record is about: `turn_duration`, `compact_boundary`. */
+  subtype?: string;
   message?: JsonlMessage;
   /** Claude Code's per-record id. Used to tell one turn's prompt from the next. */
   uuid?: string;
@@ -79,6 +83,14 @@ export interface JsonlRecord {
 /** True if this record is the synthetic "API Error" stop record Claude Code writes when an in-flight request dies. */
 function isApiErrorRecord(rec: JsonlRecord | Record<string, unknown>): boolean {
   return (rec as JsonlRecord).isApiErrorMessage === true;
+}
+
+/**
+ * True for the reply Claude Code files itself where a prompt got none, as one
+ * that was stopped. Nobody said it, and a terminal doesn't show it.
+ */
+function isNoReplyRecord(rec: JsonlRecord): boolean {
+  return rec.message?.model === '<synthetic>' && extractText(rec.message.content) === 'No response requested.';
 }
 
 /**
@@ -173,40 +185,7 @@ const ANSI_SGR = /\x1b\[[0-9;]*m/g;
 const MARKDOWN_COPY = /^\s*#{1,6} /;
 
 /**
- * What a slash command answered with, from the records it appended to the log
- * after `fromByte`, or undefined when it wrote nothing worth showing.
- *
- * A command that prompts the model (a custom command, a skill) is answered as
- * a prompt is, and the model's prose is the reply. Most never reach the model.
- * `/mcp` and the other menus print a line as they close — `Reconnected to
- * sjs-dev.`, `MCP dialog dismissed` — and log it as `<local-command-stdout>`,
- * on a user record or a system one depending on the line. Only the turn's own
- * records are read, because the latest reply in the log is, for a command
- * like that, the reply to whatever came before it.
- *
- * `/context` prints a drawing: a grid of ⛁ and ⛶ beside the legend, laid out
- * for a terminal's fixed-width columns. Claude Code also logs the same report
- * as markdown for the model, on a meta user record, and that copy is the
- * answer instead, its tables as lists (see tablesToLists).
- */
-export function readCommandReply(
-  workingDirectory: string,
-  sessionId: string,
-  fromByte: number,
-): string | undefined {
-  let log: Buffer;
-  try {
-    log = fs.readFileSync(sessionJsonlPath(workingDirectory, sessionId));
-  } catch {
-    return undefined;
-  }
-  // A log shorter than it was at submit was rewritten, and none of it is the turn's.
-  if (log.length < fromByte) return undefined;
-  return commandReplyIn(log.subarray(fromByte).toString('utf-8'));
-}
-
-/**
- * {@link readCommandReply} for a command that moved its claude to another
+ * {@link commandReplyIn} for a command that moved its claude to another
  * session, as Claude Code's /clear, /resume and /branch do (session-switch.ts):
  * the records it wrote are in that session's log, where no byte offset taken
  * at submit means anything. A /branch log opens with a copy of the conversation
@@ -236,7 +215,23 @@ export function readCommandReplySince(
   return commandReplyIn(written.join('\n'));
 }
 
-/** {@link readCommandReply} over a turn's records already in hand. */
+/**
+ * What a slash command answered with, from the records it wrote to the log
+ * (readTurnInLog), or undefined when it wrote nothing worth showing.
+ *
+ * A command that prompts the model (a custom command, a skill) is answered as
+ * a prompt is, and the model's prose is the reply. Most never reach the model.
+ * `/mcp` and the other menus print a line as they close — `Reconnected to
+ * sjs-dev.`, `MCP dialog dismissed` — and log it as `<local-command-stdout>`,
+ * on a user record or a system one depending on the line. Only the turn's own
+ * records are read, because the latest reply in the log is, for a command
+ * like that, the reply to whatever came before it.
+ *
+ * `/context` prints a drawing: a grid of ⛁ and ⛶ beside the legend, laid out
+ * for a terminal's fixed-width columns. Claude Code also logs the same report
+ * as markdown for the model, on a meta user record, and that copy is the
+ * answer instead, its tables as lists (see tablesToLists).
+ */
 export function commandReplyIn(raw: string): string | undefined {
   const prose: string[] = [];
   const printed: string[] = [];
@@ -247,7 +242,7 @@ export function commandReplyIn(raw: string): string | undefined {
     try { rec = JSON.parse(line) as JsonlRecord; }
     catch { continue; }
     if (rec.type === 'assistant') {
-      if (isApiErrorRecord(rec)) continue;
+      if (isApiErrorRecord(rec) || isNoReplyRecord(rec)) continue;
       const text = extractText(rec.message?.content);
       if (text) prose.push(text);
     } else if (rec.type === 'user' || rec.type === 'system') {
@@ -497,15 +492,17 @@ export function lastAssistantTurnText(raw: string): string | undefined {
   return texts.join('\n\n');
 }
 
-/** What one log line means to a read of the turn's prose. */
-export type TurnRecord = { kind: 'prompt' } | { kind: 'text'; text: string };
+/** What one log line means to a read of a turn. */
+export type TurnRecord = { kind: 'prompt' } | { kind: 'text'; text: string } | { kind: 'end' };
 
 /**
- * Classify one line of the log for {@link lastAssistantTurnText}: a real user
- * prompt, which starts a turn, an assistant record carrying prose, or neither.
- * Exported so the PTY stream (pty-stream.ts) reads a turn's records as they
- * land by exactly the rules the end-of-turn read uses — the live message then
- * converges on the final one rather than disagreeing with it.
+ * Classify one line of the log for whoever reads a turn from it: a real user
+ * prompt, which starts a turn, an assistant record carrying prose, the record
+ * that ends a turn, or none of those.
+ * Everything that reads a turn goes by these rules: the live message as records
+ * land (pty-stream.ts), the read of the reply once the turn is over, and the
+ * relay of what claude does between turns (monitor-relay.ts). So they agree on
+ * what is the turn's.
  *
  * Crucial subtlety: `type:'user'` records aren't only user prompts — every
  * tool_result is also delivered as a user-role record. If we treated each
@@ -522,25 +519,82 @@ export type TurnRecord = { kind: 'prompt' } | { kind: 'text'; text: string };
  * user]`. Claude Code files it as a plain user record, and read as a prompt
  * it started the collection over at the very end of the turn it closes: a
  * plan turned down, or a turn stopped with Esc, then had no text at all, and
- * what Claude had written before it was dropped from the reply.
+ * what Claude had written before it was dropped from the reply. It is one of
+ * the two ways a turn ends. Any other one is closed with a `turn_duration`
+ * record, and nothing of the turn comes after either.
  *
  * Synthetic API-error records carry the "API Error: ..." string as a plain
  * text block — they are neither, so the error doesn't get joined into the
  * assistant response shown to the user. The caller surfaces the error
- * separately via readLastApiErrorFromJsonl.
+ * separately via lastApiErrorIn. The "No response requested." Claude Code
+ * files for a prompt that got no reply is neither as well.
  */
 export function turnRecordIn(line: string): TurnRecord | undefined {
   if (!line.trim()) return undefined;
-  let rec: JsonlRecord;
-  try { rec = JSON.parse(line) as JsonlRecord; }
+  try { return turnRecordOf(JSON.parse(line) as JsonlRecord); }
   catch { return undefined; }
+}
+
+/** {@link turnRecordIn} for a line that has been parsed. */
+export function turnRecordOf(rec: JsonlRecord): TurnRecord | undefined {
+  if (rec.type === 'system') return rec.subtype === 'turn_duration' ? { kind: 'end' } : undefined;
   if (rec.type !== 'user' && rec.type !== 'assistant') return undefined;
-  if (isApiErrorRecord(rec)) return undefined;
+  if (isApiErrorRecord(rec) || isNoReplyRecord(rec)) return undefined;
   // extractText filters out tool_use / tool_result / thinking blocks, and keeps narration.
   const text = extractText(rec.message?.content);
   if (!text) return undefined;
   if (rec.type === 'assistant') return { kind: 'text', text };
-  return isSyntheticUserRecord(rec) || isInterruptNote(rec) ? undefined : { kind: 'prompt' };
+  if (isInterruptNote(rec)) return { kind: 'end' };
+  return isSyntheticUserRecord(rec) ? undefined : { kind: 'prompt' };
+}
+
+/** A session's log, as far as one of its turns goes. */
+export interface TurnInLog {
+  /** The log up to the turn's end, or all of it while the turn hasn't ended. */
+  upToEnd: string;
+  /** The turn's own records. */
+  records: string;
+  ended: boolean;
+}
+
+/**
+ * Read the log for one turn, whose records start at `fromByte`. Undefined when
+ * there is no log.
+ *
+ * What comes after the turn's end is left out. Claude starts turns of its own,
+ * when a background task reports back or a wake-up fires, and one of those can
+ * be in the log already by the time ours is read, above all when the bot was
+ * restarting when ours ended.
+ */
+export function readTurnInLog(workingDirectory: string, sessionId: string, fromByte: number): TurnInLog | undefined {
+  let log: Buffer;
+  try {
+    log = fs.readFileSync(sessionJsonlPath(workingDirectory, sessionId));
+  } catch {
+    return undefined;
+  }
+  // A log shorter than it was at submit was rewritten, and none of it is the turn's.
+  if (log.length < fromByte) return { upToEnd: log.toString('utf-8'), records: '', ended: false };
+  const end = turnEndIn(log, fromByte);
+  return {
+    upToEnd: log.toString('utf-8', 0, end),
+    records: log.toString('utf-8', fromByte, end),
+    ended: end !== undefined,
+  };
+}
+
+/** Where the turn whose records start at `fromByte` ends: right behind the record that ends it, if there is one yet. */
+export function turnEndIn(log: Buffer, fromByte: number): number | undefined {
+  let prompted = false;
+  for (let start = fromByte; ;) {
+    const newline = log.indexOf(0x0a, start);
+    if (newline === -1) return undefined;
+    const record = turnRecordIn(log.toString('utf-8', start, newline));
+    start = newline + 1;
+    // An end before the turn's prompt is that of the turn before it, written late.
+    if (record?.kind === 'prompt') prompted = true;
+    else if (record?.kind === 'end' && prompted) return start;
+  }
 }
 
 /** The note Claude Code writes in the user's place when a turn is stopped, by Esc or by a dialog answered No. */
@@ -613,13 +667,12 @@ export function readLastUserPromptMarker(
   workingDirectory: string,
   sessionId: string,
 ): UserPromptMarker | undefined {
-  const filePath = sessionJsonlPath(workingDirectory, sessionId);
-  if (!fs.existsSync(filePath)) return undefined;
-
-  let raw: string;
-  try { raw = fs.readFileSync(filePath, 'utf-8'); }
+  try { return lastUserPromptIn(fs.readFileSync(sessionJsonlPath(workingDirectory, sessionId), 'utf-8')); }
   catch { return undefined; }
+}
 
+/** {@link readLastUserPromptMarker} over a transcript already in hand. */
+export function lastUserPromptIn(raw: string): UserPromptMarker | undefined {
   let last: UserPromptMarker | undefined;
   for (const line of raw.split('\n')) {
     if (!line.trim()) continue;
@@ -644,14 +697,7 @@ export function readLastUserPromptMarker(
  * ended in an API failure and to throw rather than silently returning whatever
  * partial assistant text was streamed before the socket dropped.
  */
-export function readLastApiErrorFromJsonl(
-  workingDirectory: string,
-  sessionId: string,
-): string | undefined {
-  const filePath = sessionJsonlPath(workingDirectory, sessionId);
-  if (!fs.existsSync(filePath)) return undefined;
-
-  const raw = fs.readFileSync(filePath, 'utf-8');
+export function lastApiErrorIn(raw: string): string | undefined {
   const lines = raw.split('\n');
 
   let lastPromptIdx = -1;
@@ -664,7 +710,7 @@ export function readLastApiErrorFromJsonl(
     try { rec = JSON.parse(line) as JsonlRecord; }
     catch { continue; }
     const role = rec.type === 'user' ? 'user' : rec.type === 'assistant' ? 'assistant' : null;
-    if (!role) continue;
+    if (!role || isNoReplyRecord(rec)) continue;
     const text = extractText(rec.message?.content);
     records.push({ role, apiError: isApiErrorRecord(rec), text });
     if (role === 'user' && text.length > 0 && !isApiErrorRecord(rec) && !isSyntheticUserRecord(rec)) {
@@ -816,7 +862,7 @@ function proseRecordsIn(raw: string): { records: ProseRecord[]; lastRecordLine: 
     if (uuid) lastRecordLine = i + 1;
     const role = rec.type === 'user' ? 'user' : rec.type === 'assistant' ? 'assistant' : null;
     if (!role) continue;
-    if (isApiErrorRecord(rec)) continue;
+    if (isApiErrorRecord(rec) || isNoReplyRecord(rec)) continue;
     // Injected user-role records (a background task reporting in, a slash
     // command's caveat wrapper) are not something the user said. Left in, they
     // read as the user pasting XML and they split one reply into two

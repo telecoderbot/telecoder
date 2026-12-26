@@ -90,10 +90,13 @@
  * chain again before anything new comes in (`resendWaiting`): each message takes
  * its place in line, and its ack carries on being its ack. A message that waited
  * out more than a restart, or that every new bot crashes on, isn't sent
- * unasked: it's set aside, with a question saying so.
+ * unasked: it's set aside, with a question saying so. One that had become a turn
+ * takes its place at the front of the line, without passing through here
+ * (startup/carry-on-turns.ts).
  */
 
 import * as path from 'path';
+import { sequentialize } from '@grammyjs/runner';
 import { GrammyError, type Api, type Bot, type Context, type MiddlewareFn } from 'grammy';
 import type { Message, Update } from 'grammy/types';
 import { z } from 'zod';
@@ -104,6 +107,7 @@ import { cancelRequest, clearQueue, isProcessing } from '../../claude/request-qu
 import { cancelSecretRequest } from '../../claude/secret-request.js';
 import { stopTypedAnswers } from '../../claude/typed-answer.js';
 import { setMidTurnSource } from '../../claude/mid-turn-messages.js';
+import { turnWithClaude } from '../../claude/sent-turn.js';
 import { getPtyProvider } from '../../providers/claude-provider.js';
 import { hasGuestUsers, isAdmin } from '../../utils/admins.js';
 import { unlessClosing } from '../../utils/closing.js';
@@ -111,10 +115,12 @@ import { ensureStateDir, getStateDir, readJsonFile, writeJsonFile } from '../../
 import { openKeyboard, recordBranchLink } from '../branch-links.js';
 import {
   closeInbox,
+  countTry,
   downForMs,
   itemOf,
   itemsIn,
   joinedLine,
+  journalOfTurn,
   keep,
   noteEdited,
   noteOn,
@@ -932,6 +938,13 @@ async function waitForClaude(entry: QueuedMessage): Promise<void> {
   }
 }
 
+/**
+ * The line: what comes in for a conversation is handled one at a time, in order,
+ * and conversations don't wait for each other. The two around it are the ends of
+ * the wait.
+ */
+export const waitInLine: MiddlewareFn<Context> = sequentialize((ctx) => getSessionKeyFromCtx(ctx)?.sessionKey);
+
 /** Registered just ahead of sequentialize. */
 export const trackQueuedMessage: MiddlewareFn<Context> = async (ctx, next) => {
   const item = joinedLine(ctx);
@@ -1273,51 +1286,72 @@ export async function sendThrough(
  * handlers.
  */
 async function sendItem(item: InboxItem): Promise<boolean> {
-  if (!botRef) return false;
-  const { update, then } = item;
+  const bot = botRef;
+  if (!bot) return false;
+  const { update } = item;
   const { message } = update;
   // Handlers ignore a message from before the bot started, which one that was
   // set aside is after any restart since it arrived.
   if (message) message.date = Math.floor(Date.now() / 1000);
   const key = message ? entryKey(message.chat.id, message.message_id) : item.key;
   watchedReplays.set(key, false);
+  return seeThrough(item, async () => {
+    try {
+      await bot.handleUpdate(update);
+      return watchedReplays.get(key) !== true;
+    } finally {
+      watchedReplays.delete(key);
+    }
+  });
+}
+
+/**
+ * Have `handle` deal with something from the inbox, then send what was to follow
+ * it. `handle` says whether it was dealt with, rather than taken out of the line.
+ */
+export async function seeThrough(item: InboxItem, handle: () => Promise<boolean>): Promise<boolean> {
+  const { update, then } = item;
   let following: Promise<boolean> | undefined;
   let reached = false;
   try {
-    await botRef.handleUpdate(update);
-    reached = watchedReplays.get(key) !== true;
+    reached = await handle();
     // In the inbox before the one it follows leaves it.
     if (reached && item.then) following = replay(update, item.then);
   } finally {
-    watchedReplays.delete(key);
     settle(item);
   }
   if (then && !following) {
-    console.log(`[Queued] Not following message ${message?.message_id} in ${item.sessionKey}: `
+    console.log(`[Queued] Not following message ${update.message?.message_id} in ${item.sessionKey}: `
       + (reached ? 'the session was stopped' : 'it was taken back or set aside'));
   }
   await following;
   return reached;
 }
 
+/** Why something from before the restart isn't gone on with unasked, if it isn't. */
+export function whyLeftOver(item: InboxItem): ParkedMessage['leftOver'] {
+  if ((item.tries ?? 0) >= MAX_TRIES) return 'crashed';
+  if (downForMs() <= LEFT_OVER_AFTER_MS) return undefined;
+  // Claude went on with a turn it had, so what it has to say is still to come.
+  return item.turn && turnWithClaude(journalOfTurn(item, item.turn)) ? undefined : 'gone-long';
+}
+
 /**
  * Go on with what was waiting when the bot went down. Called once at startup,
  * before new updates come in, so what waited longest is still first in line.
+ * What had become a turn is ahead of it already (startup/carry-on-turns.ts).
  */
 export async function resendWaiting(): Promise<void> {
-  const waiting = waitingItems();
+  const waiting = waitingItems().filter((item) => !item.turn);
   if (waiting.length === 0) return;
-  const goneFor = downForMs();
   console.log(`[Queued] ${waiting.length} from before the restart still to deal with`);
   for (const item of waiting) {
-    const tries = (item.tries ?? 0) + 1;
-    const leftOver = tries > MAX_TRIES ? 'crashed' : goneFor > LEFT_OVER_AFTER_MS ? 'gone-long' : undefined;
+    const leftOver = whyLeftOver(item);
     if (leftOver) {
       askAboutLeftOver(item, leftOver);
       continue;
     }
-    // Counted before it's sent, so a bot that crashes on it leaves the count behind.
-    noteOn(item, { tries });
+    countTry(item);
     if (item.inLine) markBeenInLine(item.update);
     const joined = whenInLine(item);
     sendAndLog(item);
@@ -1344,7 +1378,7 @@ export async function leaveWaiting(): Promise<void> {
  * tap was about a moment that's gone, and one that never got as far as the line
  * may not have been meant for the bot, in a group.
  */
-function askAboutLeftOver(item: InboxItem, leftOver: ParkedMessage['leftOver']): void {
+export function askAboutLeftOver(item: InboxItem, leftOver: ParkedMessage['leftOver']): void {
   const { message } = item.update;
   const { chatId, threadId } = parseSessionKey(item.sessionKey);
   const ask = message && boundForClaude(message) === true && (item.inLine || message.chat.type === 'private');

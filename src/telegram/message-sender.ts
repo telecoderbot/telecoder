@@ -1,7 +1,7 @@
 import { Context, InputFile, GrammyError } from 'grammy';
 import { config } from '../config.js';
 import { formatMarkdown, markdownToEntities, splitEntityMessage, MAX_MESSAGE_LENGTH } from './markdown.js';
-import { editFormatted, replyFormatted } from './send.js';
+import { editFormatted, isMessageGone, replyFormatted } from './send.js';
 import {
   getSpinnerFrame,
   getThinkingVerb,
@@ -34,6 +34,8 @@ import {
   suggestionFitsOnButton,
 } from './prompt-suggestion.js';
 import { hasPendingQuestionForSession } from '../claude/ask-user.js';
+import { memoryJournal, scoped, uninterrupted, type Journal } from '../claude/journal.js';
+import { TurnCutOffError } from '../claude/turn-cut-off.js';
 import { PREMIUM_MODEL_ICON } from '../claude/model-catalog.js';
 import { getPremiumModel } from '../providers/provider-router.js';
 import * as fs from 'fs';
@@ -133,11 +135,29 @@ export interface ToolOperation {
   commandBlock?: string;
 }
 
+/**
+ * What the turn's journal has of its live message (claude/journal.ts), for the
+ * next bot to go on with it. The text in it isn't here: the provider reads that
+ * from the session log again.
+ */
+interface KeptLive {
+  messageId: number;
+  overflowIds: number[];
+  posts: number;
+  lastPostId: number | null;
+  operation: ToolOperation | null;
+  operationStartTime: number;
+  /** It was about to move under an answer. */
+  moves?: boolean;
+}
+
 interface StreamState {
+  /** The turn's own, with the live message in it as a {@link KeptLive}. */
+  journal: Journal;
   chatId: number;
   threadId?: number;
   sessionKey: string;
-  messageId: number | null;
+  messageId: number;
   /** The reply as written so far: every text block of the turn, in markdown. */
   content: string;
   /** When `content` last changed: the status line says "Writing" for a while after. */
@@ -151,6 +171,14 @@ interface StreamState {
   shown: string[];
   /** Messages the live reply overflowed into below the bubble, in order. */
   overflowIds: number[];
+  /**
+   * How many messages were posted under the bubble during the turn: the task
+   * list's card, a background task that reported back, a question. With any, the
+   * final answer goes out as a new message below them, and the bubble points down
+   * at it, so that the answer isn't buried above them. It then notifies by itself
+   * too, which makes the "✅ Done" ping redundant.
+   */
+  posts: number;
   /**
    * The last message this sender posted under the bubble during the turn —
    * prose flushed ahead of a question, mostly. A turn that writes nothing
@@ -327,16 +355,6 @@ function messageKey(message: EntityMessage): string {
 
 export class MessageSender {
   private streamStates: Map<string, StreamState> = new Map();
-  // Per-stream counter of new chat messages posted during the turn (task
-  // list first render, monitor armed/events, sub-turn echoes, backgrounded task
-  // completions). Drives two behaviors when > 0:
-  //   - finishStreaming posts the final response as a fresh bottom message
-  //     and reduces the original "Processing..." bubble to a pointer, so the
-  //     final answer isn't buried above the intervening messages.
-  //   - sendCompletionNotification suppresses the generic "✅ Done" ping —
-  //     the bottom-posted final message is itself a notification.
-  // Reset on startStreaming.
-  private interveningPostsThisStream: Map<string, number> = new Map();
 
   constructor() {
     // A task-list card is posted by a timer as often as by a tool call, so it
@@ -346,9 +364,18 @@ export class MessageSender {
 
   /** Something was posted under the turn's live message: its final answer then goes out as a new message, below that. */
   noteInterveningPost(sessionKey: string | undefined): void {
-    if (!sessionKey) return;
-    const prev = this.interveningPostsThisStream.get(sessionKey) ?? 0;
-    this.interveningPostsThisStream.set(sessionKey, prev + 1);
+    const state = sessionKey ? this.streamStates.get(sessionKey) : undefined;
+    if (!state) return;
+    state.posts += 1;
+    this.keepLive(state);
+  }
+
+  /** Note how things stand with the live message, for the next bot. */
+  private keepLive(state: StreamState, moves = state.moveTimer !== null): void {
+    const { messageId, overflowIds, posts, lastPostId, currentOperation: operation, operationStartTime } = state;
+    state.journal.set('live', {
+      messageId, overflowIds: [...overflowIds], posts, lastPostId, operation, operationStartTime, ...(moves ? { moves } : {}),
+    } satisfies KeptLive);
   }
 
   /**
@@ -360,30 +387,38 @@ export class MessageSender {
    * Returns the message_id of the last Telegram message posted, or null if
    * nothing was sent (every attempt failed). Callers that want to attach the
    * /branch button use this to know which message to anchor onto.
+   *
+   * With a `journal`, the messages it already sent aren't sent again after a
+   * restart.
    */
-  async sendMessage(ctx: Context, text: string): Promise<number | null> {
-    return this.sendParts(ctx, formatMarkdown(text, config.MAX_MESSAGE_LENGTH));
-  }
-
-  /** Post `parts` in order; the id of the last one that went out. */
-  private async sendParts(ctx: Context, parts: EntityMessage[]): Promise<number | null> {
+  async sendMessage(ctx: Context, text: string, journal: Journal = memoryJournal()): Promise<number | null> {
     let lastMessageId: number | null = null;
-    for (const part of parts) {
-      try {
-        lastMessageId = (await replyFormatted(ctx, part)).message_id;
-      } catch (error) {
-        console.error('[Send] Failed to send part:', error instanceof Error ? error.message : error);
-        try {
-          lastMessageId = (await ctx.reply('⚠️ Message formatting error')).message_id;
-        } catch { /* give up */ }
-      }
+    for (const [i, part] of formatMarkdown(text, config.MAX_MESSAGE_LENGTH).entries()) {
+      lastMessageId = await journal.step(`part/${i}`, () => this.sendPart(ctx, part)) ?? lastMessageId;
     }
     // Posted during a turn, this is the lowest message of the turn so far:
     // finishStreaming anchors the branch button here when nothing follows it.
     const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
     const state = sessionKey ? this.streamStates.get(sessionKey) : undefined;
-    if (state && lastMessageId !== null) state.lastPostId = lastMessageId;
+    if (state && lastMessageId !== null) {
+      state.lastPostId = lastMessageId;
+      this.keepLive(state);
+    }
     return lastMessageId;
+  }
+
+  /** Post one message of a longer text; its id, or null when it couldn't be sent. */
+  private async sendPart(ctx: Context, part: EntityMessage): Promise<number | null> {
+    try {
+      return (await replyFormatted(ctx, part)).message_id;
+    } catch (error) {
+      console.error('[Send] Failed to send part:', error instanceof Error ? error.message : error);
+      try {
+        return (await ctx.reply('⚠️ Message formatting error')).message_id;
+      } catch {
+        return null;
+      }
+    }
   }
 
   /**
@@ -495,7 +530,22 @@ export class MessageSender {
     }
   }
 
-  async startStreaming(ctx: Context, prompt: string): Promise<void> {
+  /** Whether a turn has a live message in the chat, going by its journal. */
+  hasLive(journal: Journal): boolean {
+    return journal.get('live') !== undefined;
+  }
+
+  /** Whether a turn's answer is in the chat, going by its journal. */
+  hasAnswer(journal: Journal): boolean {
+    return scoped(journal, 'answer').get('placed') !== undefined;
+  }
+
+  /**
+   * Post the turn's live message, which follows the turn until it's over: what
+   * Claude is doing, and the reply as it is written. After a restart, `journal`
+   * has the one the bot before this posted, and that one goes on.
+   */
+  async startStreaming(ctx: Context, prompt: string, journal: Journal = memoryJournal()): Promise<void> {
     const keyInfo = getSessionKeyFromCtx(ctx);
     if (!keyInfo) return;
     const { chatId, threadId, sessionKey } = keyInfo;
@@ -503,27 +553,39 @@ export class MessageSender {
     const verbosityFlags = resolveVerbosityFlags(chatId);
     const actionLogEnabled = verbosityFlags.useActionLog && (verbosityFlags.showToolResults || verbosityFlags.showDiffs);
 
-
     const premiumModel = getPremiumModel(sessionKey);
     const initialText = `${getSpinnerFrame(0)} ${TOOL_ICONS.thinking} ${getThinkingVerb()}...${premiumBadge(premiumModel)}`;
     // No "typing…": the turn has a live status line — in the bubble, then at
     // the bottom of the action log — and Telegram Desktop draws the typing
     // animation on the CPU for as long as it is up, which renewed every few
     // seconds is the whole turn.
-    const message = await ctx.reply(initialText);
-
     const now = Date.now();
+    const live = journal.get<KeptLive>('live') ?? await uninterrupted(async () => {
+      const posted: KeptLive = {
+        messageId: (await ctx.reply(initialText)).message_id,
+        overflowIds: [],
+        posts: 0,
+        lastPostId: null,
+        operation: null,
+        operationStartTime: now,
+      };
+      journal.set('live', posted);
+      return posted;
+    });
+
     const state: StreamState = {
+      journal,
       chatId,
       threadId,
       sessionKey,
-      messageId: message.message_id,
+      messageId: live.messageId,
       content: '',
       contentChangedAt: 0,
       shownContent: '',
       shown: [],
-      overflowIds: [],
-      lastPostId: null,
+      overflowIds: [...live.overflowIds],
+      posts: live.posts,
+      lastPostId: live.lastPostId,
       flushTimer: null,
       moveTimer: null,
       moving: false,
@@ -533,8 +595,8 @@ export class MessageSender {
       lastUpdate: now,
       spinnerIndex: 0,
       spinnerInterval: null,
-      currentOperation: null,
-      operationStartTime: now,
+      currentOperation: live.operation,
+      operationStartTime: live.operationStartTime,
       rateLimitedUntil: 0,
       lastRateLimitDurationMs: 0,
       tip: null,
@@ -549,21 +611,21 @@ export class MessageSender {
     // them is `state` — if we bail out before registering, finish/cancel can't
     // find the stream and the "typing…" interval ticks forever.
     this.streamStates.set(sessionKey, state);
-    this.interveningPostsThisStream.set(sessionKey, 0);
     // The task list's next change posts a fresh card, under this turn's prompt.
-    taskListDisplay.startTurn(sessionKey);
+    taskListDisplay.startTurn(sessionKey, journal);
 
     // Initialize action logging if enabled. Cosmetic, so a failure here
     // degrades to a turn without an action log rather than no turn at all.
     if (actionLogEnabled) {
       try {
-        await actionLogger.initialize(ctx, sessionKey, this.logStatusSource(state), state.prompt);
+        await actionLogger.initialize(ctx, sessionKey, this.logStatusSource(state), state.prompt, journal);
       } catch (error) {
         console.error('[ActionLog] initialize failed, continuing without it:', error);
       }
     }
 
     this.startSpinnerAnimation(ctx, state);
+    if (live.moves) this.scheduleMoveDown(ctx, sessionKey);
   }
 
   /** Periodic refresh so the elapsed timer and spinner update even during long tool runs. */
@@ -622,6 +684,7 @@ export class MessageSender {
     }
     state.operationStartTime = Date.now();
     state.spinnerIndex += 1;
+    this.keepLive(state);
 
     if (ctx) {
       this.flushLive(ctx, state).catch(() => {});
@@ -634,8 +697,9 @@ export class MessageSender {
   clearToolOperation(sessionKey: string): void {
     taskListDisplay.noteToolEnd(sessionKey);
     const state = this.streamStates.get(sessionKey);
-    if (!state) return;
+    if (!state?.currentOperation) return;
     state.currentOperation = null;
+    this.keepLive(state);
   }
 
   /**
@@ -686,7 +750,7 @@ export class MessageSender {
         console.debug(`[ActionLog] Straggler for ${sessionKey} after log cleanup — posting directly instead of opening a new log`);
         return false;
       }
-      await actionLogger.initialize(ctx, sessionKey, this.logStatusSource(stream), stream.prompt);
+      await actionLogger.initialize(ctx, sessionKey, this.logStatusSource(stream), stream.prompt, stream.journal);
     }
     await forward(sessionKey);
     return true;
@@ -849,7 +913,7 @@ export class MessageSender {
   private async flushLive(ctx: Context, state: StreamState, immediate = false): Promise<void> {
     // Verify state is still active
     const currentState = this.streamStates.get(state.sessionKey);
-    if (!currentState || currentState !== state || state.ended || state.moving || !state.messageId) return;
+    if (!currentState || currentState !== state || state.ended || state.moving) return;
 
     // Once the action log is in the chat it carries the status line, which it
     // redraws on its own throttle. The bubble's footer just points down at it.
@@ -910,10 +974,13 @@ export class MessageSender {
         if (id) {
           await this.editLive(ctx, state.chatId, id, messages[i]);
         } else {
-          // Silent: the bubble above already raised the turn's notification,
-          // and the final reply raises its own.
-          const sent = await replyFormatted(ctx, messages[i], { disable_notification: true });
-          state.overflowIds[i - 1] = sent.message_id;
+          await uninterrupted(async () => {
+            // Silent: the bubble above already raised the turn's notification,
+            // and the final reply raises its own.
+            const sent = await replyFormatted(ctx, messages[i], { disable_notification: true });
+            state.overflowIds[i - 1] = sent.message_id;
+            this.keepLive(state);
+          });
         }
         state.shown[i] = key;
       }
@@ -929,10 +996,7 @@ export class MessageSender {
         return false;
       }
       // The bubble was deleted, or the turn ended under us: cosmetic either way.
-      const msg = error instanceof Error ? error.message.toLowerCase() : '';
-      if (!msg.includes('message to edit not found') && !msg.includes('message_id_invalid')) {
-        console.error('[Stream] Error updating live message:', error);
-      }
+      if (!isMessageGone(error)) console.error('[Stream] Error updating live message:', error);
       return false;
     }
   }
@@ -960,11 +1024,13 @@ export class MessageSender {
   /** Delete the overflow messages past the first `keep`. */
   private async dropOverflow(ctx: Context, state: StreamState, keep: number): Promise<void> {
     while (state.overflowIds.length > keep) {
-      const id = state.overflowIds.pop()!;
-      state.shown.length = Math.min(state.shown.length, state.overflowIds.length + 1);
+      const id = state.overflowIds.at(-1)!;
       try {
         await ctx.api.deleteMessage(state.chatId, id);
       } catch { /* already gone */ }
+      state.overflowIds.pop();
+      state.shown.length = Math.min(state.shown.length, state.overflowIds.length + 1);
+      this.keepLive(state);
     }
   }
 
@@ -978,7 +1044,7 @@ export class MessageSender {
     if (!keyInfo) return;
 
     const state = this.streamStates.get(keyInfo.sessionKey);
-    if (!state || !state.messageId || content === state.content) return;
+    if (!state || content === state.content) return;
 
     state.content = content;
     state.contentChangedAt = Date.now();
@@ -996,8 +1062,7 @@ export class MessageSender {
     if (!keyInfo) return;
 
     const state = this.streamStates.get(keyInfo.sessionKey);
-    if (!state || !state.messageId) return;
-    if (state.tip === tip) return;
+    if (!state || state.tip === tip) return;
 
     state.tip = tip;
     this.flushLive(ctx, state).catch(() => {});
@@ -1012,8 +1077,7 @@ export class MessageSender {
     if (!keyInfo) return;
 
     const state = this.streamStates.get(keyInfo.sessionKey);
-    if (!state || !state.messageId) return;
-    if (state.backgroundHint === offered) return;
+    if (!state || state.backgroundHint === offered) return;
 
     state.backgroundHint = offered;
     this.flushLive(ctx, state).catch(() => {});
@@ -1063,7 +1127,9 @@ export class MessageSender {
     if (state.moveTimer) clearTimeout(state.moveTimer);
     state.moveTimer = setTimeout(() => {
       state.moveTimer = null;
-      const move = this.moveLiveDown(ctx, state).then(
+      // Taken now, before the move is one of them.
+      const editsUnderWay = [...state.liveEdits];
+      const move = uninterrupted(() => this.moveLiveDown(ctx, state, editsUnderWay)).then(
         () => true,
         (error: unknown) => {
           console.error('[Stream] Failed to move the live message under the answer:', error);
@@ -1080,6 +1146,7 @@ export class MessageSender {
         this.flushLive(ctx, state).catch(() => {});
       });
     }, ANSWER_SETTLE_MS);
+    this.keepLive(state);
   }
 
   /**
@@ -1099,12 +1166,11 @@ export class MessageSender {
    * Skipped while another question is up: the message would land under it,
    * pointing down at nothing, and that question's answer moves it anyway.
    */
-  private async moveLiveDown(ctx: Context, state: StreamState): Promise<void> {
-    const live = () => this.streamStates.get(state.sessionKey) === state && !state.ended && state.messageId !== null;
+  private async moveLiveDown(ctx: Context, state: StreamState, editsUnderWay: Promise<boolean>[]): Promise<void> {
+    const live = () => this.streamStates.get(state.sessionKey) === state && !state.ended;
     if (!live() || state.moving) return;
     if (hasPendingQuestionForSession(state.sessionKey)) return;
 
-    const editsUnderWay = [...state.liveEdits];
     state.moving = true;
     try {
       // An edit still on its way would land on the old message after its text
@@ -1117,7 +1183,7 @@ export class MessageSender {
       const first = messages[0];
       // Silent: the user is looking at the chat, having just answered.
       const sent = await replyFormatted(ctx, first, { disable_notification: true });
-      const old = [state.messageId!, ...state.overflowIds];
+      const old = [state.messageId, ...state.overflowIds];
       state.messageId = sent.message_id;
       state.overflowIds = [];
       state.shown = [messageKey(first)];
@@ -1131,7 +1197,8 @@ export class MessageSender {
       if (state.spinnerInterval) this.startSpinnerAnimation(ctx, state);
       // Nothing is under the live message any more: a final answer can be
       // edited into it again, as in a turn that asked nothing.
-      this.interveningPostsThisStream.set(state.sessionKey, 0);
+      state.posts = 0;
+      this.keepLive(state);
 
       for (const [i, id] of old.entries()) {
         try {
@@ -1154,85 +1221,49 @@ export class MessageSender {
    */
   private async refreshQuestionStatus(sessionKey: string, ctx: Context): Promise<void> {
     const state = this.streamStates.get(sessionKey);
-    if (!state || !state.messageId) return;
+    if (!state) return;
     // Bypass the edit throttle: the point of the notice is that it lands
     // now, not up to MIN_EDIT_INTERVAL_MS later on the next spinner tick.
     await this.flushLive(ctx, state, true).catch(() => {});
   }
 
+  /**
+   * The turn is over: put `finalContent` where the live reply was, or under what
+   * was posted since. Every message it sends is a step of the turn's journal, so
+   * a restart halfway through a long answer goes on with the rest of it.
+   */
   async finishStreaming(
     ctx: Context,
     finalContent: string,
     options: { nextPromptSuggestion?: string } = {},
   ): Promise<void> {
-    const keyInfo = getSessionKeyFromCtx(ctx);
-    if (!keyInfo) return;
-    const { chatId, sessionKey } = keyInfo;
-
-    const state = this.streamStates.get(sessionKey);
-    if (!state) return;
+    const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
+    const state = sessionKey ? this.streamStates.get(sessionKey) : undefined;
+    if (!sessionKey || !state) return;
+    const journal = scoped(state.journal, 'answer');
 
     // Stop the spinner and any held-back refresh
     this.stopSpinnerAnimation(state);
     state.currentOperation = null;
     await this.endLiveEdits(state);
 
-    // Track the last Telegram message we posted in this turn so the /branch
-    // button can be anchored to the final user-visible message (so a tap
-    // branches AT that point, not at some earlier chunk).
-    let lastMessageId: number | null = state.messageId;
-
-    // Registered once, past the early returns above: an entry planned for a
+    // Registered once, past the early return above: an entry planned for a
     // turn that never renders would sit in the store until its TTL with no
     // button pointing at it.
-    const suggestion = planSuggestion(sessionKey, options.nextPromptSuggestion);
+    const suggestion = await journal.step('suggestion', () => planSuggestion(sessionKey, options.nextPromptSuggestion));
 
     // A card posted at the very end of the turn still counts as an intervening post.
     await taskListDisplay.flush(sessionKey);
 
-    if (state.messageId) {
-      const hasInterveningPosts = (this.interveningPostsThisStream.get(sessionKey) ?? 0) > 0;
-      const actionLogWasActive = actionLogger.isActive(sessionKey);
-
-      // If the action log was used OR other messages interrupted the flow,
-      // post the final answer as a new message for better visibility.
-      if (hasInterveningPosts || actionLogWasActive) {
-        const trimmedFinal = finalContent.trim();
-        await this.dropOverflow(ctx, state, 0);
-        try {
-          await editFormatted(ctx.api, chatId, state.messageId, trimmedFinal ? '✅ Done — full response below ↓' : '✅ Done');
-        } catch (err) {
-          console.debug('[Stream] Pointer edit failed:', err instanceof Error ? err.message : err);
-        }
-        if (trimmedFinal) {
-          const sentId = await this.sendMessage(ctx, finalContent);
-          if (sentId) lastMessageId = sentId;
-        }
-      } else {
-        // No intervening posts: the live messages become the answer, edited in place.
-        let parts = formatMarkdown(finalContent, config.MAX_MESSAGE_LENGTH);
-        if (parts.length === 0) parts = [plain('Done.')];
-        try {
-          const ids = [state.messageId, ...state.overflowIds];
-          for (let i = 0; i < parts.length; i++) {
-            if (i < ids.length) {
-              await this.editLive(ctx, chatId, ids[i], parts[i]);
-              lastMessageId = ids[i];
-            } else {
-              lastMessageId = (await replyFormatted(ctx, parts[i])).message_id;
-            }
-          }
-          await this.dropOverflow(ctx, state, parts.length - 1);
-        } catch (error) {
-          console.error('[Stream] Final edit failed, sending the answer fresh:', error);
-          await this.dropOverflow(ctx, state, 0);
-          try {
-            await ctx.api.deleteMessage(chatId, state.messageId);
-          } catch { /* ignore */ }
-          lastMessageId = await this.sendMessage(ctx, finalContent);
-        }
-      }
-    }
+    // If the action log was used OR other messages interrupted the flow,
+    // post the final answer as a new message for better visibility.
+    const below = await journal.step('below', () => state.posts > 0 || actionLogger.isActive(sessionKey));
+    // The last message of the turn, which the branch button goes on, so that a
+    // tap branches AT that point and not at some earlier chunk. Noted once the
+    // answer is there: editing it in again would take the button off.
+    let lastMessageId = await journal.wait('placed', () => (below
+      ? this.answerBelow(ctx, state, finalContent, journal)
+      : this.answerInPlace(ctx, state, finalContent, journal)));
 
     // Everything the turn had to say went out before a question was asked,
     // and the answer ended it: the final text is empty, and the branch button
@@ -1240,8 +1271,8 @@ export class MessageSender {
     // question.
     if (!finalContent.trim() && state.lastPostId !== null) lastMessageId = state.lastPostId;
 
-    await this.attachBranchButton(ctx, sessionKey, lastMessageId, suggestion);
-    await this.sendSuggestionCard(ctx, suggestion);
+    await journal.step('branch', () => this.attachBranchButton(ctx, sessionKey, lastMessageId, suggestion));
+    await journal.step('card', () => this.sendSuggestionCard(ctx, suggestion));
 
     this.streamStates.delete(sessionKey);
 
@@ -1250,20 +1281,66 @@ export class MessageSender {
     actionLogger.endTurn(sessionKey);
   }
 
+  /** The answer as new messages, with the live message above them pointing down. The id of the last. */
+  private async answerBelow(ctx: Context, state: StreamState, text: string, journal: Journal): Promise<number> {
+    await this.dropOverflow(ctx, state, 0);
+    try {
+      const pointer = plain(text.trim() ? '✅ Done — full response below ↓' : '✅ Done');
+      await this.editLive(ctx, state.chatId, state.messageId, pointer);
+    } catch (err) {
+      console.debug('[Stream] Pointer edit failed:', err instanceof Error ? err.message : err);
+    }
+    const sentId = text.trim() ? await this.sendMessage(ctx, text, journal) : null;
+    return sentId ?? state.messageId;
+  }
+
+  /** The answer in the live messages, which nothing was posted under. The id of the last. */
+  private async answerInPlace(ctx: Context, state: StreamState, text: string, journal: Journal): Promise<number | null> {
+    const { chatId } = state;
+    let lastMessageId: number | null = state.messageId;
+    if (!journal.get('refused')) {
+      let parts = formatMarkdown(text, config.MAX_MESSAGE_LENGTH);
+      if (parts.length === 0) parts = [plain('Done.')];
+      try {
+        const ids = [state.messageId, ...state.overflowIds];
+        for (const [i, part] of parts.entries()) {
+          if (i < ids.length) {
+            await this.editLive(ctx, chatId, ids[i], part);
+            lastMessageId = ids[i];
+          } else {
+            lastMessageId = await journal.step(`rest/${i}`, async () => (await replyFormatted(ctx, part)).message_id);
+          }
+        }
+        await this.dropOverflow(ctx, state, parts.length - 1);
+        return lastMessageId;
+      } catch (error) {
+        console.error('[Stream] Final edit failed, sending the answer fresh:', error);
+        journal.set('refused', true);
+      }
+    }
+    await this.dropOverflow(ctx, state, 0);
+    try {
+      await ctx.api.deleteMessage(chatId, state.messageId);
+    } catch { /* ignore */ }
+    return this.sendMessage(ctx, text, journal);
+  }
+
   /**
    * Put a cancel/error banner where the status line was, under whatever of the
    * reply had been written, and tear down the per-turn streaming state.
    * `reason` is either an explicit banner string or the Error that ended the
    * turn; an Error whose `name` is `ClaudeApiError` gets a distinct banner so
    * users can tell a Claude Code API failure apart from a /cancel they initiated
-   * themselves.
+   * themselves, and so does a turn that ended with its claude.
    */
   async cancelStreaming(ctx: Context, reason: string | Error = '⚠️ Request cancelled'): Promise<void> {
     const banner = typeof reason === 'string'
       ? reason
       : isClaudeAuthError(reason?.message) || reason?.name === 'ClaudeNotLoggedInError'
         ? "🔑 Claude Code isn't logged in — turn aborted"
-        : (reason?.name === 'ClaudeApiError' ? '⚠️ Claude API error — turn aborted' : '⚠️ Request cancelled');
+        : reason instanceof TurnCutOffError
+          ? '⚠️ Interrupted'
+          : (reason?.name === 'ClaudeApiError' ? '⚠️ Claude API error — turn aborted' : '⚠️ Request cancelled');
 
     const keyInfo = getSessionKeyFromCtx(ctx);
     if (!keyInfo) return;
@@ -1274,11 +1351,9 @@ export class MessageSender {
       this.stopSpinnerAnimation(state);
       await this.endLiveEdits(state);
 
-      if (state.messageId) {
-        // Shown in full, unthrottled: this is the last edit the turn makes.
-        state.shown = [];
-        await this.showLive(ctx, state, this.liveMessages(state, plain(banner)));
-      }
+      // Shown in full, unthrottled: this is the last edit the turn makes.
+      state.shown = [];
+      await this.showLive(ctx, state, this.liveMessages(state, plain(banner)));
     }
 
     this.streamStates.delete(sessionKey);
@@ -1293,22 +1368,18 @@ export class MessageSender {
    * Telegram only notifies on new messages, not edits — so streaming mode
    * needs this to alert the user when a long task finishes.
    *
-   * Suppressed when at least one backgrounded-task completion message was
-   * already posted during this stream — that message is itself a new chat
-   * message, which triggers a notification on its own.
+   * Suppressed when anything was posted under the live message during the turn:
+   * the answer then went out as a new message below it, which triggers a
+   * notification on its own. The turn's `journal` still has that.
    */
-  async sendCompletionNotification(ctx: Context, elapsedMs: number): Promise<void> {
+  async sendCompletionNotification(ctx: Context, elapsedMs: number, journal: Journal = memoryJournal()): Promise<void> {
     if (!config.NOTIFICATION_ENABLED) return;
     if (elapsedMs < config.NOTIFICATION_THRESHOLD_SECONDS * 1000) return;
 
     const chatId = ctx.chat?.id;
     if (chatId !== undefined && !resolveVerbosityFlags(chatId).sendCompletionPing) return;
 
-    const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
-    if (sessionKey) {
-      const intervening = this.interveningPostsThisStream.get(sessionKey) ?? 0;
-      if (intervening > 0) return;
-    }
+    if ((journal.get<KeptLive>('live')?.posts ?? 0) > 0) return;
 
     try {
       const seconds = Math.round(elapsedMs / 1000);

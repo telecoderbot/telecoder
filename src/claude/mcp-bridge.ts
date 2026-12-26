@@ -180,9 +180,10 @@ registerIpcHandler('/mcp/ask_user', async (turn, body, signal, journal) => {
  */
 async function sayWhatLedUpToIt(turn: ActiveTurn, ctx: Context): Promise<void> {
   await beforePosting(turn);
-  if (turn.selfStarted) return;
+  const { journal } = turn.options;
+  if (turn.selfStarted || !journal) return;
   const { messageSender } = await import('../telegram/message-sender.js');
-  await flushTurnProse(turn.sessionKey, ctx, messageSender);
+  await flushTurnProse(turn.sessionKey, journal, ctx, messageSender);
 }
 
 /**

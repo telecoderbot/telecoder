@@ -1,3 +1,4 @@
+import type { Journal } from '../claude/journal.js';
 import type { SettingsScope } from '../utils/session-key.js';
 
 export type ProviderName = 'claude' | 'ccr';
@@ -50,6 +51,8 @@ export interface AgentResponse {
    * UI layer as an inline button on the response message.
    */
   nextPromptSuggestion?: string;
+  /** Where the turn's records begin in the session's log, for whoever reads the turn there again. */
+  logFrom?: number;
 }
 
 export interface ToolResultEvent {
@@ -106,6 +109,12 @@ export interface AgentOptions {
    */
   onEditDiff?: (event: EditDiffEvent) => void | Promise<void>;
   abortController?: AbortController;
+  /**
+   * The turn's journal: what it has done so far, on disk, so that a turn cut off
+   * by a restart is gone on with (claude/journal.ts). A turn without one ends with
+   * the bot.
+   */
+  journal?: Journal;
   model?: string;
   /** Telegram context passed through for MCP tools (Claude provider only) */
   telegramCtx?: unknown;

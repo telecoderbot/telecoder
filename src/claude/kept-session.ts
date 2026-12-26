@@ -31,8 +31,13 @@ export interface KeptSession {
   aliases: string[];
   /** See launchFingerprint. */
   launch: string;
-  /** The bot was in the middle of something at this claude's keyboard, which the next bot can't pick up. */
+  /** The bot was in the middle of something at this claude's keyboard. */
   busy: boolean;
+  /**
+   * That was a turn of the chat's, which the next bot goes on with: it is in the
+   * inbox (bot/inbox.ts). A build from before turns were kept doesn't have this.
+   */
+  inTurn?: boolean;
   /** Claude has no conversation yet: it was started ahead of the chat's first message. */
   idUnclaimed: boolean;
   awaitingResumeReplay: boolean;

@@ -7,7 +7,7 @@ const applyLevel = vi.fn();
 const listSessionKeys = vi.fn();
 const listSessionKeysForChat = vi.fn();
 const clearConversation = vi.fn();
-const isInFlight = vi.fn();
+const isProcessing = vi.fn();
 const runAfterTurn = vi.fn();
 
 vi.mock('../../src/providers/user-preferences.js', () => ({
@@ -20,8 +20,8 @@ vi.mock('../../src/providers/user-preferences.js', () => ({
 vi.mock('../../src/providers/claude-provider.js', () => ({
   getPtyProvider: () => ({ listSessionKeys, listSessionKeysForChat, clearConversation }),
 }));
-vi.mock('../../src/claude/in-flight-tracker.js', () => ({
-  isInFlight: (k: string) => isInFlight(k),
+vi.mock('../../src/claude/request-queue.js', () => ({
+  isProcessing: (k: string) => isProcessing(k),
   runAfterTurn: (k: string, fn: () => void) => runAfterTurn(k, fn),
 }));
 
@@ -31,7 +31,7 @@ describe('applySpawnSetting', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     values.clear();
-    isInFlight.mockReturnValue(false);
+    isProcessing.mockReturnValue(false);
     applyLevel.mockReturnValue([]);
   });
 
@@ -52,7 +52,7 @@ describe('applySpawnSetting', () => {
   it('switches a session mid-turn when its turn ends, not now', () => {
     listSessionKeysForChat.mockReturnValue(['42:1', '42:2']);
     values.set('42:1', 'fable').set('42:2', 'fable');
-    isInFlight.mockImplementation((k: string) => k === '42:2');
+    isProcessing.mockImplementation((k: string) => k === '42:2');
     applyLevel.mockImplementation(() => {
       values.set('42:1', 'opus').set('42:2', 'opus');
       return [];
@@ -70,7 +70,7 @@ describe('applySpawnSetting', () => {
 
   it('restarts the session it was typed in even mid-turn, as /model always has', () => {
     listSessionKeysForChat.mockReturnValue(['42:1']);
-    isInFlight.mockReturnValue(true);
+    isProcessing.mockReturnValue(true);
     applyLevel.mockImplementation(() => { values.set('42:1', 'opus'); return []; });
 
     expect(applySpawnSetting('42:1', 'model', 'opus', 'thread', '42:1').restarted).toEqual(['42:1']);

@@ -38,19 +38,21 @@ after 5, 15 and 60 seconds and then every five minutes, for as long as the outag
 
 Restarting a bot, or all of them, leaves Claude Code running. Each thread's `claude` runs
 in a process of its own beside the bots, the Claude host, and the restarted bot goes on
-with it: background tasks keep running, a self-paced `/loop` keeps its next wake-up,
-what Claude reports in the seconds without a bot arrives once it's back, and [a question it
-asked meanwhile](working-while-claude-works.md#when-claude-asks-you-something) stays open. Only a turn that
-is running ends with the bot, so `/botrebuild idle` waits for turns and not for background
-work. [Messages waiting behind that turn](working-while-claude-works.md#messages-that-have-to-wait)
-go to Claude once the bot is back. After an update or a change of settings that alters how `claude` is started, a
-thread gets a new `claude` with its next message, in the same conversation, once it has
-no background work.
+with it. A turn that is running carries on in the same live message, and its reply arrives
+as usual, also when Claude finished in the seconds without a bot. Background tasks keep
+running, a self-paced `/loop` keeps its next wake-up, and [a question Claude
+asked](working-while-claude-works.md#when-claude-asks-you-something) stays open.
+[Messages waiting behind the turn](working-while-claude-works.md#messages-that-have-to-wait)
+keep their place in line. The same goes for a bot that crashed. `/botrebuild idle` still
+waits for turns, though not for background work. After an update or a change of settings
+that alters how `claude` is started, a thread gets a new `claude` with its next message, in
+the same conversation, once it has no background work.
 
 Two things do end every `claude`: [restarting everything](#restarting-everything), and a
 crash of the Claude host, after which bots use it again from their next restart.
 `CLAUDE_HOST=off` runs each `claude` inside its bot, as for a bot that runs on its own:
-those end when the bot restarts, and conversations carry on with the next message.
+those end when the bot restarts, and conversations carry on with the next message. A turn
+that was running then is cut off, and the chat says so, with the prompt it was on.
 
 A bot can also create bots, so a new one for a project costs a tap rather than a
 BotFather chat. Turn on Bot Management Mode for one bot in [@BotFather](https://t.me/BotFather)'s

@@ -4,87 +4,167 @@
  * A turn can start with a typed message, a voice note, an upload, a tap on a
  * suggestion or on ↩️ Send it again, or a schedule. What starts it makes a
  * `TurnSpec` of it, and from there on they all run here, the same way.
+ *
+ * A turn can outlast the bot. Claude goes on working while the bot restarts
+ * (host/claude-host.ts), and the turn is in the inbox (inbox.ts) with a journal of
+ * what it has done so far (claude/journal.ts). The next bot runs it again from the
+ * top, and it comes by everything it did before without doing it a second time. So
+ * code in here, and in what it calls, does what mustn't happen twice in a step.
  */
 
-import type { Context } from 'grammy';
+import type { Api, Context } from 'grammy';
 import { turnErrorReply } from '../claude/claude-auth.js';
 import { unansweredDialogNotice } from '../claude/dialog-left-open.js';
+import { scoped, type Journal } from '../claude/journal.js';
 import { guardSpawn } from '../claude/memory-guard.js';
-import { queueRequest, setAbortController } from '../claude/request-queue.js';
+import { markTurnEnd } from '../claude/monitor-relay.js';
+import { cancelRequest, queueRequest, setAbortController } from '../claude/request-queue.js';
+import { turnWithClaude } from '../claude/sent-turn.js';
+import { sessionManager } from '../claude/session-manager.js';
+import { TurnCutOffError } from '../claude/turn-cut-off.js';
 import { isUndelivered } from '../claude/undelivered.js';
 import { sendToAgent } from '../providers/provider-router.js';
+import type { AgentResponse } from '../providers/types.js';
 import { messageSender } from '../telegram/message-sender.js';
+import { sendParts } from '../telegram/send.js';
+import { taskListDisplay } from '../telegram/task-list.js';
 import { turnCallbacks } from '../telegram/turn-callbacks.js';
-import type { SessionKey } from '../utils/session-key.js';
+import { unlessClosing } from '../utils/closing.js';
+import { sanitizeError } from '../utils/sanitize.js';
+import { parseSessionKey, type SessionKey } from '../utils/session-key.js';
 import { closeTurn, relayCatchUpIfMissed } from './handlers/message/turn-notify.js';
 import { resendKeyboard, type ResendKeyboard } from './handlers/resend.js';
-import { itemOf, noteOn } from './inbox.js';
+import { itemOf, journalOfTurn, keep, noteOn, settle, type InboxItem, type StoredTurn } from './inbox.js';
 
-export interface TurnSpec {
-  /** What Claude is sent. An upload's files are in it by the paths they were saved at, which is what attaches an image. */
-  prompt: string;
-  /** What started the turn, for the log. */
-  label: string;
-  /** The images among those files. A resend has to find them still there. */
-  imagePaths?: string[];
-  /** Started by a schedule, so nobody may be there to answer or to tap anything. */
-  scheduled?: boolean;
-}
+/** What a turn is made of, by whoever starts it. */
+export type TurnSpec = Omit<StoredTurn, 'done'>;
+
+/** Told once a turn from before a restart is back where it was. */
+const backWatchers = new WeakMap<InboxItem, () => void>();
+/** The chats that hear their turn was cut off, since the bot started. */
+const cutOff = new Map<SessionKey, Promise<void>>();
 
 /**
  * Run a turn, behind any other in its session, and say in the chat what went
  * wrong if it fails. Resolves once it's over, to the error if there was one.
- *
- * "Queue cleared" is how a turn that was still waiting ends on /cancel, which
- * has said so itself.
  */
 export async function startTurn(ctx: Context, sessionKey: SessionKey, spec: TurnSpec): Promise<Error | undefined> {
+  const turn: StoredTurn = { ...spec, done: {} };
+  // A tap has left the inbox by now, and a schedule never was in it.
+  const waiting = itemOf(ctx.update);
+  if (waiting) noteOn(waiting, { turn });
+  const item = waiting ?? keep(sessionKey, ctx.update, { turn });
   try {
-    await queueRequest(sessionKey, spec.scheduled ? `[scheduled] ${spec.prompt}` : spec.prompt, async () => {
-      // From here the turn is what's left of it, and it no longer waits for one.
-      noteOn(itemOf(ctx.update), { started: true });
-      await runTurn(ctx, sessionKey, spec);
-    });
-    return undefined;
-  } catch (err) {
-    const error = err instanceof Error ? err : new Error(String(err));
-    if (error.message === 'Queue cleared') return undefined;
-    await reportFailure(ctx, sessionKey, spec, error);
-    return error;
+    return await carryOut(ctx, item, turn);
+  } finally {
+    // A message leaves the inbox with whoever put it in.
+    if (!waiting) settle(item);
   }
 }
 
-async function runTurn(ctx: Context, sessionKey: SessionKey, spec: TurnSpec): Promise<void> {
-  const { prompt, scheduled = false } = spec;
-  if (!scheduled && !await passesGuard(ctx, sessionKey, spec)) return;
-  const startedAt = Date.now();
+/** Resolves once the turn `item` became is back where it was before the restart, or over. */
+export function whenBack(item: InboxItem): Promise<void> {
+  return new Promise((resolve) => { backWatchers.set(item, resolve); });
+}
+
+/**
+ * Whether this chat has heard since the bot started that its turn was cut off,
+ * with the prompt and the task list. It has by the time this resolves.
+ */
+export async function wasCutOff(sessionKey: SessionKey): Promise<boolean> {
+  const told = cutOff.get(sessionKey);
+  await told;
+  return told !== undefined;
+}
+
+/**
+ * End a turn from before a restart without going on with it. What it left in the
+ * chat stops looking like a turn that runs, and if Claude had its prompt, the chat
+ * hears that it was cut off.
+ */
+export async function giveUp(ctx: Context, item: InboxItem, turn: StoredTurn): Promise<void> {
+  const journal = journalOfTurn(item, turn);
+  if (messageSender.hasAnswer(journal)) return;
+  if (messageSender.hasLive(journal)) {
+    await messageSender.startStreaming(ctx, turn.prompt, journal);
+    await messageSender.cancelStreaming(ctx, new TurnCutOffError());
+  }
+  if (!turnWithClaude(journal)) return;
+  const told = reportCutOff(ctx, item.sessionKey, turn);
+  cutOff.set(item.sessionKey, told);
+  await told;
+}
+
+/** Run the turn an item became, from where it was. */
+export async function carryOut(ctx: Context, item: InboxItem, turn: StoredTurn): Promise<Error | undefined> {
+  const { sessionKey } = item;
+  const journal = journalOfTurn(item, turn, () => backWatchers.get(item)?.());
+  try {
+    await queueRequest(sessionKey, async () => {
+      // From here the message is the turn, and it no longer waits for one.
+      noteOn(item, { started: true });
+      await runTurn(ctx, sessionKey, turn, journal);
+    });
+    return undefined;
+  } catch (err) {
+    // The next bot goes on with it, which beats an error that came of this one going away.
+    await unlessClosing();
+    const error = err instanceof Error ? err : new Error(String(err));
+    // How a turn that was still waiting ends on /cancel, which has said so itself.
+    if (error.message === 'Queue cleared') return undefined;
+    const told = journal.step('failure', () => reportFailure(ctx, sessionKey, turn, error));
+    // At once, since whoever waits for the turn to be back asks right after.
+    if (error instanceof TurnCutOffError) cutOff.set(sessionKey, told);
+    await told;
+    return error;
+  } finally {
+    backWatchers.get(item)?.();
+  }
+}
+
+async function runTurn(ctx: Context, sessionKey: SessionKey, turn: StoredTurn, journal: Journal): Promise<void> {
+  const { prompt, scheduled = false } = turn;
+  if (!scheduled && !await passesGuard(ctx, sessionKey, turn, journal)) return;
+  const startedAt = await journal.step('started', () => Date.now());
 
   // The prompt is shown again at the bottom of the action log, which pushes the
   // message it came in off screen.
-  await messageSender.startStreaming(ctx, prompt);
+  await messageSender.startStreaming(ctx, prompt, journal);
   // Before the provider is called, so /cancel can always reach the turn.
   const abortController = new AbortController();
   setAbortController(sessionKey, abortController);
+  if (journal.get('cancelled')) await cancelRequest(sessionKey);
+  else abortController.signal.addEventListener('abort', () => journal.set('cancelled', true));
 
   try {
-    const response = await sendToAgent(sessionKey, prompt, {
-      ...turnCallbacks(ctx, sessionKey),
-      abortController,
-      telegramCtx: ctx,
+    let response = journal.get<AgentResponse>('response');
+    if (!response) {
+      response = await sendToAgent(sessionKey, prompt, {
+        ...turnCallbacks(ctx, sessionKey),
+        abortController,
+        journal,
+        telegramCtx: ctx,
+      });
+      journal.set('response', response);
+    }
+    const reply = response;
+    await messageSender.finishStreaming(ctx, reply.text, {
+      nextPromptSuggestion: scheduled ? undefined : reply.nextPromptSuggestion,
     });
-    await messageSender.finishStreaming(ctx, response.text, {
-      nextPromptSuggestion: scheduled ? undefined : response.nextPromptSuggestion,
-    });
-    await relayCatchUpIfMissed(ctx, sessionKey, response);
+    await journal.step('caught-up', () => relayCatchUpIfMissed(ctx, sessionKey, reply));
     // Editing the live message notifies nobody, so a turn that took long says it's done.
-    await messageSender.sendCompletionNotification(ctx, Date.now() - startedAt);
+    await journal.step('pinged', () => messageSender.sendCompletionNotification(ctx, Date.now() - startedAt, journal));
     // The short form for a schedule: it can fire every minute, and the whole
     // block under each fire would outweigh the result it closes.
-    await closeTurn(ctx, sessionKey, response, prompt, { brief: scheduled });
+    await journal.step('closed', () => closeTurn(ctx, sessionKey, reply, prompt, { brief: scheduled }));
   } catch (error) {
+    await unlessClosing();
     // Or the spinner would go on for ever.
     await messageSender.cancelStreaming(ctx, error as Error);
     throw error;
+  } finally {
+    // What claude says from here on is no part of this turn, and is posted as it comes.
+    markTurnEnd(sessionKey);
   }
 }
 
@@ -100,10 +180,12 @@ function resendButton(ctx: Context, sessionKey: SessionKey, spec: TurnSpec, dele
  * to a running claude passes straight through. One the guard drops gets a button
  * that sends it again, so nobody has to retype it.
  */
-async function passesGuard(ctx: Context, sessionKey: SessionKey, spec: TurnSpec): Promise<boolean> {
-  const guard = await guardSpawn(ctx, sessionKey);
+async function passesGuard(ctx: Context, sessionKey: SessionKey, spec: TurnSpec, journal: Journal): Promise<boolean> {
+  const guard = await journal.wait('guard', () => guardSpawn(ctx, sessionKey, scoped(journal, 'guard')));
   if (guard.proceed) return true;
-  await ctx.reply(guard.message, { reply_markup: resendButton(ctx, sessionKey, spec, true) });
+  await journal.step('dropped', async () => {
+    await ctx.reply(guard.message, { reply_markup: resendButton(ctx, sessionKey, spec, true) });
+  });
   return false;
 }
 
@@ -113,6 +195,7 @@ async function passesGuard(ctx: Context, sessionKey: SessionKey, spec: TurnSpec)
  * its own again the next time.
  */
 async function reportFailure(ctx: Context, sessionKey: SessionKey, spec: TurnSpec, error: Error): Promise<void> {
+  if (error instanceof TurnCutOffError) return reportCutOff(ctx, sessionKey, spec);
   const offer = isUndelivered(error) && !spec.scheduled
     ? { reply_markup: resendButton(ctx, sessionKey, spec) }
     : undefined;
@@ -128,4 +211,29 @@ async function reportFailure(ctx: Context, sessionKey: SessionKey, spec: TurnSpe
   // An auth failure gets a reply saying how to sign in rather than the
   // CLI's own "Please run /login", which nobody can do from a phone.
   await ctx.reply(turnErrorReply(error), offer);
+}
+
+function reportCutOff(ctx: Context, sessionKey: SessionKey, { prompt, label }: TurnSpec): Promise<void> {
+  console.warn(`[${label}] ${sessionKey}: the turn from before the restart was cut off`);
+  return tellCutOff(ctx.api, sessionKey, prompt);
+}
+
+/**
+ * Tell a chat that a turn of its ended halfway, because the bot or its claude did.
+ * The prompt comes along, since what was asked may be a long way up by now, and so
+ * does the task list.
+ */
+export async function tellCutOff(api: Api, sessionKey: SessionKey, prompt: string): Promise<void> {
+  const { chatId, threadId } = parseSessionKey(sessionKey);
+  const inThread = threadId !== undefined ? { message_thread_id: threadId } : {};
+  try {
+    await api.sendMessage(chatId, '⚠️ I was interrupted while running a task. The last action may not have completed.', inThread);
+    if (prompt) {
+      await api.sendMessage(chatId, '📝 Last prompt:', inThread);
+      await sendParts(api, chatId, prompt, inThread);
+    }
+  } catch (err) {
+    console.error(`[Turns] ${sessionKey}: could not say that its turn was cut off:`, sanitizeError(err));
+  }
+  await taskListDisplay.showRestored(api, sessionKey, sessionManager.getSession(sessionKey)?.claudeSessionId);
 }

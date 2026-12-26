@@ -12,7 +12,7 @@
  */
 
 import { getPtyProvider } from './claude-provider.js';
-import { isInFlight, runAfterTurn } from '../claude/in-flight-tracker.js';
+import { isProcessing, runAfterTurn } from '../claude/request-queue.js';
 import { userPreferences, type SpawnSetting, type SettingLevel } from './user-preferences.js';
 import { scopeChatId, type SettingsScope } from '../utils/session-key.js';
 
@@ -51,7 +51,7 @@ export function applySpawnSetting(
   const busy: string[] = [];
   for (const k of live) {
     if (read(k, field) === before.get(k)) continue;
-    if (k !== current && isInFlight(k)) {
+    if (k !== current && isProcessing(k)) {
       busy.push(k);
       runAfterTurn(k, () => pty.clearConversation(k));
       continue;

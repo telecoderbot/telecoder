@@ -244,21 +244,38 @@ describe('a Bash call the user moves to the background with /ctrlb', () => {
 
   it('is dated from when the call started, which its PreToolUse hook noted', async () => {
     seedLog();
-    const turn: Record<string, unknown> & { toolStartedAt?: Map<string, number> } = { sessionKey: KEY, options: {} };
+    const started: string[] = [];
+    const turn = {
+      sessionKey: KEY,
+      options: {},
+      onToolStart: (id: string) => { started.push(id); return true; },
+      // A minute and a half in the foreground before the key was pressed.
+      onToolEnd: () => Date.now() - 90_000,
+    };
     const pre = fake.hooks.get('/hook/preToolUse');
     if (!pre) throw new Error('the provider registered no /hook/preToolUse handler');
     await pre(turn, { session_id: SESSION_ID, tool_name: 'Bash', tool_input: SMOKE_TEST, tool_use_id: 'toolu_13' });
-    expect(turn.toolStartedAt?.has('toolu_13')).toBe(true);
+    expect(started).toEqual(['toolu_13']);
 
-    // A minute and a half in the foreground before the key was pressed.
-    turn.toolStartedAt?.set('toolu_13', Date.now() - 90_000);
     postToolUse('toolu_13', SMOKE_TEST, MOVED_BY_USER, 'Bash', turn);
 
     const [task] = taskTracker.getTasks(KEY);
     expect(task).toMatchObject({ id: 'toolu_13', taskType: 'local_bash' });
     expect(Date.now() - task.startedAt).toBeGreaterThanOrEqual(90_000);
-    // Noted for the length of the call only.
-    expect(turn.toolStartedAt?.size).toBe(0);
+  });
+
+  it("isn't noted twice when the call comes in again after a restart", async () => {
+    seedLog();
+    const shown = vi.fn();
+    const pre = fake.hooks.get('/hook/preToolUse')!;
+    await pre(
+      { sessionKey: KEY, options: { onToolStart: shown }, onToolStart: () => false },
+      { session_id: SESSION_ID, tool_name: 'Bash', tool_input: { ...SMOKE_TEST, run_in_background: true }, tool_use_id: 'toolu_15' },
+    );
+    await Promise.resolve();
+
+    expect(shown).not.toHaveBeenCalled();
+    expect(taskTracker.getTasks(KEY)).toEqual([]);
   });
 
   it('counts from now when nothing noted the start', () => {

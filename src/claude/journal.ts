@@ -50,6 +50,21 @@ let underWay = 0;
 let onAllDone: (() => void)[] = [];
 
 /**
+ * Do something that has to be finished once it has begun, such as posting a
+ * message and noting its id. It doesn't begin any more when the bot is on its way
+ * out, and gets a moment to end when it had. A step is this, with a result to keep.
+ */
+export async function uninterrupted<T>(run: () => Promise<T> | T): Promise<T> {
+  await unlessClosing();
+  underWay++;
+  try {
+    return await run();
+  } finally {
+    if (--underWay === 0) for (const done of onAllDone.splice(0)) done();
+  }
+}
+
+/**
  * A journal in `entries`, with `save` to call when they change. `caughtUp` is
  * called when the code gets to something it hadn't done before, or waits again.
  */
@@ -66,15 +81,11 @@ export function journalIn(entries: JournalEntries, save: () => void, caughtUp: (
       const before = entries[name];
       if (before) return before.v as T;
       caughtUp();
-      await unlessClosing();
-      underWay++;
-      try {
+      return uninterrupted(async () => {
         const result = await run();
         set(name, result);
         return result;
-      } finally {
-        if (--underWay === 0) for (const done of onAllDone.splice(0)) done();
-      }
+      });
     },
     async wait<T>(name: string, run: () => Promise<T>): Promise<T> {
       const before = entries[name];
@@ -105,7 +116,7 @@ export function scoped(journal: Journal, scope: string): Journal {
   };
 }
 
-/** Resolves once no step is under way, or after `maxMs`. */
+/** Resolves once nothing that has to be finished is under way, or after `maxMs`. */
 export function whenStepsDone(maxMs: number): Promise<void> {
   if (underWay === 0) return Promise.resolve();
   return new Promise((resolve) => {

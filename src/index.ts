@@ -36,6 +36,9 @@ import { syncBotNameOnStartup } from './telegram/botname-settings.js';
 import { autoResumeAfterReload } from './startup/auto-resume.js';
 import { autoContinueOnStartup } from './startup/auto-continue.js';
 import { adoptRunningClaudes } from './startup/adopt-claudes.js';
+import { carryOnTurns } from './startup/carry-on-turns.js';
+import { takeRequests } from './claude/pty-backend.js';
+import { actionLogger } from './telegram/action-logger.js';
 import { settleOpenQuestions } from './startup/open-questions.js';
 import { notifyInterruptedSessions, notifyRestartComplete } from './startup/notices.js';
 import { settleWaitingMarks } from './telegram/waiting-mark.js';
@@ -244,7 +247,6 @@ async function main() {
   // Before any update comes in: a message would start a second claude on a
   // conversation that already has one.
   await adoptRunningClaudes(bot.api);
-  await settleOpenQuestions(bot.api);
 
   // Every other chat used within the past week carries straight on in its
   // conversation, without a word.
@@ -258,14 +260,23 @@ async function main() {
   // second on top.
   const notified = new Set<string>();
 
-  // Tell the chats whose turn was cut off. Before anything can start a new one,
-  // which would be taken for cut off as well, and whose reply the notice would
-  // otherwise land in the middle of.
+  // The chats whose turn was cut off by a build that couldn't go on with one hear
+  // so first, ahead of the reply to anything that was waiting.
   try {
     await notifyInterruptedSessions(bot, notified);
   } catch (err) {
     console.error('[InFlight] Failed:', err);
   }
+
+  // Then go on with the turns that were under way, and once they are back where
+  // they were, take what their claudes asked meanwhile.
+  try {
+    await carryOnTurns(bot, notified);
+  } catch (err) {
+    console.error('[Turns] Failed to go on with the turns from before the restart:', err);
+  }
+  takeRequests();
+  await settleOpenQuestions(bot.api);
 
   // Then go on with the messages that were waiting when the bot went down, so
   // they are in line ahead of anything new.
@@ -425,7 +436,7 @@ async function main() {
     // to the exit, one goes on for as long as it takes to notice, while the bot
     // that replaces this one may already have resumed its conversation in
     // another.
-    await Promise.all([leaveWaiting(), runner.stop(), getPtyProvider().shutdown()]);
+    await Promise.all([leaveWaiting(), actionLogger.collapseEnded(), runner.stop(), getPtyProvider().shutdown()]);
     stopWatchServer();
     process.exit(exitCode());
   };

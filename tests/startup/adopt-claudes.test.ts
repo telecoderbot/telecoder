@@ -1,15 +1,23 @@
 /**
  * What a bot does at startup with the claudes that kept running without it:
- * goes on with those it can, and ends the rest. The provider is the real one,
- * the Claude host a stand-in that only remembers what it was told to keep.
+ * goes on with those it can, and ends the rest. The provider and the inbox are the
+ * real ones, the Claude host a stand-in that only remembers what it was told to keep.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'fs';
 import * as os from 'os';
 import type { Api } from 'grammy';
 import type { KeptSession } from '../../src/claude/kept-session.js';
 
+// Every bot in here loads its modules afresh, which on a busy machine takes a while.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+
 const fake = vi.hoisted(() => {
   process.env.CLAUDE_BIN = '/bin/true';
+  // Before any import: the state directories are resolved as modules load.
+  const nodePath = process.getBuiltinModule('path');
+  process.env.TELECODER_TEST_HOME = process.getBuiltinModule('fs')
+    .mkdtempSync(nodePath.join(process.getBuiltinModule('os').tmpdir(), 'telecoder-adopt-'));
   class FakePty {
     killed = false;
     meta: unknown;
@@ -28,10 +36,14 @@ const fake = vi.hoisted(() => {
   };
 });
 
+vi.mock('os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('os')>();
+  return { ...actual, default: actual, homedir: () => process.env.TELECODER_TEST_HOME ?? actual.homedir() };
+});
+
 vi.mock('../../src/claude/pty-backend.js', () => ({
   claudesOutliveRestart: () => fake.hosted,
   runningClaudes: () => fake.running.splice(0),
-  takeRequests: () => { fake.calls.push('takeRequests'); },
   leaveClaudeHost: async () => { fake.calls.push('leave'); },
   keepWithClaude: (pty: { meta: unknown }, meta: unknown) => { pty.meta = JSON.parse(JSON.stringify(meta)); },
   spawnPty: () => {
@@ -52,7 +64,10 @@ vi.mock('../../src/claude/session-manager.js', () => ({
 }));
 
 type Internals = {
-  _getOrCreateSession(key: string, options?: Record<string, unknown>): { term: InstanceType<typeof fake.FakePty>; inTurn: boolean };
+  _getOrCreateSession(key: string, options?: Record<string, unknown>): {
+    term: InstanceType<typeof fake.FakePty>; turn: unknown; btwOpen: boolean;
+  };
+  adopt(...args: unknown[]): Promise<void>;
   hasLiveSession(key: string): boolean;
   getSessionPid(key: string): number | undefined;
   shutdown(): Promise<void>;
@@ -61,13 +76,19 @@ type Internals = {
 const cwd = os.tmpdir();
 const KEY = '1'; // a user the test env allows
 
-/** A bot that has just started: its modules afresh. */
-async function bot() {
+/** A bot that has just started: its modules afresh, and in its inbox the turns that were `under way`. */
+async function bot(underWay: { tries?: number }[] = []) {
   vi.resetModules();
   // The host's hook server, at the address it keeps for this bot.
   (await import('../../src/claude/ipc-server.js')).setIpcAddress(45678, 'token');
   const { getPtyProvider } = await import('../../src/providers/claude-provider.js');
   const { adoptRunningClaudes } = await import('../../src/startup/adopt-claudes.js');
+  const inbox = await import('../../src/bot/inbox.js');
+  for (const [i, { tries }] of underWay.entries()) {
+    const message = { message_id: 100 + i, date: 0, chat: { id: Number(KEY), type: 'private', first_name: 'u' }, text: 'go on' };
+    const turn = { prompt: 'go on', label: 'Message', done: {} };
+    inbox.keep(KEY, { update_id: i, message } as never, { turn, started: true, tries });
+  }
   return { provider: getPtyProvider() as unknown as Internals, adopt: () => adoptRunningClaudes({} as Api) };
 }
 
@@ -81,6 +102,11 @@ async function leftRunning(edit: (kept: KeptSession) => void = () => {}) {
   fake.running = [{ pty, meta: kept, screen: 'screen' }];
   return pty;
 }
+
+afterAll(() => {
+  fs.rmSync(process.env.TELECODER_TEST_HOME!, { recursive: true, force: true });
+  delete process.env.TELECODER_TEST_HOME;
+});
 
 beforeEach(() => {
   fake.hosted = true;
@@ -99,11 +125,31 @@ describe('a claude that kept running', () => {
     expect(provider.getSessionPid(KEY)).toBe(pty.pid);
     expect(provider._getOrCreateSession(KEY).term).toBe(pty);
     expect(fake.spawned).toHaveLength(1);
-    expect(fake.calls.at(-1)).toBe('takeRequests');
+  });
+
+  it.each<[string, { tries?: number }[], boolean]>([
+    ['goes on', [{ tries: 1 }], true],
+    ["isn't there any more, so that the rest is claude's own", [], false],
+  ])('is taken over in the middle of a turn, which %s', async (_what, underWay, goesOn) => {
+    const pty = await leftRunning((k) => { k.busy = true; k.inTurn = true; });
+    const { provider, adopt } = await bot(underWay);
+    const adopted = vi.spyOn(provider, 'adopt');
+    await adopt();
+    expect(pty.killed).toBe(false);
+    expect(provider.getSessionPid(KEY)).toBe(pty.pid);
+    expect(adopted.mock.calls[0]!.at(-1)).toBe(goesOn);
+  });
+
+  it('is ended when every bot crashed on its turn', async () => {
+    const pty = await leftRunning((k) => { k.busy = true; k.inTurn = true; });
+    const { adopt } = await bot([{ tries: 3 }]);
+    await adopt();
+    expect(pty.killed).toBe(true);
   });
 
   it.each<[string, (kept: KeptSession) => void]>([
-    ['was in the middle of a turn', (k) => { k.busy = true; }],
+    ['had something else than a turn done at its keyboard', (k) => { k.busy = true; k.inTurn = false; }],
+    ['was in the middle of a turn that ended with its bot', (k) => { k.busy = true; delete k.inTurn; }],
     ['nothing was said to yet', (k) => { k.idUnclaimed = true; }],
     ['another build kept', (k) => { k.version = 999; }],
     ['is in another conversation than its chat', (k) => { k.claudeSessionId = 'other'; }],
@@ -115,7 +161,6 @@ describe('a claude that kept running', () => {
     await adopt();
     expect(pty.killed).toBe(true);
     expect(provider.hasLiveSession(KEY)).toBe(false);
-    expect(fake.calls.at(-1)).toBe('takeRequests');
   });
 
   it('is replaced at the next message when this bot would start it differently', async () => {
@@ -148,10 +193,20 @@ describe('a claude that kept running', () => {
 });
 
 describe('a bot shutting down', () => {
-  it('ends a claude in the middle of a turn and leaves the host', async () => {
+  it('leaves a claude in the middle of a turn running, for the next bot to go on with', async () => {
     const { provider } = await bot();
     const session = provider._getOrCreateSession(KEY);
-    session.inTurn = true;
+    session.turn = {};
+    await provider.shutdown();
+    expect(session.term.killed).toBe(false);
+    expect(session.term.meta).toMatchObject({ busy: true, inTurn: true });
+    expect(fake.calls).toEqual(['leave']);
+  });
+
+  it('ends one it is doing something else at', async () => {
+    const { provider } = await bot();
+    const session = provider._getOrCreateSession(KEY);
+    session.btwOpen = true;
     await provider.shutdown();
     expect(session.term.killed).toBe(true);
     expect(fake.calls).toEqual(['leave']);

@@ -4,17 +4,16 @@ import { Bot, type Context, type MiddlewareFn } from 'grammy';
 import type { UserFromGetMe } from 'grammy/types';
 import type { MessageEntity } from 'grammy/types';
 import { autoRetry } from '@grammyjs/auto-retry';
-import { sequentialize } from '@grammyjs/runner';
 import { telegramClientOptions, telegramProxyUrl } from '../telegram/client-options.js';
 import { redactSecrets } from '../utils/sanitize.js';
 import { BOT_ID, config } from '../config.js';
-import { buildSessionKey } from '../utils/session-key.js';
 import { initInbox, itemOf, keepUntilHandled, settle } from './inbox.js';
 import { initOpenRequests } from '../claude/open-requests.js';
 import { authMiddleware } from './middleware/auth.middleware.js';
 import { adminOnly, adminOrApproverOnly } from './middleware/admin-only.js';
 import {
   trackQueuedMessage,
+  waitInLine,
   holdQueuedMessage,
   handleQueuedCallback,
   handleEditedMessage,
@@ -147,8 +146,6 @@ const takenOn: MiddlewareFn<Context> = (ctx, next) => {
   return next();
 };
 
-// Resolve sequentialize constraint: same-chat updates are ordered,
-// but /cancel is registered BEFORE this middleware so it bypasses it.
 async function handleAskUserCallback(ctx: Context): Promise<void> {
   const data = ctx.callbackQuery?.data;
   if (!data) return;
@@ -253,16 +250,6 @@ async function handleAskUserCallback(ctx: Context): Promise<void> {
   } catch {
     // Non-fatal — the in-place footer above already recorded the choice.
   }
-}
-
-function getSequentializeKey(ctx: Context): string | undefined {
-  const chatId = ctx.chat?.id;
-  if (!chatId) return undefined;
-  const msg = (ctx.message ?? ctx.callbackQuery?.message) as
-    | { is_topic_message?: boolean; message_thread_id?: number }
-    | undefined;
-  const threadId = msg?.is_topic_message ? msg.message_thread_id : undefined;
-  return buildSessionKey(chatId, threadId);
 }
 
 /**
@@ -588,7 +575,7 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // of it tell the sender so and let them take the message back. They have to
   // stay wrapped around it: see middleware/queued-messages.ts.
   bot.use(trackQueuedMessage);
-  bot.use(sequentialize(getSequentializeKey));
+  bot.use(waitInLine);
   bot.use(holdQueuedMessage);
 
   // Bot command handlers (sequentialized per chat)

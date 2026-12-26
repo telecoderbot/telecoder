@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
+import { memoryJournal } from '../../src/claude/journal.js';
 import {
   recordDeliveredProse,
-  getDeliveredProse,
-  clearDeliveredProse,
+  deliveredProse,
   stripDeliveredPrefix,
   splitDelivered,
 } from '../../src/claude/turn-prose.js';
@@ -68,33 +68,25 @@ describe('splitDelivered', () => {
   });
 });
 
-describe('delivered-prose registry', () => {
-  beforeEach(() => {
-    clearDeliveredProse('sess-1');
-    clearDeliveredProse('sess-2');
+describe('the prose a turn has delivered', () => {
+  it('starts empty, and is the full run of what was sent last', () => {
+    const journal = memoryJournal();
+    expect(deliveredProse(journal)).toBeUndefined();
+    recordDeliveredProse(journal, 'first chunk');
+    expect(deliveredProse(journal)).toBe('first chunk');
+    recordDeliveredProse(journal, 'first chunk\n\nsecond chunk');
+    expect(deliveredProse(journal)).toBe('first chunk\n\nsecond chunk');
   });
 
-  it('starts empty and records the high-water mark', () => {
-    expect(getDeliveredProse('sess-1')).toBeUndefined();
-    recordDeliveredProse('sess-1', 'first chunk');
-    expect(getDeliveredProse('sess-1')).toBe('first chunk');
-    recordDeliveredProse('sess-1', 'first chunk\n\nsecond chunk');
-    expect(getDeliveredProse('sess-1')).toBe('first chunk\n\nsecond chunk');
-  });
-
-  it('keeps sessions independent', () => {
-    recordDeliveredProse('sess-1', 'one');
-    expect(getDeliveredProse('sess-2')).toBeUndefined();
+  it("is each turn's own", () => {
+    recordDeliveredProse(memoryJournal(), 'one');
+    expect(deliveredProse(memoryJournal())).toBeUndefined();
   });
 
   it('ignores an empty record so a blank flush cannot mask real prose', () => {
-    recordDeliveredProse('sess-1', '');
-    expect(getDeliveredProse('sess-1')).toBeUndefined();
-  });
-
-  it('clears so the next turn starts fresh', () => {
-    recordDeliveredProse('sess-1', 'one');
-    clearDeliveredProse('sess-1');
-    expect(getDeliveredProse('sess-1')).toBeUndefined();
+    const journal = memoryJournal();
+    recordDeliveredProse(journal, 'one');
+    recordDeliveredProse(journal, '');
+    expect(deliveredProse(journal)).toBe('one');
   });
 });

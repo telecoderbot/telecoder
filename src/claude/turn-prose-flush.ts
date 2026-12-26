@@ -16,13 +16,16 @@
  */
 
 import type { Context } from 'grammy';
+import { uninterrupted, type Journal } from './journal.js';
 import { sessionManager } from './session-manager.js';
 import { readLastAssistantTurnText } from './session-jsonl.js';
-import { getDeliveredProse, recordDeliveredProse, stripDeliveredPrefix } from './turn-prose.js';
+import { deliveredProse, recordDeliveredProse, stripDeliveredPrefix } from './turn-prose.js';
 import type { RelayHooks } from './modal-relay.js';
 
+/** `journal` is the turn's. */
 export async function flushTurnProse(
   sessionKey: string,
+  journal: Journal,
   ctx: Context,
   messageSender: { sendMessage(ctx: Context, text: string): Promise<number | null> },
 ): Promise<void> {
@@ -33,11 +36,13 @@ export async function flushTurnProse(
     const soFar = readLastAssistantTurnText(botSession.workingDirectory, botSession.claudeSessionId);
     if (!soFar) return;
 
-    const fresh = stripDeliveredPrefix(soFar, getDeliveredProse(sessionKey)).trim();
+    const fresh = stripDeliveredPrefix(soFar, deliveredProse(journal)).trim();
     if (!fresh) return;
 
-    await messageSender.sendMessage(ctx, fresh);
-    recordDeliveredProse(sessionKey, soFar);
+    await uninterrupted(async () => {
+      await messageSender.sendMessage(ctx, fresh);
+      recordDeliveredProse(journal, soFar);
+    });
   } catch (err) {
     console.debug('[TurnProse] Prose flush skipped:', err instanceof Error ? err.message : err);
   }
@@ -69,14 +74,16 @@ export interface DialogChat {
  */
 export function dialogHooks(opts: {
   sessionKey: string;
+  /** The turn's. */
+  journal: Journal;
   ctx: Context;
   flushes: () => boolean;
   chat: () => Promise<DialogChat>;
 }): RelayHooks {
-  const { sessionKey, ctx } = opts;
+  const { sessionKey, journal, ctx } = opts;
   return {
     beforePost: async () => {
-      if (opts.flushes()) await flushTurnProse(sessionKey, ctx, await opts.chat());
+      if (opts.flushes()) await flushTurnProse(sessionKey, journal, ctx, await opts.chat());
     },
     posted: async () => (await opts.chat()).noteQuestionPosted(ctx, sessionKey),
     settled: async () => (await opts.chat()).noteQuestionAnswered(ctx, sessionKey),

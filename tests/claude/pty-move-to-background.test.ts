@@ -164,7 +164,7 @@ describe('the offer reaching the status line', () => {
   it('is passed on when it appears and when it goes, once each', async () => {
     const { session, internals } = await makeProvider(THINKING);
     const told: boolean[] = [];
-    session.onBackgroundHint = (offered) => { told.push(offered); };
+    session.turn = { options: { onBackgroundHint: (offered) => { told.push(offered); } }, tip: null, backgroundHint: false };
 
     internals._onData(session, '');
     expect(told).toEqual([]);

@@ -102,11 +102,12 @@ describe('pty prewarm', () => {
 
   it('leaves a chat that already has a claude alone', () => {
     const provider = make();
-    const progress = () => {};
-    const live = provider._getOrCreateSession(KEY, { onProgress: progress }) as unknown as { onProgress?: unknown };
+    const live = provider._getOrCreateSession(KEY) as unknown as { turn: unknown };
+    const turn = {};
+    live.turn = turn;
     expect(provider.prewarm(KEY)).toBe(false);
     expect(fake.spawns).toHaveLength(1);
-    expect(live.onProgress).toBe(progress);
+    expect(live.turn).toBe(turn);
   });
 
   it('resumes the conversation the chat is in, with nothing new to record', () => {

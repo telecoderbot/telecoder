@@ -11,10 +11,16 @@ reasoning — the commit bodies are the long form, this is the index.
   (`instances.json`), each `claude` now runs in a process beside the bots, the
   Claude host. A restarted bot goes on with the ones that are running:
   background tasks, shell commands and a self-paced `/loop` survive it, and
-  what Claude reports in between arrives once the bot is back. Only a running
-  turn still ends with the bot, so `/botrebuild idle` no longer waits for
-  background work. It takes one restart of the launcher to start using it.
-  `CLAUDE_HOST=off` keeps each `claude` inside its bot.
+  what Claude reports in between arrives once the bot is back. So
+  `/botrebuild idle` no longer waits for background work. It takes one restart of
+  the launcher to start using it. `CLAUDE_HOST=off` keeps each `claude` inside its
+  bot.
+- **A running turn survives a restart**, where Claude Code does. The restarted
+  bot goes on in the same live message, action log and task list, and the reply
+  arrives as it would have, also when Claude finished while the bot was away. A
+  crash in the middle of a long turn is now a short pause. A turn is only cut off
+  when its Claude Code ended too, as after a reboot, and the chat then says so,
+  with the prompt it was on.
 - **`/botrestart full` restarts everything from Telegram**, the launcher and the
   Claude host included, where that took `pm2 restart` or `systemctl` on the
   server. It ends every running `claude`, so it first says which bots have
@@ -29,14 +35,13 @@ reasoning — the commit bodies are the long form, this is the index.
   back, in the order they were sent and ahead of anything new. After more than
   an hour without a bot, or a few crashes in a row, it asks about each first. A
   bot command or a button tap that was waiting its turn is carried out too.
-- **A question Claude asked between turns survives a restart**, where Claude Code
-  does. When Claude asks by itself, say after a background command ended, the
-  restart used to leave the question in the chat with buttons that did nothing
-  and ask it a second time. Now it stays the same question: its buttons, a typed
-  answer and the answers already given in a form all count, also those given
-  while the bot was away. Polls, permission prompts and requests for a secret
-  stay open too. A secret itself is never written to disk, so one that arrives in
-  the very moment the bot stops is asked for again.
+- **A question Claude asked survives a restart**, where Claude Code does. The
+  restart used to leave it in the chat with buttons that did nothing. Now it stays
+  the same question: its buttons, a typed answer and the answers already given in
+  a form all count, also those given while the bot was away. Polls, permission
+  prompts and requests for a secret stay open too. A secret itself is never
+  written to disk, so one that arrives in the very moment the bot stops is asked
+  for again.
 
 ### Changed
 

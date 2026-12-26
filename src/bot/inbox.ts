@@ -13,8 +13,8 @@
  *
  * What "dealt with" means depends on what it is:
  *
- *  - A prompt, once its turn has started or it left the line for good: taken
- *    back, set aside (that store is its own), or handed to Claude mid-turn.
+ *  - A prompt, once its turn is over or it left the line for good: taken back,
+ *    set aside (that store is its own), or handed to Claude mid-turn.
  *  - A bot command, when its handler starts. Running one twice can do harm, and
  *    /botrebuild would never stop, so a command cut off halfway stays cut off.
  *    The exceptions carry a prompt of the user's (`cmd` in bot.ts).
@@ -31,7 +31,13 @@
  * A message being gathered into another one (`absorb`) stays in here until the
  * other joins the line with its contents.
  *
- * A message sent at an open request for a secret is never written down. See
+ * What starts a turn has the turn in here with it (bot/turns.ts): its prompt, and
+ * a journal of what it has done so far (claude/journal.ts). So a turn that is
+ * running when the bot goes down is gone on with where it was. A turn a tap or a
+ * schedule started comes in here when it is made.
+ *
+ * A message sent at an open request for a secret is never written down, nor the
+ * turn it may become. It's in here in memory only, and ends with the bot. See
  * claude/secret-request.ts.
  *
  * Telegram can also hand over the last updates before a stop a second time, when
@@ -40,10 +46,12 @@
  */
 
 import * as path from 'path';
+import { randomUUID } from 'crypto';
 import type { Context, MiddlewareFn } from 'grammy';
 import type { Message, Update } from 'grammy/types';
 import { z } from 'zod';
 import { BOT_ID } from '../config.js';
+import { journalEntriesSchema, journalIn, type Journal } from '../claude/journal.js';
 import { mayBeSecret } from '../claude/secret-request.js';
 import { reopen } from '../utils/closing.js';
 import { ensureStateDir, getStateDir, readJsonFile, writeJsonFile } from '../utils/json-store.js';
@@ -53,11 +61,30 @@ import { isStaleMessage } from './middleware/stale-filter.js';
 /** How many update ids are remembered. A poll brings a hundred at most. */
 const SEEN_MAX = 300;
 
+/** A bot that has been up this long didn't crash on what it started with. */
+const UP_FOR_GOOD_MS = 10 * 60_000;
+
 /** How often the file says the bot is alive while something is waiting, so the next one knows how long nobody was. */
 const ALIVE_EVERY_MS = 60_000;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
+
+const turnSchema = z.object({
+  /** What Claude is sent. An upload's files are in it by the paths they were saved at, which is what attaches an image. */
+  prompt: z.string(),
+  /** What started the turn, for the log. */
+  label: z.string(),
+  /** The images among those files. A resend has to find them still there. */
+  imagePaths: z.array(z.string()).optional(),
+  /** Started by a schedule, so nobody may be there to answer or to tap anything. */
+  scheduled: z.boolean().optional(),
+  /** The entries of its journal: what it has done so far. */
+  done: journalEntriesSchema,
+});
+
+/** A turn, as it is on disk while it waits or runs. */
+export type StoredTurn = z.infer<typeof turnSchema>;
 
 const itemSchema = z.object({
   sessionKey: z.string(),
@@ -71,7 +98,9 @@ const itemSchema = z.object({
   steering: z.boolean().optional(),
   /** What's to follow it once it's handled, as /refocus's task follows its compact. */
   then: z.custom<Partial<Message>>(isRecord).optional(),
-  /** Its turn has started, so it isn't waiting any more. */
+  /** The turn it became. */
+  turn: turnSchema.optional(),
+  /** That turn has started, so it isn't waiting any more. */
   started: z.boolean().optional(),
   /** How many times a bot has started with it and crashed. */
   tries: z.number().optional(),
@@ -96,6 +125,8 @@ const items = new Map<string, InboxItem>();
 const byUpdate = new WeakMap<Update, InboxItem>();
 /** What the file has of each item's update. */
 const copies = new WeakMap<InboxItem, Update>();
+/** The items the file doesn't have: what's in them can be a secret Claude asked for. */
+const unwritten = new WeakSet<InboxItem>();
 /** The message each gathered message went into. */
 const absorbedInto = new WeakMap<Message, Message>();
 /** Told once an item has joined the line, or never will. */
@@ -106,6 +137,7 @@ let seen: number[] = [];
 /** When the bot that wrote the file last did. */
 let aliveBefore: number | undefined;
 let aliveTimer: NodeJS.Timeout | null = null;
+let triesTimer: NodeJS.Timeout | null = null;
 
 function inboxFile(): string {
   return path.join(getStateDir(), `inbox-${BOT_ID}.json`);
@@ -113,7 +145,7 @@ function inboxFile(): string {
 
 function save(): void {
   ensureStateDir(getStateDir(), 'Inbox');
-  const stored = [...items.values()].map((item) => {
+  const stored = [...items.values()].filter((item) => !unwritten.has(item)).map((item) => {
     const { key: _key, ...state } = item;
     return { ...state, update: copies.get(item) };
   });
@@ -127,9 +159,12 @@ function save(): void {
   }
 }
 
-function keyOf(sessionKey: SessionKey, update: Update): string {
+function keyOf(sessionKey: SessionKey, { message, callback_query: tap }: Update): string {
+  if (!message) return `tap#${tap?.id}`;
+  // A schedule's turn is in no message (synthetic-ctx.ts), and two can wait at once.
+  if (!message.message_id) return `own#${randomUUID()}`;
   // By session, since a message sent on into another thread keeps its id.
-  return update.message ? `${sessionKey}#${update.message.message_id}` : `tap#${update.callback_query?.id}`;
+  return `${sessionKey}#${message.message_id}`;
 }
 
 /** Whether there is anything in a message to deal with, as opposed to a note that a thread was renamed. */
@@ -160,8 +195,8 @@ export function initInbox(): void {
       continue;
     }
     const { sessionKey, update, ...state } = parsed.data;
-    // A turn ends with the bot that ran it, and says so (startup/notices.ts).
-    if (!state.started) add(sessionKey, update, state);
+    // A build from before turns were kept ended them with the bot (startup/notices.ts).
+    if (!state.started || state.turn) add(sessionKey, update, state);
   }
 }
 
@@ -173,12 +208,14 @@ export function forgetInbox(): void {
   reopen();
   if (aliveTimer) clearInterval(aliveTimer);
   aliveTimer = null;
+  if (triesTimer) clearTimeout(triesTimer);
+  triesTimer = null;
 }
 
-/** Everything still to be dealt with, those in line first and in its order. */
+/** Everything still to be dealt with: the turns under way, then those in line in its order, then the rest. */
 export function waitingItems(): InboxItem[] {
-  const all = [...items.values()];
-  return [...all.filter((item) => item.inLine), ...all.filter((item) => !item.inLine)];
+  const place = (item: InboxItem): number => (item.started ? 0 : item.inLine ? 1 : 2);
+  return [...items.values()].sort((a, b) => place(a) - place(b));
 }
 
 /** How long there was no bot, going by when the last one wrote the file. */
@@ -220,6 +257,26 @@ export function noteOn(item: InboxItem | undefined, changes: ItemState): void {
   if (!item || items.get(item.key) !== item) return;
   Object.assign(item, changes);
   save();
+}
+
+/** This bot goes on with it. Counted before it does, so that one that crashes on it leaves the count behind. */
+export function countTry(item: InboxItem): void {
+  noteOn(item, { tries: (item.tries ?? 0) + 1 });
+  triesTimer ??= setTimeout(forgetTries, UP_FOR_GOOD_MS).unref();
+}
+
+function forgetTries(): void {
+  triesTimer = null;
+  for (const item of items.values()) delete item.tries;
+  save();
+}
+
+/**
+ * The journal of the turn an item became. It goes to disk with the item, and
+ * nowhere any more once the item has been dealt with. See journalIn for `caughtUp`.
+ */
+export function journalOfTurn(item: InboxItem, turn: StoredTurn, caughtUp?: () => void): Journal {
+  return journalIn(turn.done, () => noteOn(item, {}), caughtUp);
 }
 
 /** The message was edited while it waited, and the edit is in the update the handlers hold. */
@@ -272,7 +329,10 @@ export function joinedLine(ctx: Context): InboxItem | undefined {
   }
   if (!item) return undefined;
   if (!item.inLine) {
-    partsOf(item).forEach(drop);
+    for (const part of partsOf(item)) {
+      if (unwritten.has(part)) unwritten.add(item);
+      drop(part);
+    }
     // To the end: the line is in the order they got here.
     items.delete(item.key);
     items.set(item.key, item);
@@ -302,8 +362,10 @@ function arrived(ctx: Context): InboxItem | null {
   const { message } = ctx;
   if (!message || !hasContent(message) || isStaleMessage(message.date)) return null;
   const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
-  if (!sessionKey || mayBeSecret(sessionKey, message)) return null;
-  return add(sessionKey, ctx.update);
+  if (!sessionKey) return null;
+  const item = add(sessionKey, ctx.update);
+  if (mayBeSecret(sessionKey, message)) unwritten.add(item);
+  return item;
 }
 
 /** Registered right behind auth, so a stranger's messages are never written down. */
@@ -330,6 +392,5 @@ export const keepUntilHandled: MiddlewareFn<Context> = async (ctx, next) => {
  */
 export function closeInbox(): void {
   // It didn't crash on them.
-  for (const item of items.values()) delete item.tries;
-  save();
+  forgetTries();
 }

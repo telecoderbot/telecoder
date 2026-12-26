@@ -33,6 +33,12 @@ export function isEntityError(error: unknown): boolean {
   return /entit|can't parse|wrong (?:http )?url|url host is empty|unsupported url protocol/i.test(error.description);
 }
 
+/** The message that was to be edited or deleted isn't in the chat any more. */
+export function isMessageGone(error: unknown): boolean {
+  const said = error instanceof Error ? error.message.toLowerCase() : '';
+  return /message to (?:edit|delete) not found|message_id_invalid/.test(said);
+}
+
 /** `other` with the message's entities on it, and no parse mode. */
 function withEntities<T extends object | undefined>(other: T, entities: MessageEntity[]): T {
   const { parse_mode: _ignored, ...rest } = (other ?? {}) as { parse_mode?: unknown };

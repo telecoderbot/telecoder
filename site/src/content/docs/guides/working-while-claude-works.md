@@ -84,10 +84,11 @@ afterwards, unlike with `/cancel`, which drops them. Claude Code's own question 
 gets an **Esc — cancel** button that does the same.
 
 Claude can also ask while no message of yours is being worked on, for instance when a
-background command has ended. Such a question stays open while the bot restarts, if
-[Claude Code keeps running through that](multiple-bots.md): its buttons still work, and an
-answer you give in the meantime counts. The same goes for a poll, a permission prompt and a
-request for a secret.
+background command has ended.
+
+A question stays open while the bot restarts, if [Claude Code keeps running through
+that](multiple-bots.md): its buttons still work, and an answer you give in the meantime
+counts. The same goes for a poll, a permission prompt and a request for a secret.
 
 ## Answering Claude Code's dialogs
 
@@ -184,10 +185,11 @@ Until Claude has the message, the notice has these buttons:
 
 Editing a waiting message changes what gets sent.
 
-A restart of the bot doesn't lose what's waiting, and neither does a crash. Once the bot is
-back, the messages go to Claude in the order you sent them, ahead of anything new. If the bot
-was gone for more than an hour, or kept crashing, it asks about each one first, with
-**📤 Send** and **🗑 Drop**.
+A restart of the bot doesn't lose what's waiting, and neither does a crash. The turn they
+wait for goes on, if [Claude Code keeps running through it](multiple-bots.md), and then the
+messages go to Claude in the order you sent them, ahead of anything new. If the bot was gone
+for more than an hour, or kept crashing, it asks about each one first, with **📤 Send** and
+**🗑 Drop**.
 
 ## Stopping
 

@@ -33,12 +33,12 @@ Telegram ⇄ grammY bot ⇄ provider router ─┬─ claude: the CLI in a pty �
 | `src/index.ts`, `src/launcher.ts` | Entry points for one bot, or several in worker threads |
 | `src/host/` | The Claude host: the process each `claude` runs in under the launcher, so that it outlives a restart of its bot. It also answers Claude Code's hooks and MCP tools, and holds them while the bot is away |
 | `src/config.ts` | Zod-validated environment config |
-| `src/bot/` | Bot setup, command and message handlers, middleware, group access. `inbox.ts` keeps every message on disk until it has been dealt with |
+| `src/bot/` | Bot setup, command and message handlers, middleware, group access. `turns.ts` runs a turn, and `inbox.ts` keeps every message, with the turn it became, on disk until it has been dealt with |
 | `src/providers/` | Provider router, the Claude and CCR providers, switching, per-user preferences |
-| `src/claude/` | PTY provider and TUI parsing, session state and history, permission gate, scope guard, charter judge, scheduler, MCP tools. `journal.ts` is how work that waits on the user, such as a question, goes on after a restart |
+| `src/claude/` | PTY provider and TUI parsing, session state and history, permission gate, scope guard, charter judge, scheduler, MCP tools. `journal.ts` is how [work goes on after a restart](#work-that-outlives-a-restart) |
 | `src/bin/` | The MCP server process |
 | `src/telegram/` | Streaming, markdown to entities, splitting, task cards |
-| `src/startup/` | Restoring chats, taking running `claude`s over and settling open questions, after a restart |
+| `src/startup/` | After a restart: restoring chats, taking running `claude`s over, and going on with their turns and questions |
 | `src/audio/` | Voice-note transcription |
 | `src/utils/` | Shared helpers, including download, path and error sanitizing |
 | `tests/` | Vitest suite, mirroring `src/`; `tests/claude/fixtures/tui/` holds screens recorded from a real Claude Code |
@@ -46,6 +46,23 @@ Telegram ⇄ grammY bot ⇄ provider router ─┬─ claude: the CLI in a pty �
 | `site/` | The website and these docs (Astro + Starlight); `npm run build` there checks the Commands page against `src/bot/bot.ts` |
 | `docs/` | [PTY design notes](https://github.com/telecoderbot/telecoder/blob/main/docs/design/pty-provider.md), [example charter](https://github.com/telecoderbot/telecoder/blob/main/docs/CHARTER.example.md) |
 | `prototypes/pty/` | The prototype that came before the PTY provider |
+
+---
+
+## Work that outlives a restart
+
+A turn can take hours, and its bot can restart or crash at any moment in it. There is no
+code that picks a turn up halfway, since that would only ever run after a restart. The code
+that runs a turn runs again from the top instead, with a journal of what it did the last
+time. What mustn't happen twice, such as posting a message or typing the prompt, is a step
+in that journal: the first time it runs, its result goes to disk, and when the code comes by
+again, the step is skipped and gives the result it had. Questions to the user work the same
+way.
+
+So in anything a turn does, put what mustn't happen twice in a `journal.step`, and what waits
+for someone in a `journal.wait`. The rules are at the top of `src/claude/journal.ts`.
+A restart that was asked for lets the step under way finish, so each happens once; after a
+crash, the one that was cut off happens again.
 
 ---
 

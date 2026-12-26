@@ -28,6 +28,7 @@ import * as path from 'path';
 import { GrammyError, type Api } from 'grammy';
 import { EntityText, type EntityMessage } from './entities.js';
 import { sendFormatted, editFormatted } from './send.js';
+import { memoryJournal, uninterrupted, type Journal } from '../claude/journal.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { sessionManager } from '../claude/session-manager.js';
 
@@ -192,7 +193,16 @@ const DIRTY_RECHECK_MS = [300, 1000, 2500, 5000];
 const PARTIAL_RETRY_MS = 250;
 const PARTIAL_RETRY_MAX = 8;
 
+/** What the turn's journal has of its card (claude/journal.ts), for the next bot to go on with it. */
+interface KeptCard {
+  messageId: number;
+  lastText: string;
+  shownFor: string;
+}
+
 interface LiveState {
+  /** The turn's own, with the card in it as a {@link KeptCard}. */
+  journal: Journal;
   /** The card posted this turn, edited in place on later changes. */
   messageId: number | null;
   lastText: string;
@@ -250,7 +260,7 @@ export class TaskListDisplay {
     let s = this.states.get(sessionKey);
     if (!s) {
       s = {
-        messageId: null, lastText: '', newTurn: false, dirty: false, recheck: 0, partialRetries: 0,
+        journal: memoryJournal(), messageId: null, lastText: '', newTurn: false, dirty: false, recheck: 0, partialRetries: 0,
         timer: null, chain: Promise.resolve(false), api: null,
       };
       this.states.set(sessionKey, s);
@@ -258,11 +268,13 @@ export class TaskListDisplay {
     return s;
   }
 
-  /** A new turn: its first change to the list posts a new card. */
-  startTurn(sessionKey: string): void {
-    const s = this.states.get(sessionKey);
-    if (!s) return;
-    s.newTurn = true;
+  /** A new turn: its first change to the list posts a new card. One `journal` has from before a restart goes on. */
+  startTurn(sessionKey: string, journal: Journal = memoryJournal()): void {
+    const s = this.state(sessionKey);
+    s.journal = journal;
+    const kept = journal.get<KeptCard>('tasks');
+    if (kept) Object.assign(s, kept);
+    s.newTurn = !kept;
   }
 
   /**
@@ -374,6 +386,7 @@ export class TaskListDisplay {
       try {
         await editFormatted(api, chatId, s.messageId, message);
         s.lastText = message.text;
+        this.keepCard(s, id);
         return false;
       } catch (err) {
         if (isNotModified(err)) {
@@ -385,13 +398,21 @@ export class TaskListDisplay {
       }
     }
 
-    const sent = await sendFormatted(api, chatId, message, threadId !== undefined ? { message_thread_id: threadId } : {});
-    s.messageId = sent.message_id;
-    s.lastText = message.text;
-    s.shownFor = id;
-    s.newTurn = false;
-    this.postListener?.(sessionKey);
+    await uninterrupted(async () => {
+      const sent = await sendFormatted(api, chatId, message, threadId !== undefined ? { message_thread_id: threadId } : {});
+      s.messageId = sent.message_id;
+      s.lastText = message.text;
+      s.shownFor = id;
+      s.newTurn = false;
+      this.keepCard(s, id);
+      this.postListener?.(sessionKey);
+    });
     return true;
+  }
+
+  /** Note the card as it is in the chat now, for the next bot. */
+  private keepCard({ journal, messageId, lastText }: LiveState, shownFor: string): void {
+    if (messageId !== null) journal.set('tasks', { messageId, lastText, shownFor } satisfies KeptCard);
   }
 
   /**

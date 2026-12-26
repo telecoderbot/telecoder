@@ -8,6 +8,7 @@ import { isPremiumModel } from '../claude/model-catalog.js';
 import { isCancelled } from '../claude/request-queue.js';
 import { sessionManager } from '../claude/session-manager.js';
 import type { SettingsScope } from '../utils/session-key.js';
+import { memoryJournal, scoped } from '../claude/journal.js';
 import type { Provider, ProviderName, AgentOptions, AgentResponse, AgentUsage, ModelInfo } from './types.js';
 
 // Re-export types for consumers
@@ -64,29 +65,31 @@ export function getAvailableProviders(): ProviderName[] {
  *
  * A blocked message returns as an ordinary response rather than an error, so
  * the streaming UI already in flight renders the explanation in place.
+ *
+ * What was decided is in the turn's journal, so a restart doesn't put a prompt
+ * Claude already has to anyone again.
  */
-async function screened(
-  sessionKey: string,
-  message: string,
-  options: { telegramCtx?: unknown } | undefined,
-): Promise<AgentResponse | null> {
-  const ctx = options?.telegramCtx as Context | undefined;
+async function screened(sessionKey: string, message: string, options: AgentOptions): Promise<AgentResponse | null> {
+  const { journal = memoryJournal() } = options;
+  return journal.wait('screened', async () => {
+    const ctx = options.telegramCtx as Context | undefined;
 
-  const { screenShellCommand } = await import('../claude/shell-mode-gate.js');
-  const shell = await screenShellCommand(ctx, sessionKey, message);
-  if (!shell.proceed) return { text: shell.message, toolsUsed: [] };
-  if (shell.approved) return null;
+    const { screenShellCommand } = await import('../claude/shell-mode-gate.js');
+    const shell = await screenShellCommand(ctx, sessionKey, message, scoped(journal, 'shell'));
+    if (!shell.proceed) return { text: shell.message, toolsUsed: [] };
+    if (shell.approved) return null;
 
-  const { screenPrompt } = await import('../claude/prompt-hold.js');
-  const outcome = await screenPrompt(ctx, sessionKey, message);
-  if (outcome.proceed) return null;
-  return { text: outcome.message, toolsUsed: [] };
+    const { screenPrompt } = await import('../claude/prompt-hold.js');
+    const outcome = await screenPrompt(ctx, sessionKey, message, scoped(journal, 'hold'));
+    if (outcome.proceed) return null;
+    return { text: outcome.message, toolsUsed: [] };
+  });
 }
 
 export async function sendToAgent(
   sessionKey: string,
   message: string,
-  options?: AgentOptions
+  options: AgentOptions = {},
 ): Promise<AgentResponse> {
   const blocked = await screened(sessionKey, message, options);
   if (blocked) return blocked;

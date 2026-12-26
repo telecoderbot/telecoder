@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import type { Bot } from 'grammy';
-import { sessionJsonlPath } from './session-jsonl.js';
+import { extractText, sessionJsonlPath, turnRecordOf, type JsonlRecord } from './session-jsonl.js';
 import { isSubagentTool } from './subagent-tools.js';
 import { buildSyntheticCtx } from './synthetic-ctx.js';
 import { parseSessionKey } from '../utils/session-key.js';
@@ -62,7 +62,11 @@ interface MonitorState {
   watcher: fs.FSWatcher | null;
   /** Looking for a log that isn't on disk yet, to watch it once it is. See startWatching. */
   lookingForLog: NodeJS.Timeout | null;
-  inTurn: boolean;
+  /**
+   * The turn of the chat's that is under way, which the turn pipeline brings
+   * to the chat. Null between those, when all that claude does is its own.
+   */
+  ours: OurTurn | null;
   /**
    * A turn claude started itself is underway: something arrived between our
    * turns and claude hasn't closed the turn it started on it yet.
@@ -102,6 +106,18 @@ interface MonitorState {
    * such a pass away.
    */
   wakeHeader?: string;
+}
+
+/** How far the log has a turn of the chat's. */
+interface OurTurn {
+  /** It has the turn's prompt. A turn that ends before that is another one. */
+  prompted: boolean;
+  /**
+   * The turn has ended, and nothing after that point has been read. Claude can
+   * have gone on with a turn of its own by then, which is read once ours has
+   * been delivered, so that it comes below it.
+   */
+  over: boolean;
 }
 
 interface ArmedTask {
@@ -174,20 +190,6 @@ function parseTaskNotification(rec: { origin?: { kind?: string }; message?: { co
  * 9m with no events delivered. …]", or "with 3 events delivered" (2.1.332).
  */
 const MONITOR_EXPIRED = /^\[Monitor expired after /;
-
-/**
- * Claude Code's record of an Esc that landed once a turn had output. A turn that's
- * interrupted doesn't get the `turn_duration` record that closes every other
- * turn, and left unrecognised this one would look like a turn opening.
- */
-function isInterruptRecord(rec: { message?: { content?: unknown } }): boolean {
-  const content = rec.message?.content;
-  const blocks: unknown[] = Array.isArray(content) ? content : [content];
-  return blocks.some((block) => {
-    const text = typeof block === 'string' ? block : (block as { text?: unknown } | null | undefined)?.text;
-    return typeof text === 'string' && text.startsWith('[Request interrupted by user');
-  });
-}
 
 interface QueuedCommandAttachment {
   type?: string;
@@ -291,11 +293,11 @@ export function movedToBackground(
 
 /**
  * The session's relay state, made and its log watched if it has none yet.
- * `inTurn` is for a new state: whether a turn is running that the turn
+ * `inOurTurn` is for a new state: whether a turn is running that the turn
  * pipeline streams, which every caller is inside of but a turn claude started
  * itself.
  */
-function watchedState(sessionKey: string, cwd: string, claudeSessionId: string, inTurn: boolean): MonitorState {
+function watchedState(sessionKey: string, cwd: string, claudeSessionId: string, inOurTurn: boolean): MonitorState {
   let state = states.get(sessionKey);
   if (!state) {
     state = {
@@ -305,7 +307,7 @@ function watchedState(sessionKey: string, cwd: string, claudeSessionId: string, 
       jsonlPosition: 0,
       watcher: null,
       lookingForLog: null,
-      inTurn,
+      ours: inOurTurn ? { prompted: true, over: false } : null,
       selfTurnOpen: false,
       pendingRead: null,
       reply: [],
@@ -484,8 +486,10 @@ export function onAsyncToolReturned(sessionKey: string, toolUseId: string, statu
   return true;
 }
 
+/** A turn of the chat's begins. Again, after a restart of the bot, when it was under way already. */
 export function markTurnStart(sessionKey: string): void {
   const state = states.get(sessionKey);
+  if (state?.ours) return;
   if (state) {
     // A turn claude started itself may not be read to the end yet, or not
     // closed. What it wrote goes out now, ahead of this turn, instead of
@@ -494,7 +498,7 @@ export function markTurnStart(sessionKey: string): void {
     drain(state, false);
     void sendReply(state);
     state.postedInTurn = false;
-    state.inTurn = true;
+    state.ours = { prompted: false, over: false };
     state.selfTurnOpen = false;
     state.wakeHeader = undefined;
   }
@@ -504,24 +508,39 @@ export function markTurnStart(sessionKey: string): void {
   sealCard(sessionKey);
 }
 
-export function markTurnEnd(sessionKey: string): void {
+/** Its prompt goes in now. Whatever the log has up to here isn't about it. */
+export function markTurnSent(sessionKey: string): void {
   const state = states.get(sessionKey);
-  if (!state) return;
-  // Drain any pending JSONL writes while inTurn is still true so terminal
-  // task-notifications that landed during the turn get edit-in-place
-  // treatment before the cursor jumps forward.
+  if (!state?.ours) return;
   drain(state);
-  state.inTurn = false;
-  // Snap to current end so the user-turn's own assistant text doesn't get
-  // sent again as a reply — the turn pipeline already delivered it.
-  const filePath = sessionJsonlPath(state.cwd, state.claudeSessionId);
-  try {
-    state.jsonlPosition = fs.statSync(filePath).size;
-  } catch { /* file gone or unreadable; next change event will rediscover */ }
+  state.ours.prompted = false;
+}
+
+/**
+ * Claude is done with it, and the turn pipeline goes on to deliver what came of
+ * it. A turn whose end isn't in the log, as when a slash command never reached
+ * the model, ends where the log does now.
+ */
+export function markTurnOver(sessionKey: string): void {
+  const state = states.get(sessionKey);
+  if (!state?.ours) return;
+  // Read what is pending while the turn is still ours, so terminal
+  // task-notifications that landed in it get edit-in-place treatment.
+  drain(state);
+  state.ours.over = true;
   // The turn pipeline posts its reply as soon as this returns, so whatever
   // is on the card is about to be buried. Seal it — with the completions
   // drained above already on it.
   sealCard(sessionKey);
+}
+
+/** It has been delivered. What claude has done since it ended is its own, and goes below it. */
+export function markTurnEnd(sessionKey: string): void {
+  const state = states.get(sessionKey);
+  if (!state) return;
+  if (state.ours && !state.ours.over) markTurnOver(sessionKey);
+  state.ours = null;
+  drain(state);
 }
 
 /**
@@ -533,7 +552,7 @@ export function markTurnEnd(sessionKey: string): void {
  */
 export async function settleBeforePost(sessionKey: string): Promise<void> {
   const state = states.get(sessionKey);
-  if (state && !state.inTurn) {
+  if (state && !state.ours) {
     drain(state);
     // The post counts as the turn's, with or without prose ahead of it.
     state.postedInTurn = true;
@@ -549,7 +568,7 @@ export async function settleBeforePost(sessionKey: string): Promise<void> {
  */
 export function markSelfTurnInterrupted(sessionKey: string): void {
   const state = states.get(sessionKey);
-  if (!state || state.inTurn) return;
+  if (!state || state.ours) return;
   drain(state);
   state.selfTurnOpen = false;
   void sendReply(state);
@@ -601,7 +620,7 @@ export function closeStaleSelfTurns(isAtPrompt: (sessionKey: string) => boolean,
   }
   const closed: string[] = [];
   for (const state of states.values()) {
-    if (!state.selfTurnOpen || state.inTurn) continue;
+    if (!state.selfTurnOpen || state.ours) continue;
     const key = state.sessionKey;
     if (!isAtPrompt(key)) {
       atPromptSince.delete(key);
@@ -649,6 +668,7 @@ export interface KeptRelay {
   cwd: string;
   claudeSessionId: string;
   jsonlPosition: number;
+  ours?: OurTurn | null;
   selfTurnOpen: boolean;
   reply: string[];
   postedInTurn: boolean;
@@ -661,11 +681,12 @@ export interface KeptRelay {
 export function keepRelay(sessionKey: string): KeptRelay | undefined {
   const state = states.get(sessionKey);
   if (!state) return undefined;
-  const { cwd, claudeSessionId, jsonlPosition, selfTurnOpen, reply, postedInTurn, wakeHeader, armedTasks } = state;
+  const { cwd, claudeSessionId, jsonlPosition, ours, selfTurnOpen, reply, postedInTurn, wakeHeader, armedTasks } = state;
   return {
     cwd,
     claudeSessionId,
     jsonlPosition,
+    ours,
     selfTurnOpen,
     reply,
     postedInTurn,
@@ -676,14 +697,20 @@ export function keepRelay(sessionKey: string): KeptRelay | undefined {
   };
 }
 
-/** Go on where the bot before this one stopped, starting with what the log says happened since. */
-export function restoreRelay(sessionKey: string, kept: KeptRelay): void {
+/**
+ * Go on where the bot before this one stopped, starting with what the log says
+ * happened since. `ourTurnGoesOn` is whether the turn of the chat's it was in,
+ * if any, is this bot's to finish. Otherwise what claude still does in it comes
+ * to the chat the way a turn of claude's own does.
+ */
+export function restoreRelay(sessionKey: string, kept: KeptRelay, ourTurnGoesOn: boolean): void {
   taskTracker.restore(sessionKey, kept.tasks);
   if (kept.card) restoreCard(sessionKey, kept.card);
   const state = watchedState(sessionKey, kept.cwd, kept.claudeSessionId, false);
   // Making the state put it at the end of the log.
   state.jsonlPosition = kept.jsonlPosition;
-  state.selfTurnOpen = kept.selfTurnOpen;
+  state.ours = ourTurnGoesOn ? kept.ours ?? null : null;
+  state.selfTurnOpen = kept.ours && !ourTurnGoesOn ? !kept.ours.over : kept.selfTurnOpen;
   state.reply = kept.reply;
   state.postedInTurn = kept.postedInTurn;
   state.wakeHeader = kept.wakeHeader;
@@ -813,107 +840,99 @@ function drain(state: MonitorState, closes = true): void {
 }
 
 function handleChange(state: MonitorState, closes = true): void {
+  if (state.ours?.over) return;
   const filePath = sessionJsonlPath(state.cwd, state.claudeSessionId);
-  let size: number;
+  let chunk: Buffer;
   try {
-    size = fs.statSync(filePath).size;
-  } catch {
-    return;
-  }
-  if (size <= state.jsonlPosition) return;
-
-  let chunk: string;
-  try {
+    const size = fs.statSync(filePath).size;
+    if (size <= state.jsonlPosition) return;
+    chunk = Buffer.alloc(size - state.jsonlPosition);
     const fd = fs.openSync(filePath, 'r');
-    const buf = Buffer.alloc(size - state.jsonlPosition);
-    fs.readSync(fd, buf, 0, buf.length, state.jsonlPosition);
-    fs.closeSync(fd);
-    chunk = buf.toString('utf-8');
+    try { fs.readSync(fd, chunk, 0, chunk.length, state.jsonlPosition); }
+    finally { fs.closeSync(fd); }
   } catch (err) {
-    console.error('[Monitor] read failed:', err);
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') console.error('[Monitor] read failed:', err);
     return;
   }
-  state.jsonlPosition = size;
 
-  for (const line of chunk.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let rec: unknown;
-    try { rec = JSON.parse(trimmed); } catch { continue; }
-    if (!rec || typeof rec !== 'object') continue;
-    const typed = rec as {
-      type?: string;
-      subtype?: string;
-      isCompactSummary?: boolean;
-      origin?: { kind?: string };
-      message?: { content?: unknown; role?: string };
-      attachment?: QueuedCommandAttachment;
-      content?: unknown;
-    };
+  // Whole lines only: the last one may still be on its way in.
+  for (let start = 0, newline = chunk.indexOf(0x0a); newline !== -1; start = newline + 1, newline = chunk.indexOf(0x0a, start)) {
+    state.jsonlPosition += newline + 1 - start;
+    handleLine(state, chunk.toString('utf-8', start, newline), closes);
+    if (state.ours?.over) return;
+  }
+}
 
-    if (typed.type === 'user') {
-      // Filed as a user record, but it ends a turn rather than starting one.
-      if (isInterruptRecord(typed)) {
-        if (!state.inTurn) {
-          state.selfTurnOpen = false;
-          void sendReply(state);
-          state.postedInTurn = false;
-        }
-        continue;
-      }
-      // The summary a compaction leaves, filed as a user record too. When
-      // claude compacts an idle session by itself ("Compacted while idle")
-      // no turn follows, so nothing would ever close one opened here.
-      if (typed.isCompactSummary) continue;
-      if (!state.inTurn) state.selfTurnOpen = true;
-      const notif = parseTaskNotification(typed);
-      if (notif) {
-        // Terminal notifications (status set + matching armed entry) always
-        // get edit-in-place treatment, even during an active user-turn.
-        // A backgrounded task can complete at any moment; without this, a
-        // completion that lands mid-turn would leave the armed message stuck
-        // on "in progress" forever — markTurnEnd would snap the JSONL cursor
-        // past the notification and the watcher would never revisit it.
-        if (handleTerminalNotification(state, notif)) continue;
-        // Non-terminal event notifications stay gated on !inTurn — during a
-        // user-turn the turn pipeline owns the model's response, and the
-        // watcher must not race it.
-        if (state.inTurn) continue;
-        postMonitorEvent(state.sessionKey, notif);
-      }
-    } else if (typed.type === 'attachment') {
-      // A task that finishes while claude is mid-turn never gets the user
-      // record above; its completion only arrives folded into that turn. Left
-      // unread, the task stays "running" in the footer and /tasks for the rest
-      // of the session. Only the completion is taken from here — the model's
-      // reply to it belongs to the turn that absorbed it.
-      const notif = parseAbsorbedNotification(typed.attachment);
-      if (notif) handleTerminalNotification(state, notif);
-    } else if (typed.type === 'queue-operation') {
-      retireAgentsTask(state, typed.content);
-    } else if (typed.type === 'assistant') {
-      // Assistant text during an active turn belongs to the turn pipeline.
-      if (state.inTurn) continue;
-      const text = extractAssistantText(typed.message?.content);
-      if (text) {
-        if (state.wakeHeader) state.reply.push(state.wakeHeader);
-        state.wakeHeader = undefined;
-        state.reply.push(text);
-      }
-    } else if (typed.type === 'system' && typed.subtype === 'scheduled_task_fire') {
-      // A wake-up fired (ScheduleWakeup, the self-paced /loop): the turn it
-      // starts follows as a user record. Claude Code heads it with this line.
-      if (!state.inTurn && typeof typed.content === 'string' && typed.content.trim()) {
-        state.wakeHeader = `⏰ _${typed.content.trim().replace(/[_*`\[\]]/g, '')}_`;
-      }
-    } else if (typed.type === 'system' && typed.subtype === 'turn_duration') {
-      // Claude Code closes every turn with this record — the ones it starts
-      // itself too, and one cut short by an API error as well.
-      if (!state.inTurn) {
-        state.selfTurnOpen = false;
-        state.wakeHeader = undefined;
-        void sendReply(state, closes);
-      }
+function handleLine(state: MonitorState, line: string, closes: boolean): void {
+  if (!line.trim()) return;
+  let rec: unknown;
+  try { rec = JSON.parse(line); } catch { return; }
+  if (!rec || typeof rec !== 'object') return;
+  const typed = rec as JsonlRecord & { origin?: { kind?: string }; attachment?: QueuedCommandAttachment };
+  const { ours } = state;
+
+  // Where a turn begins and ends, by the rules the reply to one of ours is read by.
+  const record = turnRecordOf(typed);
+  if (ours && record?.kind === 'prompt') ours.prompted = true;
+  if (record?.kind === 'end') {
+    if (ours) {
+      ours.over = ours.prompted;
+      return;
+    }
+    state.selfTurnOpen = false;
+    state.wakeHeader = undefined;
+    // Cut short, by someone looking at the chat, it gets no status line.
+    const interrupted = typed.type === 'user';
+    void sendReply(state, closes && !interrupted);
+    if (interrupted) state.postedInTurn = false;
+    return;
+  }
+
+  if (typed.type === 'user') {
+    // The summary a compaction leaves, filed as a user record too. When
+    // claude compacts an idle session by itself ("Compacted while idle")
+    // no turn follows, so nothing would ever close one opened here.
+    if (typed.isCompactSummary) return;
+    if (!ours) state.selfTurnOpen = true;
+    const notif = parseTaskNotification(typed);
+    // Terminal notifications (status set + matching armed entry) always
+    // get edit-in-place treatment, even during an active user-turn.
+    // A backgrounded task can complete at any moment; without this, a
+    // completion that lands mid-turn would leave the armed message stuck
+    // on "in progress" forever, since the log is read once.
+    if (!notif || handleTerminalNotification(state, notif)) return;
+    // Non-terminal event notifications stay gated on it not being our turn:
+    // during one the turn pipeline owns the model's response, and the
+    // watcher must not race it.
+    if (!ours) postMonitorEvent(state.sessionKey, notif);
+  } else if (typed.type === 'attachment') {
+    // A task that finishes while claude is mid-turn never gets the user
+    // record above; its completion only arrives folded into that turn. Left
+    // unread, the task stays "running" in the footer and /tasks for the rest
+    // of the session. Only the completion is taken from here — the model's
+    // reply to it belongs to the turn that absorbed it.
+    const notif = parseAbsorbedNotification(typed.attachment);
+    if (notif) handleTerminalNotification(state, notif);
+  } else if (typed.type === 'queue-operation') {
+    retireAgentsTask(state, typed.content);
+  } else if (typed.type === 'assistant') {
+    // Assistant text during an active turn belongs to the turn pipeline.
+    if (ours) return;
+    // A request that failed says so in the reply's place, and there's nobody
+    // else to pass that on.
+    const text = typed.isApiErrorMessage ? extractText(typed.message?.content)
+      : record?.kind === 'text' ? record.text
+        : '';
+    if (text) {
+      if (state.wakeHeader) state.reply.push(state.wakeHeader);
+      state.wakeHeader = undefined;
+      state.reply.push(text);
+    }
+  } else if (typed.type === 'system' && typed.subtype === 'scheduled_task_fire') {
+    // A wake-up fired (ScheduleWakeup, the self-paced /loop): the turn it
+    // starts follows as a user record. Claude Code heads it with this line.
+    if (!ours && typeof typed.content === 'string' && typed.content.trim()) {
+      state.wakeHeader = `⏰ _${typed.content.trim().replace(/[_*`\[\]]/g, '')}_`;
     }
   }
 }
@@ -980,17 +999,6 @@ async function postStatusLine(sessionKey: string): Promise<void> {
   } catch (err) {
     console.error('[Monitor] status line send failed:', err instanceof Error ? err.message : err);
   }
-}
-
-function extractAssistantText(content: unknown): string {
-  if (typeof content === 'string') return content.trim();
-  if (!Array.isArray(content)) return '';
-  return content
-    .filter((b): b is { type: string; text: string } =>
-      !!b && typeof b === 'object' && (b as { type?: string }).type === 'text' && typeof (b as { text?: unknown }).text === 'string')
-    .map((b) => b.text.trim())
-    .filter((t) => t.length > 0)
-    .join('\n\n');
 }
 
 /**

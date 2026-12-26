@@ -6,8 +6,8 @@ import * as fs from 'fs';
 import { randomUUID } from 'crypto';
 import { config } from '../config.js';
 import { sessionManager } from './session-manager.js';
-import { claudeSessionFileExists, describeLogTail, hasForeignThinkingSignatures, sessionJsonlPath, readCommandReply, readCommandReplySince, readLastApiErrorFromJsonl, readLastAssistantTurnText, readLastCompactionFromJsonl, readLastUsageFromJsonl, readLastUserPromptMarker, readTurnEnded, readTurnInterrupted, sessionJsonlMtimeMs, sessionJsonlSize, type CompactionInfo, type UserPromptMarker } from './session-jsonl.js';
-import { clearDeliveredProse, getDeliveredProse, splitDelivered } from './turn-prose.js';
+import { claudeSessionFileExists, commandReplyIn, describeLogTail, hasForeignThinkingSignatures, lastApiErrorIn, lastAssistantTurnText, lastUserPromptIn, sessionJsonlPath, readCommandReplySince, readLastAssistantTurnText, readLastCompactionFromJsonl, readLastUsageFromJsonl, readLastUserPromptMarker, readTurnEnded, readTurnInLog, readTurnInterrupted, sessionJsonlMtimeMs, sessionJsonlSize, turnInterruptedIn, type CompactionInfo } from './session-jsonl.js';
+import { deliveredProse, splitDelivered } from './turn-prose.js';
 import { dialogHooks } from './turn-prose-flush.js';
 import { pausedTurnRemainder, type PausedTurn } from './paused-turn.js';
 import { PtyTurnStream, TurnProseReader } from './pty-stream.js';
@@ -39,8 +39,8 @@ import {
 // MCP subprocess back to bot-side state (Telegram API, session topic, …).
 import './mcp-bridge.js';
 import { noteSessionCrons, forgetWakeups, restoreWakeups, wakeupsToKeep } from './session-wakeups.js';
-import { whenStepsDone } from './journal.js';
-import { onAsyncToolArmed, watchForWakeup, markTurnStart, markTurnEnd, markSelfTurnInterrupted, teardown as teardownMonitorRelay, keepRelay, restoreRelay, suspendRelays, whenRepliesSent, relayPushNotification, classifyAsyncTool, movedToBackground, noteClaudeTaskId, onTaskStopped, onAsyncToolReturned, onSubagentGone, subagentOutcome, type AsyncToolKind } from './monitor-relay.js';
+import { memoryJournal, uninterrupted, whenStepsDone, type Journal } from './journal.js';
+import { onAsyncToolArmed, watchForWakeup, markTurnStart, markTurnSent, markTurnOver, markSelfTurnInterrupted, teardown as teardownMonitorRelay, keepRelay, restoreRelay, suspendRelays, whenRepliesSent, relayPushNotification, classifyAsyncTool, movedToBackground, noteClaudeTaskId, onTaskStopped, onAsyncToolReturned, onSubagentGone, subagentOutcome, type AsyncToolKind } from './monitor-relay.js';
 import { isSubagentTool } from './subagent-tools.js';
 import { relayUpdateBanner, scrapeUpdateBanner } from './update-banner-relay.js';
 import { gateToolCall, isPermissionGateEnabled, ALLOW_MARKER, DENY_MARKER_START, DENY_MARKER_END } from './permission-gate.js';
@@ -104,7 +104,10 @@ import { hasBackgroundWork } from './background-work.js';
 import { withPendingCarryOver } from './carry-over.js';
 import { onSessionMove } from './session-move.js';
 import { onSessionSwitch, type SwitchSource } from './session-switch.js';
+import { newSentTurn, promptIsInLog, turnWithClaude, type SentTurn } from './sent-turn.js';
+import { TurnCutOffError } from './turn-cut-off.js';
 import { UndeliveredError } from './undelivered.js';
+import { unlessClosing } from '../utils/closing.js';
 import type { Context } from 'grammy';
 import { type AgentOptions, type AgentResponse, type Provider, type ProviderName, type ModelInfo, type AgentUsage, type EditDiffEvent, type ToolResultEvent } from '../providers/types.js';
 
@@ -482,90 +485,8 @@ interface PtySession {
   endOfTurnRejector: ((err: Error) => void) | null;
   idleTimer: NodeJS.Timeout | null;
   hardTimer: NodeJS.Timeout | null;
-  /**
-   * Receives the turn's assistant prose so far, whole each time, while the
-   * turn runs. Fed by `stream` below, never by a raw screen diff.
-   */
-  onProgress?: (progress: string) => void;
-  /** The running turn's live prose, and the timer that keeps it current. */
-  stream: { prose: PtyTurnStream; timer: NodeJS.Timeout } | null;
-  /** Forwards Claude Code's live spinner tip to the Telegram status line. */
-  onTip?: (tip: string | null) => void;
-  /** Last tip value pushed via onTip; gates redundant callbacks. */
-  lastTip: string | null;
-  /** Told when Claude Code starts or stops offering its move-to-background key. See background-hint.ts. */
-  onBackgroundHint?: (offered: boolean) => void;
-  /** Whether the key was on offer when onBackgroundHint was last told. */
-  lastBackgroundHint: boolean;
-  /**
-   * True once the current turn's Stop hook has fired. While true, the
-   * end-of-turn check uses POST_STOP_SETTLE_MS instead of IDLE_MS and stops
-   * requiring the input prompt glyph to be visible (Stop is itself the
-   * authoritative signal; the prompt-visible check was only a heuristic).
-   */
-  stopReceived: boolean;
-  /**
-   * In-flight tool count for the active turn. Bumped on PreToolUse hooks,
-   * decremented on PostToolUse/PostToolUseFailure. While >0 we refuse the
-   * idle-fallback end-of-turn (a long-running tool like telecoder_ask_user
-   * can pause the pty for minutes with no output). Stop is still authoritative
-   * — it only fires after all tools complete, so it can resolve regardless.
-   */
-  inflightTools: number;
-  /**
-   * Wall-clock time we wrote the current turn's prompt to the pty. Used by
-   * the idle fallback together with the JSONL-mtime snapshot below to decide
-   * whether claude has done any work for this prompt yet. Also drives the
-   * NO_JSONL_FALLBACK_MS safety net for slash commands that produce no
-   * JSONL records (e.g. /cost).
-   */
-  submitTimeMs: number;
-  /**
-   * Session-log mtime captured immediately before we submitted the prompt.
-   * The idle fallback refuses to resolve until the current mtime exceeds
-   * this value — claude flushes a record to the log for every assistant
-   * message, tool call, system event, and compact_boundary, so a moving
-   * mtime is a reliable "claude actually did something" signal. Replaces
-   * the older bullet-count heuristic, which silently hung on /compact and
-   * other slash commands that don't emit a `●` glyph.
-   */
-  jsonlMtimeAtSubmit: number;
-  /**
-   * Session-log size captured at the same moment: where this turn's records
-   * begin. A slash command is answered from those alone (see sendToAgent).
-   */
-  jsonlSizeAtSubmit: number;
-  /**
-   * Identity of the last user prompt in the session log at submit time. If it
-   * hasn't changed by end-of-turn, claude never took delivery of our prompt —
-   * a moving mtime isn't proof it did, because `--resume` alone rewrites
-   * bookkeeping records (system, last-prompt) on spawn. Without this check the
-   * turn resolves on that mtime bump and the JSONL read returns the *previous*
-   * turn's answer, which the user sees as a fresh reply to a question the model
-   * never saw.
-   */
-  promptMarkerAtSubmit: UserPromptMarker | undefined;
-  /**
-   * True when the submitted prompt was a slash command. Those can legitimately
-   * finish without adding a prompt record to the log (purely-TUI ones like
-   * /cost render to screen only), so the prompt-landed check above is skipped
-   * for them and the NO_JSONL_FALLBACK_MS path still applies.
-   */
-  submittedSlashCommand: boolean;
-  /**
-   * How this turn moved claude to another session, if it did: Claude Code's
-   * own /clear, /resume or /branch, or a plan approved with "clear context".
-   * The turn's records from then on are in that session's log.
-   */
-  switchedThisTurn: SwitchSource | null;
-  /**
-   * Id of the collapsed paste carrying the current turn's prompt, when claude
-   * swallowed it into a `[Pasted text #N]` placeholder rather than drawing the
-   * text. Undefined when the prompt is on screen literally. _screenHasPromptText
-   * needs it to tell an unsubmitted prompt from a submitted one: with the text
-   * itself never rendered, the placeholder's id is the only handle on it.
-   */
-  submittedPasteId: number | undefined;
+  /** The running turn's live prose, read from the log and the screen, and the timer that keeps it current. */
+  stream: { reader: TurnProseReader; timer: NodeJS.Timeout } | null;
   /** The prompt last typed into the input box, which sizes a clear of it. */
   lastTypedPrompt: string | undefined;
   /**
@@ -602,17 +523,14 @@ interface PtySession {
    */
   updateBannerChecked: boolean;
   /**
-   * Who to ask when a dialog opens *during* the turn, set for as long as one
-   * is in flight.
+   * The turn being run on this pty, from before its prompt is typed until it
+   * has settled.
    *
-   * A dialog before the prompt is submitted has the caller's arguments right
-   * there; one that opens two tool calls later does not, and the end-of-turn
-   * check that notices it runs off a timer with nothing but the session. Any
-   * mode that asks — auto, manual, accept-edits meeting a Bash command —
-   * produces those, so this is what makes those modes usable at all rather
-   * than a way to hang a turn until the hard ceiling.
+   * What notices that something happens in it, such as the end-of-turn check
+   * and its dialogs, runs off a timer or off claude's output with nothing but
+   * the session, so what it needs to act on the turn's behalf is here.
    */
-  turnRelay: { sessionKey: string; options: AgentOptions | undefined } | null;
+  turn: RunningTurn | null;
   /**
    * The turn the bot stopped waiting on with its dialog still open, until the
    * input box is back and what it went on to write has been posted. See
@@ -626,33 +544,11 @@ interface PtySession {
    */
   relayingModal: boolean;
   /**
-   * When the relay last answered a dialog and saw it clear, or null once
-   * claude has visibly picked the turn back up.
-   *
-   * Answering a dialog is the middle of a turn, never the end of one, and for
-   * a moment afterwards the screen cannot tell the difference: the dialog is
-   * gone, the input box is back, the spinner is not drawn yet, and the JSONL
-   * was written before the dialog ever opened. That is every condition the
-   * idle end-of-turn path asks for, so a turn resolved in the gap — and left
-   * claude working with nobody listening.
-   */
-  dialogAnsweredAt: number | null;
-  /** A dialog was answered and closed since this turn began. See turnHold. */
-  dialogClosedThisTurn: boolean;
-  /**
-   * The `/rewind` this turn carried out, and whether the prompt it handed
-   * back has been taken out of the input box yet. The turn's reply is made
-   * from it, in place of the one the command never writes. See rewind.ts.
-   */
-  rewound: { rewind: Rewind; promptCleared: boolean } | null;
-  /**
    * The permission mode the bot last established here, or null before the
    * first turn. A different mode on screen later is one Claude Code moved to
    * itself. See modeClaudeChose.
    */
   appliedMode: AppliedMode | null;
-  /** A turn is being run on this pty, from before its prompt is typed until it has settled. */
-  inTurn: boolean;
   /**
    * The turn is at the keyboard: from the end of its readiness wait until its
    * prompt is in. A `/btw` waits for it, and it waits for a `/btw`
@@ -665,6 +561,26 @@ interface PtySession {
    * live prose doesn't read the screen and the end-of-turn check waits.
    */
   btwOpen: boolean;
+}
+
+interface RunningTurn {
+  sessionKey: string;
+  options: AgentOptions;
+  journal: Journal;
+  /** What claude has of it, from the moment its prompt is typed. Change it with _noteTurn. */
+  sent: SentTurn | null;
+  /** The spinner tip its status line has; gates redundant onTip calls. */
+  tip: string | null;
+  /** Whether Claude Code's move-to-background key was on offer when onBackgroundHint was last told. */
+  backgroundHint: boolean;
+}
+
+/** Whoever has something to type at claude, for a dialog that is in the way: the chat to ask, and where to note it. */
+type DialogAsker = Pick<RunningTurn, 'sessionKey' | 'options' | 'journal'>;
+
+/** How long the pty has to be quiet before the turn is looked at. */
+function idleWindow(turn: RunningTurn): number {
+  return turn.sent?.stopReceived ? POST_STOP_SETTLE_MS : IDLE_MS;
 }
 
 /** A claude nothing has happened in yet, as far as the turn driving goes. */
@@ -680,28 +596,13 @@ function newSessionState() {
     idleTimer: null,
     hardTimer: null,
     stream: null,
-    lastTip: null,
-    lastBackgroundHint: false,
-    stopReceived: false,
-    inflightTools: 0,
-    submitTimeMs: 0,
-    jsonlMtimeAtSubmit: 0,
-    jsonlSizeAtSubmit: 0,
-    promptMarkerAtSubmit: undefined,
-    submittedSlashCommand: false,
-    switchedThisTurn: null,
-    submittedPasteId: undefined,
     lastTypedPrompt: undefined,
     boxMayHold: undefined,
     updateBannerChecked: false,
-    turnRelay: null,
+    turn: null,
     pausedTurn: null,
     relayingModal: false,
-    dialogAnsweredAt: null,
-    dialogClosedThisTurn: false,
-    rewound: null,
     appliedMode: null,
-    inTurn: false,
     typing: false,
     btwOpen: false,
   };
@@ -750,7 +651,10 @@ export class PtyProvider implements Provider {
     // for a workspace change and restart it, background work and all.
     onSessionMove((sessionKey, cwd) => {
       const live = this.sessions.get(sessionKey);
-      if (live) live.cwd = cwd;
+      if (!live) return;
+      live.cwd = cwd;
+      this._noteTurn(live, { cwd });
+      if (live.stream) this._startStream(live);
     });
     // Claude Code's own /clear, /resume or /branch put a live pty on another
     // session. Its hooks name that one from here on, and its log is where the
@@ -762,12 +666,14 @@ export class PtyProvider implements Provider {
       live.claudeSessionId = claudeSessionId;
       // The usage of the conversation that was left.
       this.usageCache.delete(sessionKey);
-      if (!live.inTurn) return;
       // What was measured at submit was measured in the other log.
-      live.switchedThisTurn = source;
-      live.jsonlSizeAtSubmit = sessionJsonlSize(live.cwd, claudeSessionId);
-      live.promptMarkerAtSubmit = undefined;
-      if (live.stream) this._startStream(live, sessionKey);
+      this._noteTurn(live, {
+        claudeSessionId,
+        switched: source,
+        logSize: sessionJsonlSize(live.cwd, claudeSessionId),
+        promptMarker: undefined,
+      });
+      if (live.stream) this._startStream(live);
     });
   }
 
@@ -939,33 +845,47 @@ export class PtyProvider implements Provider {
     return true;
   }
 
-  async sendToAgent(sessionKey: string, message: string, options?: AgentOptions): Promise<AgentResponse> {
+  /**
+   * Run a turn: take a prompt to claude, and give back what came of it.
+   *
+   * One that was under way when the bot restarted comes through here again, and
+   * goes on from where its journal says it was.
+   */
+  async sendToAgent(sessionKey: string, message: string, options: AgentOptions = {}): Promise<AgentResponse> {
+    const journal = options.journal ?? memoryJournal();
     // A provider switch or a cross-backend /resume may have queued a recap of
     // the conversation this fresh session continues.
-    const promptToSend = withPendingCarryOver(sessionKey, message);
+    const promptToSend = await journal.step('prompt', () => withPendingCarryOver(sessionKey, message));
 
     // Timestamp of the newest compaction already on disk before this turn.
     // Any compaction with a later timestamp afterward was produced by this turn
     // — a manual `/compact` or an auto-compaction that fired near the limit —
     // and we surface it to the caller (compaction renders no `●`, so it's
-    // invisible to screen scraping otherwise). See _resolveCompaction below.
-    const preCompact = this._readLastCompaction(sessionKey);
-    const compactionBeforeMs = preCompact?.timestampMs ?? 0;
+    // invisible to screen scraping otherwise).
+    const compactionBeforeMs = await journal.step(
+      'compaction-before',
+      () => this._readLastCompaction(sessionKey)?.timestampMs ?? 0,
+    );
 
-    let finalScreenText: string;
+    let ran: { sent: SentTurn; screenText: string } | undefined;
     try {
-      finalScreenText = await this._runPtyTurn(sessionKey, promptToSend, options);
+      ran = await this._runPtyTurn({ sessionKey, options: { ...options, journal }, journal, sent: null, tip: null, backgroundHint: false }, promptToSend);
     } catch (err) {
+      // The next bot goes on with the turn.
+      await unlessClosing();
       // If the user cancelled (/cancel), the pty kill in the abort
       // path was deliberate. Return a graceful "cancelled" response instead
       // of bubbling the error up to handleMessage — handleCancel already
       // showed the user a "🛑 Cancelled" banner; we just need this promise
       // to settle cleanly so subsequent queued messages can proceed.
-      if (isCancelled(sessionKey)) {
-        return { text: '🛑 Cancelled.', toolsUsed: [] };
-      }
-      throw err;
+      if (!isCancelled(sessionKey)) throw err;
     }
+    // Nor is there anything to say about one cancelled before its prompt went in.
+    if (!ran) return { text: '🛑 Cancelled.', toolsUsed: [] };
+    const { sent, screenText: finalScreenText } = ran;
+    // As far as this turn goes. What comes after its end is claude's own.
+    const log = readTurnInLog(sent.cwd, sent.claudeSessionId, sent.logSize);
+
     // Prefer the JSONL session log over screen scraping. A single turn can
     // emit multiple `●` text blocks separated by tool calls (e.g. "let me
     // check X" → Bash → "found it, here's the answer"); replyFromScreen only
@@ -984,15 +904,8 @@ export class PtyProvider implements Provider {
     // retry repeats it. Only bail when the log demonstrably still ends on the
     // turn it ended on before we submitted; a missing log or missing baseline
     // falls through to the screen-scrape guards below.
-    const turnSession = this.sessions.get(sessionKey);
-    const markerNow = this._currentPromptMarker(sessionKey);
-    const markerAtSubmit = turnSession?.promptMarkerAtSubmit;
-    if (
-      turnSession
-      && !turnSession.submittedSlashCommand
-      && markerNow && markerAtSubmit
-      && markerNow.id === markerAtSubmit.id
-    ) {
+    const markerNow = log && lastUserPromptIn(log.upToEnd);
+    if (!sent.slashCommand && markerNow && markerNow.id === sent.promptMarker?.id) {
       // Distinguish the two ways the log can fail to move. If claude says it
       // isn't saving the transcript, the prompt was almost certainly answered
       // — we simply can't read it — and the cure is environmental, not a retry.
@@ -1016,12 +929,12 @@ export class PtyProvider implements Provider {
     //
     // A command that moved claude to another session wrote its records in
     // that session's log, and most print nothing: what it did is the answer.
-    const fromJsonl = !turnSession?.submittedSlashCommand
-      ? this._readAssistantResponseFromJsonl(sessionKey)
-      : turnSession.switchedThisTurn
-        ? this._readCommandReplySince(sessionKey, turnSession.submitTimeMs)
-          ?? switchNote(turnSession.switchedThisTurn, turnSession.claudeSessionId)
-        : this._readCommandReply(sessionKey, turnSession.jsonlSizeAtSubmit) ?? '';
+    const fromJsonl = !sent.slashCommand
+      ? log && lastAssistantTurnText(log.upToEnd)
+      : sent.switched
+        ? readCommandReplySince(sent.cwd, sent.claudeSessionId, sent.submittedAt)
+          ?? switchNote(sent.switched, sent.claudeSessionId)
+        : (log && commandReplyIn(log.records)) ?? '';
 
     // First-turn-in-fresh-cwd failure: claude's TUI is still rendering the
     // welcome banner when _waitForReady's ❯ check trips, our prompt+Enter
@@ -1038,8 +951,8 @@ export class PtyProvider implements Provider {
 
     // Prose already pushed to the chat mid-turn (an ask_user question flushes
     // its own set-up text above the buttons) would otherwise be repeated here,
-    // since the JSONL read returns every text record of the turn. Strip it and
-    // retire the marker — see turn-prose.ts.
+    // since the JSONL read returns every text record of the turn. Strip it —
+    // see turn-prose.ts.
     //
     // A log that holds this prompt but no text after it has already answered:
     // there's nothing to send yet, and the screen can't do better. All it has
@@ -1049,14 +962,13 @@ export class PtyProvider implements Provider {
     //
     // Nor is there anything to look into when the turn was stopped before it
     // wrote any: a dialog answered No, or Esc. The log says so itself.
-    if (fromJsonl === undefined && !this._turnInterrupted(sessionKey)) {
-      this._logNoReplyInLog(sessionKey, turnSession, !!markerNow, finalScreenText);
+    if (fromJsonl === undefined && !(log && turnInterruptedIn(log.upToEnd))) {
+      this._logNoReplyInLog(sessionKey, sent, !!markerNow, finalScreenText);
     }
     const { text: assistantResponse, sentEarlier } = splitDelivered(
       fromJsonl ?? (markerNow ? '' : replyFromScreen(finalScreenText)),
-      getDeliveredProse(sessionKey),
+      deliveredProse(journal),
     );
-    clearDeliveredProse(sessionKey);
 
     const usage = this._refreshUsageFromJsonl(sessionKey);
 
@@ -1066,11 +978,8 @@ export class PtyProvider implements Provider {
     // `usage` reflect the last *real* assistant turn, not the zeroed
     // synthetic), but we still need to surface the failure to the caller — a
     // silent successful return would fire "✅ Done" as if the turn succeeded.
-    const botSession = sessionManager.getSession(sessionKey);
-    if (botSession?.claudeSessionId) {
-      const apiError = readLastApiErrorFromJsonl(botSession.workingDirectory, botSession.claudeSessionId);
-      if (apiError) throw new ClaudeApiError(apiError);
-    }
+    const apiError = log && lastApiErrorIn(log.upToEnd);
+    if (apiError) throw new ClaudeApiError(apiError);
 
     const nextPromptSuggestion = await this._awaitPromptSuggestion(sessionKey);
 
@@ -1089,9 +998,8 @@ export class PtyProvider implements Provider {
     let text = assistantResponse;
     // `/rewind` writes nothing to the log. What it did is known from the
     // dialog the relay answered for it, and that is the reply.
-    if (turnSession?.rewound) {
-      const report = await this._rewindReport(turnSession, turnSession.rewound);
-      turnSession.rewound = null;
+    if (sent.rewound) {
+      const report = await this._rewindReport(this.sessions.get(sessionKey), sent.rewound);
       text = text ? `${report}\n\n${text}` : report;
     }
     let compaction: { trigger: 'manual' | 'auto'; preTokens: number } | undefined;
@@ -1120,6 +1028,7 @@ export class PtyProvider implements Provider {
       usage,
       ...(compaction ? { compaction } : {}),
       ...(nextPromptSuggestion ? { nextPromptSuggestion } : {}),
+      logFrom: sent.logSize,
     };
   }
 
@@ -1157,40 +1066,18 @@ export class PtyProvider implements Provider {
   }
 
   /**
-   * Read the last assistant turn's full text from the JSONL session log.
-   * Returns undefined when there's no session yet or the log hasn't been
-   * written — sendToAgent falls back to screen scrape in that case.
-   */
-  private _readAssistantResponseFromJsonl(sessionKey: string): string | undefined {
-    const botSession = sessionManager.getSession(sessionKey);
-    if (!botSession?.claudeSessionId) return undefined;
-    return readLastAssistantTurnText(botSession.workingDirectory, botSession.claudeSessionId);
-  }
-
-  /** Whether the session's log ends on a turn that was stopped (see readTurnInterrupted). */
-  private _turnInterrupted(sessionKey: string): boolean {
-    const botSession = sessionManager.getSession(sessionKey);
-    return !!botSession?.claudeSessionId
-      && readTurnInterrupted(botSession.workingDirectory, botSession.claudeSessionId);
-  }
-
-  /**
    * Record why a finished turn had no reply text in the log. This can't be
    * worked out afterwards: whether Stop had arrived separates a turn that
    * ended without text from one the bot ended before the text was written,
    * and the log and screen have both moved on by the next look.
    */
   private _logNoReplyInLog(
-    sessionKey: string, session: PtySession | undefined, logHasPrompt: boolean, screenText: string,
+    sessionKey: string, sent: SentTurn, logHasPrompt: boolean, screenText: string,
   ): void {
-    const botSession = sessionManager.getSession(sessionKey);
-    const logTail = botSession?.claudeSessionId
-      ? describeLogTail(botSession.workingDirectory, botSession.claudeSessionId, NO_REPLY_LOG_RECORDS)
-      : [];
-    const elapsed = session ? `${Math.round((Date.now() - session.submitTimeMs) / 1000)}s` : 'unknown';
+    const logTail = describeLogTail(sent.cwd, sent.claudeSessionId, NO_REPLY_LOG_RECORDS);
     console.warn(
-      `[PtyProvider] ${sessionKey}: no reply text in the log ${elapsed} after submitting `
-      + `(stop received: ${session?.stopReceived ?? 'unknown'}, tools in flight: ${session?.inflightTools ?? 'unknown'}, `
+      `[PtyProvider] ${sessionKey}: no reply text in the log ${Math.round((Date.now() - sent.submittedAt) / 1000)}s after submitting `
+      + `(stop received: ${sent.stopReceived}, tools in flight: ${Object.keys(sent.tools).length}, `
       + `log has this prompt: ${logHasPrompt}) — ${logHasPrompt ? 'sending an empty reply' : 'reading the reply off the screen'}`,
     );
     console.warn(
@@ -1201,20 +1088,6 @@ export class PtyProvider implements Provider {
       `[PtyProvider] ${sessionKey}: last screen lines:\n`
       + tailLines(screenText, STUCK_SCREEN_LINES).map((l) => `  | ${l.trimEnd()}`).join('\n'),
     );
-  }
-
-  /** What a slash command answered with, from the records it wrote after `fromByte`. */
-  private _readCommandReply(sessionKey: string, fromByte: number): string | undefined {
-    const botSession = sessionManager.getSession(sessionKey);
-    if (!botSession?.claudeSessionId) return undefined;
-    return readCommandReply(botSession.workingDirectory, botSession.claudeSessionId, fromByte);
-  }
-
-  /** {@link _readCommandReply} for a command that moved claude to another session: what it wrote there since `sinceMs`. */
-  private _readCommandReplySince(sessionKey: string, sinceMs: number): string | undefined {
-    const botSession = sessionManager.getSession(sessionKey);
-    if (!botSession?.claudeSessionId) return undefined;
-    return readCommandReplySince(botSession.workingDirectory, botSession.claudeSessionId, sinceMs);
   }
 
   /**
@@ -1257,48 +1130,65 @@ export class PtyProvider implements Provider {
     return usage;
   }
 
-  private async _runPtyTurn(sessionKey: string, prompt: string, options?: AgentOptions): Promise<string> {
-    const session = this._getOrCreateSession(sessionKey, options);
+  /**
+   * Take a prompt to claude and wait until the turn it starts is over. Undefined
+   * when it was cancelled before the prompt went in.
+   */
+  private async _runPtyTurn(turn: RunningTurn, prompt: string): Promise<{ sent: SentTurn; screenText: string } | undefined> {
+    const { sessionKey, options, journal } = turn;
+    const abortSignal = options.abortController?.signal;
+
+    // Claude has had the prompt since before the bot restarted.
+    const before = turnWithClaude(journal);
+    const running = this.sessions.get(sessionKey);
+    if (before && running?.term.pid !== before.pid) {
+      // Its claude is gone, and the log has all there is of the turn.
+      if (!readTurnInLog(before.cwd, before.claudeSessionId, before.logSize)?.ended) throw new TurnCutOffError();
+      return { sent: before, screenText: '' };
+    }
+    if (abortSignal?.aborted && !before) return undefined;
+
+    const session = before && running ? running : this._getOrCreateSession(sessionKey, options);
+    if (before) turn.sent = before;
+    // A bot that crashed while it typed may have left the prompt in the box.
+    else if (running === session) session.boxMayHold ??= journal.get<SentTurn>('turn')?.prompt;
+    session.turn = turn;
 
     // Bind the in-flight options to claude's session_id so hook callbacks
     // dispatched by the IPC server can find the right AgentOptions to fire.
-    // onClaudeStop is the Stop hook bridge — flips stopReceived and re-arms
-    // the idle timer with the shorter settle window so we don't wait the
-    // full IDLE_MS if no more chunks arrive after Stop fires.
     const activeTurn: ActiveTurn = {
       sessionKey,
-      options: options ?? {},
+      options,
+      // The Stop hook bridge — notes it and re-arms the idle timer with the
+      // shorter settle window so we don't wait the full IDLE_MS if no more
+      // chunks arrive after Stop fires.
       onClaudeStop: () => {
-        session.stopReceived = true;
-        if (session.endOfTurnResolver) {
-          if (session.idleTimer) clearTimeout(session.idleTimer);
-          session.idleTimer = setTimeout(() => this._checkEndOfTurn(session), POST_STOP_SETTLE_MS);
-        }
+        this._noteTurn(session, { stopReceived: true });
+        if (session.endOfTurnResolver) this._checkEndOfTurnIn(session, POST_STOP_SETTLE_MS);
       },
-      onToolStart: () => { session.inflightTools++; },
-      onToolEnd: () => {
-        session.inflightTools = Math.max(0, session.inflightTools - 1);
+      onToolStart: (id) => {
+        if (turn.sent?.tools[id] !== undefined) return false;
+        this._noteTurn(session, { tools: { ...turn.sent?.tools, [id]: Date.now() } });
+        return true;
+      },
+      onToolEnd: (id) => {
+        const { [id]: startedAt, ...others } = turn.sent?.tools ?? {};
+        this._noteTurn(session, { tools: others });
         // A tool just completed — the screen may be about to update. If the
         // idle timer was waiting, reschedule it so we don't fire while output
         // is still settling.
-        if (session.endOfTurnResolver && session.idleTimer) {
-          clearTimeout(session.idleTimer);
-          const idleMs = session.stopReceived ? POST_STOP_SETTLE_MS : IDLE_MS;
-          session.idleTimer = setTimeout(() => this._checkEndOfTurn(session), idleMs);
-        }
+        if (session.endOfTurnResolver && session.idleTimer) this._checkEndOfTurnIn(session, idleWindow(turn));
+        return startedAt;
       },
     };
     registerActiveTurn(session.startedAs, activeTurn);
     // Kept past this turn: claude starts a turn of its own when a background
     // task reports back, and a tool it calls there — ask_user, send_file —
     // reaches the user in this chat.
-    if (options?.telegramCtx) registerSessionChat(session.startedAs, sessionKey, options.telegramCtx);
+    if (options.telegramCtx) registerSessionChat(session.startedAs, sessionKey, options.telegramCtx);
     // Tell the monitor relay we're in a turn so it suppresses event posts
     // for assistant text that's being delivered through the normal pipeline.
     markTurnStart(sessionKey);
-    // Start clean: a turn that died before its end-of-turn strip must not
-    // leave a marker behind that eats the front of the next turn's reply.
-    clearDeliveredProse(sessionKey);
 
     // Mid-turn abort. Two stages:
     //   1. Write Esc (0x1b) into the pty — claude code's TUI shortcut for
@@ -1308,7 +1198,6 @@ export class PtyProvider implements Provider {
     //      The next turn will respawn with --resume to restore conversation
     //      context from the JSONL log, so the user loses at most their place
     //      in the in-memory transcript — not the conversation itself.
-    const abortSignal = options?.abortController?.signal;
     let abortKillTimer: NodeJS.Timeout | null = null;
     const abortHandler = () => {
       try { this._pressEscToInterrupt(session); } catch { /* pty already gone */ }
@@ -1320,166 +1209,178 @@ export class PtyProvider implements Provider {
         }
       }, 2000);
     };
-    if (abortSignal?.aborted) {
-      // Pre-aborted (e.g. user hit /cancel before we even started writing). Skip
-      // the whole pty round-trip and return whatever's currently on screen.
-      unregisterActiveTurn(session.startedAs);
-      return this._getScreenText(session);
-    }
     abortSignal?.addEventListener('abort', abortHandler);
 
-    session.inTurn = true;
     this._keep(sessionKey, session);
     try {
-      if (await this._awaitReady(session, sessionKey, options, abortSignal) === 'aborted') {
-        return this._getScreenText(session);
-      }
-      // A /btw has the keyboard until its panel is closed, an overlay command
-      // until it is done. Taking it over is synchronous with the last look at
-      // the lock, so a /btw that starts after this sees `typing` and waits.
-      for (let lock = this.keyboardLocks.get(sessionKey); lock; lock = this.keyboardLocks.get(sessionKey)) await lock;
-      if (abortSignal?.aborted) return this._getScreenText(session);
-      session.typing = true;
+      if (!before && !await this._submit(session, turn, prompt)) return undefined;
+      this._startStream(session);
+      await journal.wait('confirmed', async () => {
+        await this._confirmSubmitted(session, turn.sent!, abortSignal);
+        // What the hooks told of until now was about the turn before.
+        this._noteTurn(session, { stopReceived: false, tools: {} });
+        return true;
+      });
+      // The prompt is in; a /btw may type alongside the turn from here.
+      session.typing = false;
+      const ended = this._awaitEndOfTurn(session, turn);
+      // Cancelled before the bot restarted, which may have come before claude stopped.
+      if (before && abortSignal?.aborted) abortHandler();
+      return { screenText: await ended, sent: turn.sent! };
+    } finally {
+      session.turn = null;
+      session.typing = false;
+      this._stopStream(session);
+      if (abortKillTimer) clearTimeout(abortKillTimer);
+      abortSignal?.removeEventListener('abort', abortHandler);
+      unregisterActiveTurn(session.startedAs);
+      // Re-enabled once the turn pipeline has delivered what came of it (markTurnEnd).
+      markTurnOver(sessionKey);
+      if (this.sessions.get(sessionKey) === session) this._keep(sessionKey, session);
+    }
+  }
+
+  /**
+   * Get the prompt into claude, as soon as claude can take it. False when it was
+   * cancelled before it was in.
+   */
+  private async _submit(session: PtySession, turn: RunningTurn, prompt: string): Promise<boolean> {
+    const { sessionKey, options, journal } = turn;
+    const abortSignal = options.abortController?.signal;
+    journal.waiting();
+    if (await this._awaitReady(session, turn, abortSignal) === 'aborted') return false;
+    // A /btw has the keyboard until its panel is closed, an overlay command
+    // until it is done. Taking it over is synchronous with the last look at
+    // the lock, so a /btw that starts after this sees `typing` and waits.
+    for (let lock = this.keyboardLocks.get(sessionKey); lock; lock = this.keyboardLocks.get(sessionKey)) await lock;
+    if (abortSignal?.aborted) return false;
+    session.typing = true;
+    // One step, so that a restart finds the prompt in or not, and never half in.
+    return journal.step('sent', async () => {
       this._maybeRelayUpdateBanner(session, sessionKey);
       await this._typeHeldRename(session, sessionKey, prompt);
       await this._applyPermissionMode(session, sessionKey);
       await this._clearAfterEsc(session);
+      markTurnSent(sessionKey);
+      const { cwd, claudeSessionId, term: { pid } } = session;
+      turn.sent = newSentTurn({ pid, cwd, claudeSessionId }, prompt);
+      journal.set('turn', turn.sent);
+      return this._typePrompt(session, prompt, abortSignal);
+    });
+  }
 
-      // Baseline for the idle fallback: capture both wall-clock and the
-      // session-log mtime now, so _checkEndOfTurn can tell whether claude has
-      // actually produced output for *this* prompt (mtime advanced) or we're
-      // looking at a no-op slash command (mtime unchanged → NO_JSONL_FALLBACK_MS
-      // safety net).
-      session.submitTimeMs = Date.now();
-      session.jsonlMtimeAtSubmit = this._currentJsonlMtimeMs(sessionKey);
-      session.jsonlSizeAtSubmit = this._currentJsonlSize(sessionKey);
-      // Which turn the log ends on right now, so end-of-turn can prove our
-      // prompt actually landed rather than trusting a bumped mtime.
-      session.promptMarkerAtSubmit = this._currentPromptMarker(sessionKey);
-      session.submittedSlashCommand = prompt.trimStart().startsWith('/');
-      session.switchedThisTurn = null;
-      session.rewound = null;
-
-      // Submit handling for claude's TUI input editor:
-      //
-      // claude v2.1.143 integrated an Nvim-style multi-line editor (the
-      // status bar shows "ctrl+g to edit in Nvim"). It uses a size/timing
-      // heuristic to decide whether stdin is a paste vs typing, and on a
-      // freshly-spawned PTY (where claude is still mid-init when our prompt
-      // arrives) that heuristic occasionally folds the trailing \r into the
-      // paste buffer instead of treating it as Enter — the prompt then sits
-      // in the input box unsent, the model never runs, and the welcome
-      // banner is what survives end-of-turn extraction.
-      //
-      // Three-part defence:
-      //   1. Wrap the prompt in bracketed-paste markers (xterm DECSET 2004).
-      //      Claude's editor parses them and strips them, so the model sees
-      //      the same payload as before, but the END marker unambiguously
-      //      closes the paste — the next byte (\r) is then a real keystroke.
-      //   2. Echo-verify: poll the screen until the prompt provably reaches
-      //      the editor — either its opening words appear in the input box,
-      //      or claude collapses it into a `[Pasted text #N]` placeholder.
-      //      Both prove claude's input loop consumed our bytes; the second is
-      //      what a prompt of four or more lines always looks like.
-      //   3. Retry loop: if echo-verify misses (claude's input loop wasn't
-      //      receptive yet — happens on first-launch of a fresh PTY when
-      //      ❯ is drawn before the editor is wired up), clear whatever the
-      //      last attempt may have left in the box, wait a beat and write
-      //      again. The welcome-banner guard in sendToAgent is the final
-      //      safety net.
-      const ECHO_CAP_MS = 2_000;
-      const MAX_ATTEMPTS = 3;
-      const RETRY_BACKOFF_MS = 750;
-      let echoed = false;
-      let pasteId: number | undefined;
-      session.lastTypedPrompt = prompt;
-      for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-        if (attempt > 0) {
-          console.warn(`[PtyProvider] echo-verify miss on attempt ${attempt}/${MAX_ATTEMPTS}, retrying write`);
-          await new Promise((r) => setTimeout(r, RETRY_BACKOFF_MS));
-          // Empty the box first. A paste that landed too late to be seen is
-          // still in the editor, and pasting on top of it would submit the
-          // prompt twice over.
-          await this._clearInputBox(session, prompt);
-          await new Promise((r) => setTimeout(r, CLEAR_SETTLE_MS));
-        }
-        // Snapshot after the clear: echo-verify proves the prompt landed by
-        // what this write *added* to the screen, and the clear is the last
-        // thing to change it beforehand.
-        const screenBefore = this._getScreenText(session);
-        session.term.write(`\x1b[200~${prompt}\x1b[201~`);
-        ({ echoed, pasteId } = await this._waitForPromptEcho(
-          session, prompt, ECHO_CAP_MS, screenBefore,
-        ));
-        if (echoed || abortSignal?.aborted) break;
-      }
-      // /cancel landed while the text was going in. It hasn't been submitted, so
-      // it needn't be: Enter would hand claude the very prompt just cancelled.
-      if (abortSignal?.aborted) {
-        session.boxMayHold = undefined;
+  /**
+   * Type the prompt and press Enter. False when it was cancelled meanwhile, and
+   * not submitted.
+   *
+   * claude v2.1.143 integrated an Nvim-style multi-line editor (the
+   * status bar shows "ctrl+g to edit in Nvim"). It uses a size/timing
+   * heuristic to decide whether stdin is a paste vs typing, and on a
+   * freshly-spawned PTY (where claude is still mid-init when our prompt
+   * arrives) that heuristic occasionally folds the trailing \r into the
+   * paste buffer instead of treating it as Enter — the prompt then sits
+   * in the input box unsent, the model never runs, and the welcome
+   * banner is what survives end-of-turn extraction.
+   *
+   * Three-part defence:
+   *   1. Wrap the prompt in bracketed-paste markers (xterm DECSET 2004).
+   *      Claude's editor parses them and strips them, so the model sees
+   *      the same payload as before, but the END marker unambiguously
+   *      closes the paste — the next byte (\r) is then a real keystroke.
+   *   2. Echo-verify: poll the screen until the prompt provably reaches
+   *      the editor — either its opening words appear in the input box,
+   *      or claude collapses it into a `[Pasted text #N]` placeholder.
+   *      Both prove claude's input loop consumed our bytes; the second is
+   *      what a prompt of four or more lines always looks like.
+   *   3. Retry loop: if echo-verify misses (claude's input loop wasn't
+   *      receptive yet — happens on first-launch of a fresh PTY when
+   *      ❯ is drawn before the editor is wired up), clear whatever the
+   *      last attempt may have left in the box, wait a beat and write
+   *      again. The welcome-banner guard in sendToAgent is the final
+   *      safety net.
+   */
+  private async _typePrompt(session: PtySession, prompt: string, abortSignal?: AbortSignal): Promise<boolean> {
+    const ECHO_CAP_MS = 2_000;
+    const MAX_ATTEMPTS = 3;
+    const RETRY_BACKOFF_MS = 750;
+    let echoed = false;
+    let pasteId: number | undefined;
+    session.lastTypedPrompt = prompt;
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      if (attempt > 0) {
+        console.warn(`[PtyProvider] echo-verify miss on attempt ${attempt}/${MAX_ATTEMPTS}, retrying write`);
+        await new Promise((r) => setTimeout(r, RETRY_BACKOFF_MS));
+        // Empty the box first. A paste that landed too late to be seen is
+        // still in the editor, and pasting on top of it would submit the
+        // prompt twice over.
         await this._clearInputBox(session, prompt);
-        return this._getScreenText(session);
+        await new Promise((r) => setTimeout(r, CLEAR_SETTLE_MS));
       }
-      // Enter only once the text is provably in the editor. Writing it anyway
-      // was how a swallowed paste turned into a keypress: whatever had focus
-      // took the \r, and when that was a dialog it answered it — measured
-      // against a live pty, a prompt pasted at `/model` and followed by \r
-      // selected the highlighted row and saved it. A prompt that did not land
-      // is a prompt to report, not one to punctuate.
-      if (!echoed) {
-        // Say what the screen actually looked like. Every attempt reports the
-        // same sentence to the user, and on its own it names nothing that
-        // would tell one cause from another — a prompt claude collapsed and
-        // we failed to recognise, a dialog that ate the paste, an editor not
-        // yet wired up. Three days of this failing daily produced logs that
-        // could not distinguish them, so the screen goes in the log before
-        // the box is cleared.
-        const screenAtFailure = this._getScreenText(session);
-        const seen = pastePlaceholders(screenAtFailure)
-          .map((pl) => `#${pl.id}+${pl.lines}`).join(' ') || 'none';
-        console.warn(
-          `[PtyProvider] echo-verify gave up: wanted needle ${JSON.stringify(promptNeedle(prompt))}`
-          + ` in the input box, or a paste placeholder with an id new since the write`
-          + ` (we sent ${pasteLineCount(prompt)} lines);`
-          + ` box held ${JSON.stringify(inputBoxText(screenAtFailure) ?? null)};`
-          + ` placeholders on screen: ${seen}`,
-        );
-        console.warn(
-          `[PtyProvider] screen at failure:\n${
-            tailLines(screenAtFailure, 16).join('\n')}`,
-        );
-        // Leave the editor as we found it. Anything the failed attempts did
-        // land would otherwise sit in the box and ride along with whatever
-        // the user sends next.
-        await this._clearInputBox(session, prompt);
-        throw new UndeliveredError(
-          "Claude Code's input box didn't take your message, so nothing was sent. "
-          + 'Please send it again.',
-        );
-      }
-      session.submittedPasteId = pasteId;
-      session.term.write('\r');
-      this._startStream(session, sessionKey);
-      await this._confirmSubmitted(session, sessionKey, prompt, abortSignal);
-      // The prompt is in; a /btw may type alongside the turn from here.
-      session.typing = false;
-
-      // From here until the turn ends, a dialog can open with nobody holding
-      // these arguments — the end-of-turn timer is all that's watching.
-      session.turnRelay = { sessionKey, options };
-      return await this._awaitEndOfTurn(session);
-    } finally {
-      session.inTurn = false;
-      session.typing = false;
-      this._stopStream(session);
-      session.turnRelay = null;
-      if (abortKillTimer) clearTimeout(abortKillTimer);
-      abortSignal?.removeEventListener('abort', abortHandler);
-      unregisterActiveTurn(session.startedAs);
-      // Re-enable monitor-event relay; the turn pipeline is done forwarding.
-      markTurnEnd(sessionKey);
-      if (this.sessions.get(sessionKey) === session) this._keep(sessionKey, session);
+      // Snapshot after the clear: echo-verify proves the prompt landed by
+      // what this write *added* to the screen, and the clear is the last
+      // thing to change it beforehand.
+      const screenBefore = this._getScreenText(session);
+      session.term.write(`\x1b[200~${prompt}\x1b[201~`);
+      ({ echoed, pasteId } = await this._waitForPromptEcho(
+        session, prompt, ECHO_CAP_MS, screenBefore,
+      ));
+      if (echoed || abortSignal?.aborted) break;
     }
+    // /cancel landed while the text was going in. It hasn't been submitted, so
+    // it needn't be: Enter would hand claude the very prompt just cancelled.
+    if (abortSignal?.aborted) {
+      session.boxMayHold = undefined;
+      await this._clearInputBox(session, prompt);
+      return false;
+    }
+    // Enter only once the text is provably in the editor. Writing it anyway
+    // was how a swallowed paste turned into a keypress: whatever had focus
+    // took the \r, and when that was a dialog it answered it — measured
+    // against a live pty, a prompt pasted at `/model` and followed by \r
+    // selected the highlighted row and saved it. A prompt that did not land
+    // is a prompt to report, not one to punctuate.
+    if (!echoed) {
+      // Say what the screen actually looked like. Every attempt reports the
+      // same sentence to the user, and on its own it names nothing that
+      // would tell one cause from another — a prompt claude collapsed and
+      // we failed to recognise, a dialog that ate the paste, an editor not
+      // yet wired up. Three days of this failing daily produced logs that
+      // could not distinguish them, so the screen goes in the log before
+      // the box is cleared.
+      const screenAtFailure = this._getScreenText(session);
+      const seen = pastePlaceholders(screenAtFailure)
+        .map((pl) => `#${pl.id}+${pl.lines}`).join(' ') || 'none';
+      console.warn(
+        `[PtyProvider] echo-verify gave up: wanted needle ${JSON.stringify(promptNeedle(prompt))}`
+        + ` in the input box, or a paste placeholder with an id new since the write`
+        + ` (we sent ${pasteLineCount(prompt)} lines);`
+        + ` box held ${JSON.stringify(inputBoxText(screenAtFailure) ?? null)};`
+        + ` placeholders on screen: ${seen}`,
+      );
+      console.warn(
+        `[PtyProvider] screen at failure:\n${
+          tailLines(screenAtFailure, 16).join('\n')}`,
+      );
+      // Leave the editor as we found it. Anything the failed attempts did
+      // land would otherwise sit in the box and ride along with whatever
+      // the user sends next.
+      await this._clearInputBox(session, prompt);
+      throw new UndeliveredError(
+        "Claude Code's input box didn't take your message, so nothing was sent. "
+        + 'Please send it again.',
+      );
+    }
+    this._noteTurn(session, { pasteId });
+    session.term.write('\r');
+    return true;
+  }
+
+  /** Note what was seen of the running turn, where the next bot finds it too. */
+  private _noteTurn(session: PtySession, changes: Partial<SentTurn>): void {
+    const { turn } = session;
+    if (!turn?.sent) return;
+    Object.assign(turn.sent, changes);
+    turn.journal.set('turn', turn.sent);
   }
 
   private _getOrCreateSession(sessionKey: string, options?: AgentOptions, ahead = false): PtySession {
@@ -1501,9 +1402,6 @@ export class PtyProvider implements Provider {
         && this._keepsBuild(existing, sessionKey)) {
         // Reuse the live pty so claude keeps prior turns in context.
         existing.lastUsedAt = Date.now();
-        existing.onProgress = options?.onProgress;
-        existing.onTip = options?.onTip;
-        existing.onBackgroundHint = options?.onBackgroundHint;
         if (existing.idUnclaimed && !ahead) {
           existing.idUnclaimed = false;
           sessionManager.setClaudeSessionId(sessionKey, existing.claudeSessionId, options?.providerName);
@@ -1586,9 +1484,6 @@ export class PtyProvider implements Provider {
 
     const session: PtySession = {
       ...newSessionState(),
-      onProgress: options?.onProgress,
-      onTip: options?.onTip,
-      onBackgroundHint: options?.onBackgroundHint,
       awaitingResumeReplay: resuming,
       idUnclaimed,
       term,
@@ -1769,55 +1664,59 @@ export class PtyProvider implements Provider {
     session.xterm.write(chunk);
     watchData(session.xterm, chunk);
 
-    // Mirror Claude Code's live spinner tip into the Telegram status line.
-    // The tip is drawn in place at the bottom of the TUI — scrape it directly
-    // and only fire when it actually changes (including when it clears to null).
-    if (session.onTip) {
+    const { turn } = session;
+    if (turn) {
+      // Mirror Claude Code's live spinner tip into the Telegram status line.
+      // The tip is drawn in place at the bottom of the TUI — scrape it directly
+      // and only fire when it actually changes (including when it clears to null).
       const tip = scrapeTip(session.xterm);
-      if (tip !== session.lastTip) {
-        session.lastTip = tip;
-        session.onTip(tip);
+      if (tip !== turn.tip) {
+        turn.tip = tip;
+        turn.options.onTip?.(tip);
       }
-    }
-
-    // The same for the line that offers to move a running command to the
-    // background: the chat's status line carries it while Claude Code's does.
-    if (session.onBackgroundHint) {
+      // The same for the line that offers to move a running command to the
+      // background: the chat's status line carries it while Claude Code's does.
       const offered = scrapeBackgroundHint(session.xterm) !== null;
-      if (offered !== session.lastBackgroundHint) {
-        session.lastBackgroundHint = offered;
-        session.onBackgroundHint(offered);
+      if (offered !== turn.backgroundHint) {
+        turn.backgroundHint = offered;
+        turn.options.onBackgroundHint?.(offered);
       }
-    }
-
-    if (session.endOfTurnResolver) {
-      if (session.idleTimer) clearTimeout(session.idleTimer);
-      const idleMs = session.stopReceived ? POST_STOP_SETTLE_MS : IDLE_MS;
-      session.idleTimer = setTimeout(() => this._checkEndOfTurn(session), idleMs);
+      if (session.endOfTurnResolver) this._checkEndOfTurnIn(session, idleWindow(turn));
     }
   }
 
-  private _checkEndOfTurn(session: PtySession) {
-    if (!session.endOfTurnResolver) return;
+  /** Look whether the turn is over once the pty has had `ms` to stay quiet, or it's time to look again. */
+  private _checkEndOfTurnIn(session: PtySession, ms: number): void {
+    if (session.idleTimer) clearTimeout(session.idleTimer);
+    session.idleTimer = setTimeout(() => this._checkEndOfTurn(session), ms);
+  }
 
-    const idleMs = session.stopReceived ? POST_STOP_SETTLE_MS : IDLE_MS;
+  private _checkEndOfTurn(session: PtySession) {
+    const { turn } = session;
+    if (!session.endOfTurnResolver || !turn?.sent) return;
+    const { sent } = turn;
+
+    const idleMs = idleWindow(turn);
     const sinceLast = Date.now() - session.lastChunkAt;
     const isIdle = sinceLast >= idleMs;
+    // The log has the end of the turn. What the screen shows may be claude's
+    // next one by now, which it started itself.
+    const endedInLog = session.stream?.reader.ended ?? false;
 
     // A /btw panel can cover the input box and read as a dialog, and it hides
     // the interrupt hint the idle path goes by. Its keys are the /btw's to
     // press, and the turn is still running under it.
     if (session.btwOpen) {
-      session.idleTimer = setTimeout(() => this._checkEndOfTurn(session), idleMs);
+      this._checkEndOfTurnIn(session, idleMs);
       return;
     }
     // Ahead of the in-flight guard below, deliberately: claude asks for
-    // permission *inside* a tool call, so inflightTools is >0 for exactly the
+    // permission *inside* a tool call, so a tool is running for exactly the
     // dialogs this catches, and checking after it would never see one.
-    if (isIdle && !session.relayingModal
+    if (isIdle && !endedInLog && !session.relayingModal
       && blockingModal(this._getScreenText(session), screenMarks(session.xterm))) {
       this._relayMidTurn(session);
-      session.idleTimer = setTimeout(() => this._checkEndOfTurn(session), idleMs);
+      this._checkEndOfTurnIn(session, idleMs);
       return;
     }
     // The relay still has the dialog in hand. That holds for a moment after
@@ -1825,7 +1724,11 @@ export class PtyProvider implements Provider {
     // the input box for the relay to take out, and a turn handed back before
     // then would have the next message typed onto the end of it.
     if (session.relayingModal) {
-      session.idleTimer = setTimeout(() => this._checkEndOfTurn(session), idleMs);
+      this._checkEndOfTurnIn(session, idleMs);
+      return;
+    }
+    if (endedInLog) {
+      this._endTurn(session);
       return;
     }
 
@@ -1837,9 +1740,8 @@ export class PtyProvider implements Provider {
     // NO_JSONL_FALLBACK_MS to cover purely-TUI slash commands like /cost.
     // The JSONL-mtime gate replaces an older bullet-count check that hung
     // indefinitely on /compact because compaction renders no `●` glyph.
-    const jsonlMtime = this._lookupJsonlMtime(session);
-    const sawJsonlActivity = jsonlMtime > session.jsonlMtimeAtSubmit;
-    const sinceSubmit = Date.now() - session.submitTimeMs;
+    const sawJsonlActivity = sessionJsonlMtimeMs(sent.cwd, sent.claudeSessionId) > sent.logMtime;
+    const sinceSubmit = Date.now() - sent.submittedAt;
     const claudeProducedSomething = sawJsonlActivity || sinceSubmit >= NO_JSONL_FALLBACK_MS;
     // Idle plus a visible prompt is not end-of-turn. The glyph is drawn for
     // the whole turn, so all that separates a finished turn from a paused one
@@ -1858,48 +1760,42 @@ export class PtyProvider implements Provider {
     // off until claude proves which it is, bounded so a dialog whose answer
     // genuinely did end the turn still resolves. Stop stays authoritative: it
     // fires at the real end of a turn, so it is never worth waiting past.
-    const resume = dialogResumeState(session.dialogAnsweredAt, {
+    const inflightTools = Object.keys(sent.tools).length;
+    const resume = dialogResumeState(sent.dialogAnsweredAt, {
       generating: stillGenerating,
-      inflightTools: session.inflightTools,
+      inflightTools,
       now: Date.now(),
       graceMs: DIALOG_RESUME_GRACE_MS,
     });
-    session.dialogAnsweredAt = resume.answeredAt;
-    const resumingAfterDialog = resume.resuming;
+    if (resume.answeredAt !== sent.dialogAnsweredAt) this._noteTurn(session, { dialogAnsweredAt: resume.answeredAt });
 
     const hold = turnHold({
-      stopReceived: session.stopReceived,
-      inflightTools: session.inflightTools,
+      stopReceived: sent.stopReceived,
+      inflightTools,
       isIdle,
       hasInputBox: this._hasInputBox(session),
       stillGenerating,
       claudeProducedSomething,
-      resumingAfterDialog,
+      resumingAfterDialog: resume.resuming,
       stopWaitOver: sinceLast >= STOP_WAIT_MS,
       // A slash command fires no Stop and writes no end to the log.
-      turnEndedInLog: () => session.submittedSlashCommand || readTurnEnded(session.cwd, session.claudeSessionId),
-      turnInterruptedAtDialog: () => session.dialogClosedThisTurn
-        && readTurnInterrupted(session.cwd, session.claudeSessionId),
+      turnEndedInLog: () => sent.slashCommand || readTurnEnded(sent.cwd, sent.claudeSessionId),
+      turnInterruptedAtDialog: () => sent.dialogClosed
+        && readTurnInterrupted(sent.cwd, sent.claudeSessionId),
     });
-    // A refused tool never reports back: its count goes with the turn.
-    if (hold === null && session.inflightTools > 0 && !session.stopReceived) session.inflightTools = 0;
 
     // A count that outlived its Stop is a lost hook, not a live tool. Say so:
     // silence here is what made a two-hour hang look like a long turn.
-    if (session.stopReceived && session.inflightTools > 0) {
+    if (sent.stopReceived && inflightTools > 0) {
       console.warn(
-        `[PtyProvider] ${session.claudeSessionId}: Stop fired with ${session.inflightTools} tool(s) `
+        `[PtyProvider] ${sent.claudeSessionId}: Stop fired with ${inflightTools} tool(s) `
         + 'still counted as open — a PostToolUse hook was lost; trusting Stop',
       );
-      session.inflightTools = 0;
+      this._noteTurn(session, { tools: {} });
     }
 
     if (hold === null) {
-      const resolved = session.endOfTurnResolver;
-      session.endOfTurnResolver = null;
-      session.endOfTurnRejector = null;
-      if (session.hardTimer) clearTimeout(session.hardTimer);
-      resolved(this._getScreenText(session));
+      this._endTurn(session);
     } else {
       // If we're only waiting on NO_JSONL_FALLBACK_MS, re-arm just past the
       // deadline so a no-op slash command doesn't sit on an idle timer that
@@ -1916,33 +1812,18 @@ export class PtyProvider implements Provider {
         : hold === 'tools' || hold === 'stop'
           ? idleMs
           : Math.min(idleRemaining, fallbackRemaining);
-      session.idleTimer = setTimeout(() => this._checkEndOfTurn(session), wait);
+      this._checkEndOfTurnIn(session, wait);
     }
   }
 
-  /** Identity of the last user prompt in the active session's log, if any. */
-  private _currentPromptMarker(sessionKey: string): UserPromptMarker | undefined {
-    const botSession = sessionManager.getSession(sessionKey);
-    if (!botSession?.claudeSessionId) return undefined;
-    return readLastUserPromptMarker(botSession.workingDirectory, botSession.claudeSessionId);
-  }
-
-  /** Cheap fs.stat on the active session's JSONL log; 0 if not on disk yet. */
-  private _currentJsonlMtimeMs(sessionKey: string): number {
-    const botSession = sessionManager.getSession(sessionKey);
-    if (!botSession?.claudeSessionId) return 0;
-    return sessionJsonlMtimeMs(botSession.workingDirectory, botSession.claudeSessionId);
-  }
-
-  /** Size in bytes of the active session's JSONL log; 0 if not on disk yet. */
-  private _currentJsonlSize(sessionKey: string): number {
-    const botSession = sessionManager.getSession(sessionKey);
-    if (!botSession?.claudeSessionId) return 0;
-    return sessionJsonlSize(botSession.workingDirectory, botSession.claudeSessionId);
-  }
-
-  private _lookupJsonlMtime(session: PtySession): number {
-    return sessionJsonlMtimeMs(session.cwd, session.claudeSessionId);
+  /** The turn is over: hand its wait the screen as it is now. */
+  private _endTurn(session: PtySession): void {
+    const resolve = session.endOfTurnResolver;
+    session.endOfTurnResolver = null;
+    session.endOfTurnRejector = null;
+    if (session.idleTimer) clearTimeout(session.idleTimer);
+    if (session.hardTimer) clearTimeout(session.hardTimer);
+    resolve?.(this._getScreenText(session));
   }
 
   private _hasInputBox(session: PtySession): boolean {
@@ -1969,14 +1850,14 @@ export class PtyProvider implements Provider {
     let signature: string | null = null;
     let stillSince = Date.now();
     const look = () => {
-      if (session.endOfTurnResolver !== turn || !session.turnRelay) return;
+      if (session.endOfTurnResolver !== turn) return;
       const screenText = this._getScreenText(session);
       const current = screenSignature(screenText);
       if (current !== signature) {
         signature = current;
         stillSince = Date.now();
       } else if (Date.now() - stillSince >= IDLE_MS && !session.relayingModal && !session.btwOpen
-        && blockingModal(screenText, screenMarks(session.xterm))) {
+        && !session.stream?.reader.ended && blockingModal(screenText, screenMarks(session.xterm))) {
         this._relayMidTurn(session);
       }
       setTimeout(look, DIALOG_WATCH_MS);
@@ -1984,28 +1865,15 @@ export class PtyProvider implements Provider {
     setTimeout(look, DIALOG_WATCH_MS);
   }
 
-  private _awaitEndOfTurn(session: PtySession): Promise<string> {
+  private _awaitEndOfTurn(session: PtySession, turn: RunningTurn): Promise<string> {
     return new Promise((resolve, reject) => {
       // Intentionally NOT resetting xterm: the pty is shared across turns.
-      // stopReceived MUST be reset — it's per-turn state and the previous turn
-      // left it true. inflightTools should already be 0 at end-of-turn but
-      // reset defensively in case a Pre→Post pair was skipped (e.g. claude
-      // killed mid-tool).
-      session.stopReceived = false;
-      session.inflightTools = 0;
-      // Per-turn, like stopReceived: a dialog answered in the previous turn
-      // must not hold this one's first idle check off.
-      session.dialogAnsweredAt = null;
-      session.dialogClosedThisTurn = false;
-      // Each turn gets a fresh Telegram status message (StreamState.tip starts
-      // null), so clear lastTip to force a re-push of the current tip.
-      session.lastTip = null;
-      session.lastBackgroundHint = false;
       session.endOfTurnResolver = resolve;
       session.endOfTurnRejector = reject;
-      session.idleTimer = setTimeout(() => this._checkEndOfTurn(session), IDLE_MS);
+      this._checkEndOfTurnIn(session, IDLE_MS);
       this._watchForDialog(session, resolve);
-      const startedAt = Date.now();
+      turn.journal.waiting();
+      const startedAt = turn.sent!.submittedAt;
       let extended = false;
       const pastCap = () => {
         if (!session.endOfTurnRejector) return;
@@ -2025,7 +1893,9 @@ export class PtyProvider implements Provider {
         session.endOfTurnRejector = null;
         r(new Error(`turn exceeded ${Date.now() - startedAt}ms with claude no longer working`));
       };
-      session.hardTimer = setTimeout(pastCap, MAX_TURN_MS);
+      // From when it was submitted, though a turn that a restart finds past that
+      // gets a moment, to be seen to have ended.
+      session.hardTimer = setTimeout(pastCap, Math.max(TURN_RECHECK_MS, startedAt + MAX_TURN_MS - Date.now()));
     });
   }
 
@@ -2171,9 +2041,9 @@ export class PtyProvider implements Provider {
    * chat-ready message on every outcome that isn't a delivered prompt.
    */
   private async _awaitReady(
-    session: PtySession, sessionKey: string, options: AgentOptions | undefined,
-    abortSignal?: AbortSignal,
+    session: PtySession, asker: DialogAsker, abortSignal?: AbortSignal,
   ): Promise<'ready' | 'aborted'> {
+    const { sessionKey } = asker;
     // A pty spawned with --resume is still replaying the transcript; give it
     // the patience that needs rather than pasting into a busy editor.
     const resuming = session.awaitingResumeReplay;
@@ -2192,7 +2062,7 @@ export class PtyProvider implements Provider {
       const verdict = await this._waitForReady(session, sessionKey, idleMs, capMs, ceilingMs, abortSignal);
       if (verdict === 'ready') {
         session.awaitingResumeReplay = false;
-        await this._postPausedTurnReply(session, sessionKey, options);
+        await this._postPausedTurnReply(session, asker);
         return 'ready';
       }
       if (verdict === 'aborted') return 'aborted';
@@ -2209,7 +2079,7 @@ export class PtyProvider implements Provider {
       if (verdict === 'modal') {
         // Throws unless a key was actually pressed, in which case we go round
         // and wait for the input box the dialog was covering.
-        await this._relayModal(session, sessionKey, options, 'before-prompt');
+        await this._relayModal(session, asker, 'before-prompt');
         continue;
       }
       // Leave awaitingResumeReplay set on failure: the replay is still the
@@ -2385,19 +2255,19 @@ export class PtyProvider implements Provider {
    * meets it in `_awaitReady` and gets offered the same buttons again.
    */
   private _relayMidTurn(session: PtySession): void {
-    const relay = session.turnRelay;
-    if (!relay) return;
+    const { turn } = session;
+    if (!turn) return;
 
     session.relayingModal = true;
-    void this._relayModal(session, relay.sessionKey, relay.options, 'mid-turn')
+    void this._relayModal(session, turn, 'mid-turn')
       .catch((error: unknown) => {
         // Still open: claude is paused on it, not finished, and carries on
         // once someone answers. Remember the turn, so what it writes then
         // still reaches the chat. See paused-turn.ts.
         if (blockingModal(this._getScreenText(session), screenMarks(session.xterm))) {
           session.pausedTurn = {
-            promptId: this._currentPromptMarker(relay.sessionKey)?.id,
-            delivered: getDeliveredProse(relay.sessionKey),
+            promptId: readLastUserPromptMarker(session.cwd, session.claudeSessionId)?.id,
+            delivered: deliveredProse(turn.journal),
           };
         }
         this._failTurn(session, error instanceof Error ? error : new Error(String(error)));
@@ -2412,26 +2282,25 @@ export class PtyProvider implements Provider {
    *
    * Best-effort: a failure here must not cost the prompt that is waiting.
    */
-  private async _postPausedTurnReply(
-    session: PtySession, sessionKey: string, options: AgentOptions | undefined,
-  ): Promise<void> {
+  private async _postPausedTurnReply(session: PtySession, { sessionKey, options }: DialogAsker): Promise<void> {
     const paused = session.pausedTurn;
     if (!paused) return;
-    session.pausedTurn = null;
-    const ctx = (options as { telegramCtx?: Context } | undefined)?.telegramCtx;
-    if (!ctx?.chat?.id) return;
+    const ctx = options.telegramCtx as Context | undefined;
     try {
       const rest = pausedTurnRemainder(
         paused,
-        this._currentPromptMarker(sessionKey)?.id,
+        readLastUserPromptMarker(session.cwd, session.claudeSessionId)?.id,
         readLastAssistantTurnText(session.cwd, session.claudeSessionId),
       );
-      if (!rest) return;
       const { messageSender } = await import('../telegram/message-sender.js');
-      await messageSender.sendMessage(ctx, rest);
-      // Under this prompt's live message: its own answer goes below it.
-      messageSender.noteInterveningPost(sessionKey);
-      console.log(`[PtyProvider] ${sessionKey}: posted the rest of a turn left paused on a dialog`);
+      await uninterrupted(async () => {
+        session.pausedTurn = null;
+        if (!rest || !ctx?.chat?.id) return;
+        await messageSender.sendMessage(ctx, rest);
+        // Under this prompt's live message: its own answer goes below it.
+        messageSender.noteInterveningPost(sessionKey);
+      });
+      if (rest) console.log(`[PtyProvider] ${sessionKey}: posted the rest of a turn left paused on a dialog`);
     } catch (error) {
       console.warn(`[PtyProvider] ${sessionKey}: couldn't post a paused turn's reply:`, sanitizeError(error));
     }
@@ -2457,11 +2326,10 @@ export class PtyProvider implements Provider {
    * how it is reported: its own message says so, and the chat gets no error. Nothing is pressed on a timeout: see modal-relay.ts for why
    * an unanswered dialog is left exactly as it is.
    */
-  private async _relayModal(
-    session: PtySession, sessionKey: string, options: AgentOptions | undefined, stage: RelayStage,
-  ): Promise<void> {
+  private async _relayModal(session: PtySession, asker: DialogAsker, stage: RelayStage): Promise<void> {
+    const { sessionKey, options, journal } = asker;
     const modal = parseModal(this._getScreenText(session), screenMarks(session.xterm));
-    const ctx = (options as { telegramCtx?: Context } | undefined)?.telegramCtx;
+    const ctx = options.telegramCtx as Context | undefined;
     if (!ctx?.chat?.id) {
       // No chat to ask in — a scheduled run, or a turn started without a ctx.
       // The dialog still rides out in the error so it isn't lost entirely.
@@ -2481,6 +2349,7 @@ export class PtyProvider implements Provider {
       settleMs: DIALOG_SETTLE_MS,
     }, dialogHooks({
       sessionKey,
+      journal,
       ctx,
       // Only a turn that streams has prose of its own in the log to post.
       flushes: () => stage === 'mid-turn' && session.stream !== null,
@@ -2492,8 +2361,7 @@ export class PtyProvider implements Provider {
     // Marked only now, with the dialog gone: from here the screen looks like a
     // finished turn until claude resumes, and _checkEndOfTurn needs to know
     // not to believe it.
-    session.dialogAnsweredAt = Date.now();
-    session.dialogClosedThisTurn = true;
+    this._noteTurn(session, { dialogAnsweredAt: Date.now(), dialogClosed: true });
 
     if (approvesPlan(outcome.steps)) this._afterPlanApproval(session, sessionKey);
 
@@ -2539,8 +2407,8 @@ export class PtyProvider implements Provider {
     session: PtySession, sessionKey: string, ctx: Context, stage: RelayStage, rewind: Rewind,
   ): Promise<void> {
     const promptCleared = await this._clearRestoredPrompt(session, rewind, REWIND_PROMPT_WAIT_MS);
-    if (stage === 'mid-turn' && session.submittedSlashCommand) {
-      session.rewound = { rewind, promptCleared };
+    if (stage === 'mid-turn' && session.turn?.sent?.slashCommand) {
+      this._noteTurn(session, { rewound: { rewind, promptCleared } });
       return;
     }
     const report = await this._rewindReport(session, { rewind, promptCleared });
@@ -2591,8 +2459,10 @@ export class PtyProvider implements Provider {
    * summary puts back only once it is done.
    */
   private async _rewindReport(
-    session: PtySession, rewound: { rewind: Rewind; promptCleared: boolean },
+    session: PtySession | undefined, rewound: { rewind: Rewind; promptCleared: boolean },
   ): Promise<string> {
+    // Its claude ended meanwhile, and the input box with it.
+    if (!session) return rewindReport(rewound.rewind, { promptCleared: true });
     const promptCleared = rewound.promptCleared || await this._clearRestoredPrompt(session, rewound.rewind, 0);
     console.log(
       `[PtyProvider] ${session.claudeSessionId}: /rewind (${rewound.rewind.choice})`
@@ -2630,7 +2500,7 @@ export class PtyProvider implements Provider {
     const command = renameCommand(name);
     if (!command) return 'no-name';
     const session = this.sessions.get(sessionKey);
-    const idle = session && !session.inTurn && !session.endOfTurnResolver && !this.keyboardLocks.has(sessionKey)
+    const idle = session && !session.turn && !this.keyboardLocks.has(sessionKey)
       && this._hasInputBox(session) && !isGenerating(this._getScreenText(session));
     if (!session || !idle) {
       this.heldRenames.set(sessionKey, {
@@ -2641,12 +2511,10 @@ export class PtyProvider implements Provider {
     }
     this.heldRenames.delete(sessionKey);
     const release = this._takeKeyboard(sessionKey);
-    session.inTurn = true;
     this._keep(sessionKey, session);
     try {
       await this._typeRename(session, command);
     } finally {
-      session.inTurn = false;
       release();
     }
     return 'renamed';
@@ -2812,8 +2680,8 @@ export class PtyProvider implements Provider {
     if (this.sessions.get(sessionKey) !== session) return { ok: false, reason: 'no-session' };
     // A claude just started, or still replaying its transcript, opens its
     // input box in its own time; a turn would wait for it the same way.
-    if ((fresh || session.awaitingResumeReplay) && !session.inTurn) {
-      await this._awaitReady(session, sessionKey, options);
+    if ((fresh || session.awaitingResumeReplay) && !session.turn) {
+      await this._awaitReady(session, { sessionKey, options: options ?? {}, journal: memoryJournal() });
     }
     if (session.relayingModal || session.btwOpen) return { ok: false, reason: 'dialog-open' };
     const screen = this._getScreenText(session);
@@ -2913,17 +2781,11 @@ export class PtyProvider implements Provider {
    * Slash commands skip the whole thing — they needn't write a record at all,
    * and blind \r retries would be the only outcome.
    */
-  private async _confirmSubmitted(
-    session: PtySession,
-    sessionKey: string,
-    prompt: string,
-    abortSignal?: AbortSignal,
-  ): Promise<boolean> {
-    if (session.submittedSlashCommand) return true;
+  private async _confirmSubmitted(session: PtySession, sent: SentTurn, abortSignal?: AbortSignal): Promise<boolean> {
+    if (sent.slashCommand) return true;
 
-    const baselineId = session.promptMarkerAtSubmit?.id;
     const deadline = Date.now() + SUBMIT_CONFIRM_CAP_MS;
-    let seenMtime = session.jsonlMtimeAtSubmit;
+    let seenMtime = sent.logMtime;
     let lastRetryAt = Date.now();
 
     while (Date.now() < deadline) {
@@ -2931,12 +2793,11 @@ export class PtyProvider implements Provider {
       // _awaitEndOfTurn handles both, and retrying \r into a dead term or a
       // cancelled turn is pointless.
       if (abortSignal?.aborted) return false;
-      if (this.sessions.get(sessionKey) !== session) return false;
-      const mtime = this._currentJsonlMtimeMs(sessionKey);
+      if (![...this.sessions.values()].includes(session)) return false;
+      const mtime = sessionJsonlMtimeMs(sent.cwd, sent.claudeSessionId);
       if (mtime !== seenMtime) {
         seenMtime = mtime;
-        const markerNow = this._currentPromptMarker(sessionKey);
-        if (markerNow && markerNow.id !== baselineId) return true;
+        if (promptIsInLog(sent)) return true;
       }
       if (Date.now() - lastRetryAt >= SUBMIT_RETRY_EVERY_MS) {
         lastRetryAt = Date.now();
@@ -2947,7 +2808,7 @@ export class PtyProvider implements Provider {
           console.warn('[PtyProvider] transcript saving is off — cannot confirm submission from the log');
           return false;
         }
-        if (this._screenHasPromptText(session, prompt)) {
+        if (this._screenHasPromptText(session, sent)) {
           console.warn('[PtyProvider] prompt still in the input box after Enter — re-sending submit');
           session.term.write('\r');
         }
@@ -2959,20 +2820,20 @@ export class PtyProvider implements Provider {
   }
 
   /** True if the prompt is still sitting unsent in the input box. */
-  private _screenHasPromptText(session: PtySession, prompt: string): boolean {
+  private _screenHasPromptText(session: PtySession, { prompt, pasteId }: SentTurn): boolean {
     const screenText = this._getScreenText(session);
     // A collapsed paste never renders its own text, so the placeholder's id is
     // the only handle on it — and only the box counts, because the frames the
     // box scrolls off keep showing the placeholder it held at the time, which
     // a whole-screen scan would go on finding long after Enter took it.
-    const pasteId = session.submittedPasteId;
     if (pasteId !== undefined) {
       return inputBoxPastePlaceholders(screenText).some((p) => p.id === pasteId);
     }
     const needle = promptNeedle(prompt);
     // Too short to match reliably — assume it's still pending and let the
-    // caller re-send; a stray Enter on an empty input box is a no-op.
-    if (!needle) return true;
+    // caller re-send; a stray Enter on an empty input box is a no-op. On a
+    // dialog it is an answer.
+    if (!needle) return hasInputBox(screenText);
     // Same reasoning as the placeholder branch, and the same trap: a submitted
     // prompt is drawn into the transcript and stays there, so a whole-screen
     // search reports "still unsent" forever and re-fires Enter into a session
@@ -3097,39 +2958,42 @@ export class PtyProvider implements Provider {
   }
 
   /**
-   * Start feeding the turn's live prose to onProgress (pty-stream.ts): the
-   * records the turn writes to the log from submit on, and the text block it
-   * is streaming on screen. Started once the prompt is submitted and stopped
+   * Follow the turn in the log, and feed its live prose to onProgress
+   * (pty-stream.ts): the records the turn writes from submit on, and the text
+   * block it is streaming on screen. Started once the prompt is submitted and stopped
    * when the turn settles either way, so a turn claude starts on its own — which
    * monitor-relay delivers whole when it closes — never streams.
    */
-  private _startStream(session: PtySession, sessionKey: string): void {
+  private _startStream(session: PtySession): void {
     this._stopStream(session);
-    if (!session.onProgress) return;
-    const botSession = sessionManager.getSession(sessionKey);
-    if (!botSession?.claudeSessionId) return;
+    const { turn } = session;
+    if (!turn?.sent) return;
+    const { sent, options, journal } = turn;
     const reader = new TurnProseReader(
-      sessionJsonlPath(botSession.workingDirectory, botSession.claudeSessionId),
-      session.jsonlSizeAtSubmit,
-      session.submittedSlashCommand,
+      sessionJsonlPath(sent.cwd, sent.claudeSessionId),
+      sent.logSize,
+      sent.slashCommand,
     );
     const prose = new PtyTurnStream(
       reader,
-      (text) => session.onProgress?.(text),
-      () => getDeliveredProse(sessionKey),
+      (text) => options.onProgress?.(text),
+      () => deliveredProse(journal),
     );
     const timer = setInterval(() => {
       try {
         // Text only streams while the turn runs and nothing is asked of the
         // user; the log still has records to bring in either way.
-        const screenMayStream = !session.stopReceived && !session.relayingModal && !session.btwOpen;
+        const screenMayStream = !sent.stopReceived && !reader.ended && !session.relayingModal && !session.btwOpen;
         prose.tick(screenMayStream ? this._getScreenText(session) : undefined, session.xterm.cols);
       } catch (err) {
         console.warn('[PtyProvider] live prose tick failed:', err instanceof Error ? err.message : err);
       }
+      // Without waiting for the screen to stand still: claude can have gone
+      // straight on with a turn of its own.
+      if (reader.ended) this._checkEndOfTurn(session);
     }, STREAM_TICK_MS);
     timer.unref?.();
-    session.stream = { prose, timer };
+    session.stream = { reader, timer };
   }
 
   private _stopStream(session: PtySession): void {
@@ -3242,6 +3106,7 @@ export class PtyProvider implements Provider {
       aliases: sessionAliasesOf(session.startedAs),
       launch: session.launch,
       busy: this._atKeyboard(sessionKey, session),
+      inTurn: session.turn !== null,
       idUnclaimed: session.idUnclaimed,
       awaitingResumeReplay: session.awaitingResumeReplay,
       updateBannerChecked: session.updateBannerChecked,
@@ -3259,7 +3124,7 @@ export class PtyProvider implements Provider {
 
   /** A turn, a `/btw` or a command of the bot's is under way in this claude. */
   private _atKeyboard(sessionKey: string, session: PtySession): boolean {
-    return session.inTurn || session.btwOpen || this.keyboardLocks.has(sessionKey);
+    return session.turn !== null || session.btwOpen || this.keyboardLocks.has(sessionKey);
   }
 
   /** Keep the host up to date from now on. See _keep. */
@@ -3271,9 +3136,10 @@ export class PtyProvider implements Provider {
 
   /**
    * Go on with a claude that was running when the bot restarted. The caller has
-   * made its conversation the chat's again (startup/adopt-claudes.ts).
+   * made its conversation the chat's again (startup/adopt-claudes.ts), and says
+   * whether a turn that was running in it goes on too.
    */
-  async adopt({ pty, screen }: RunningClaude, kept: KeptSession, telegramCtx: Context): Promise<void> {
+  async adopt({ pty, screen }: RunningClaude, kept: KeptSession, telegramCtx: Context, turnGoesOn: boolean): Promise<void> {
     const { sessionKey } = kept;
     const xterm = new Terminal({ cols: COLS, rows: ROWS, scrollback: 1000, allowProposedApi: true });
     const session: PtySession = {
@@ -3302,7 +3168,7 @@ export class PtyProvider implements Provider {
     for (const alias of kept.aliases) aliasSession(alias, kept.startedAs);
     registerSessionChat(kept.startedAs, sessionKey, telegramCtx);
     if (kept.wakeups) restoreWakeups(sessionKey, kept.wakeups);
-    if (kept.relay) restoreRelay(sessionKey, kept.relay);
+    if (kept.relay) restoreRelay(sessionKey, kept.relay, turnGoesOn);
     this._wire(sessionKey, session);
     // Until xterm has parsed it, the screen reads as empty.
     await new Promise<void>((resolve) => { xterm.write('', resolve); });
@@ -3310,14 +3176,14 @@ export class PtyProvider implements Provider {
 
   /**
    * The bot is on its way out. Claudes in the Claude host go on without it,
-   * for the next one to adopt, except those in the middle of something of this
-   * bot's, whose turn ends with it. The others end here.
+   * for the next one to adopt, and so do the turns running in them. One in the
+   * middle of something else of this bot's, at its keyboard, ends here.
    */
   async shutdown(): Promise<void> {
     if (!claudesOutliveRestart()) return this.closeAll();
     this.closing = true;
     for (const [sessionKey, session] of [...this.sessions]) {
-      if (this._atKeyboard(sessionKey, session)) this._cleanupSession(sessionKey);
+      if (this._atKeyboard(sessionKey, session) && !session.turn) this._cleanupSession(sessionKey);
     }
     // A reply on its way out still goes; what comes after it is the next bot's.
     suspendRelays();
@@ -3585,6 +3451,34 @@ export function preToolUseWithoutChat(): string {
   return `${DENY_MARKER_START}TeleCoder permission gate is on but has no Telegram chat on record for this session, so nobody can approve tools. Denied.${DENY_MARKER_END}`;
 }
 
+/** What tells one tool call from another in a turn. */
+function callId(body: Record<string, unknown>): string {
+  return String(body.tool_use_id || body.tool_name);
+}
+
+/** A tool call starts in a turn of TeleCoder's: bring the chat and the bookkeeping up to date. */
+function noteToolStart(
+  turn: ActiveTurn, toolName: string, toolInput: Record<string, unknown>, body: Record<string, unknown>,
+): void {
+  // One that was at the gate when the bot restarted comes in again.
+  if (turn.onToolStart?.(callId(body)) === false) return;
+  fireAndForget('onToolStart', () => turn.options.onToolStart?.(toolName, toolInput));
+
+  // Arm the relay so any task-notifications that fire AFTER this turn ends
+  // still get routed to Telegram, and register the task with the tracker
+  // behind /tasks. See classifyAsyncTool for which tools qualify.
+  const asyncKind = classifyAsyncTool(toolName, toolInput);
+  if (asyncKind) armAsyncTool(turn, asyncKind, toolInput, body);
+
+  // PushNotification: claude's "ping the user" tool. The native impl fires
+  // an OS-level notification on the bot host (no real user there); for us
+  // Telegram is the notification surface, so we relay the message text.
+  if (toolName === 'PushNotification') {
+    const message = String(toolInput.message ?? '').trim();
+    if (message) relayPushNotification(turn.sessionKey, message);
+  }
+}
+
 registerIpcHandler('/hook/preToolUse', async (turn, body, signal, journal) => {
   const toolName = String(body.tool_name ?? 'unknown');
   const toolInput = (body.tool_input ?? {}) as Record<string, unknown>;
@@ -3596,25 +3490,7 @@ registerIpcHandler('/hook/preToolUse', async (turn, body, signal, journal) => {
     // The hook fails closed, so a bug in the bookkeeping must not reach the
     // reply: it would block every tool rather than miss a UI update.
     try {
-      turn.onToolStart?.();
-      fireAndForget('onToolStart', () => turn.options.onToolStart?.(toolName, toolInput));
-      if (typeof body.tool_use_id === 'string' && body.tool_use_id) {
-        (turn.toolStartedAt ??= new Map()).set(body.tool_use_id, Date.now());
-      }
-
-      // Arm the relay so any task-notifications that fire AFTER this turn ends
-      // still get routed to Telegram, and register the task with the tracker
-      // behind /tasks. See classifyAsyncTool for which tools qualify.
-      const asyncKind = classifyAsyncTool(toolName, toolInput);
-      if (asyncKind) armAsyncTool(turn, asyncKind, toolInput, body);
-
-      // PushNotification: claude's "ping the user" tool. The native impl fires
-      // an OS-level notification on the bot host (no real user there); for us
-      // Telegram is the notification surface, so we relay the message text.
-      if (toolName === 'PushNotification') {
-        const message = String(toolInput.message ?? '').trim();
-        if (message) relayPushNotification(turn.sessionKey, message);
-      }
+      noteToolStart(turn, toolName, toolInput, body);
     } catch (err) {
       console.error('[PTY hook] preToolUse bookkeeping threw:', sanitizeError(err));
     }
@@ -3636,10 +3512,9 @@ registerIpcHandler('/hook/preToolUse', async (turn, body, signal, journal) => {
       journal,
     });
     if (decision.block) {
-      // Bump the inflight counter back down — the tool isn't actually going
-      // to run, so PostToolUse won't fire and inflightTools would otherwise
-      // stay stuck high.
-      if (!turn.selfStarted) turn.onToolEnd?.();
+      // The tool isn't actually going to run, so PostToolUse won't fire and it
+      // would otherwise count as running for the rest of the turn.
+      turn.onToolEnd?.(callId(body));
       return `${DENY_MARKER_START}${decision.reason}${DENY_MARKER_END}`;
     }
   }
@@ -3659,8 +3534,7 @@ registerIpcHandler('/hook/postToolUse', (turn, body) => {
   // background, and so does one the user moved there with /ctrlb. Track it
   // from here, dated from when it actually started: the cap's response says
   // how long it ran, and for the user's move the PreToolUse hook noted when.
-  const startedAt = turn.toolStartedAt?.get(toolUseId);
-  turn.toolStartedAt?.delete(toolUseId);
+  const startedAt = turn.onToolEnd?.(callId(body));
   if (!turn.selfStarted && movedToBackground(toolName, toolInput, body.tool_response)) {
     const ranForMs = Number((body.tool_response as { timedOutAfterMs?: unknown }).timedOutAfterMs) || 0;
     armAsyncTool(turn, 'bash_background', toolInput, body, ranForMs > 0 ? Date.now() - ranForMs : startedAt ?? Date.now());
@@ -3703,7 +3577,6 @@ registerIpcHandler('/hook/postToolUse', (turn, body) => {
   const handOver = midTurnHookAnswer(turn.sessionKey, startedBy, body);
   if (turn.selfStarted) return handOver ?? { ok: true };
 
-  turn.onToolEnd?.();
   fireAndForget('onToolEnd', () => turn.options.onToolEnd?.());
 
   if (toolName === 'Edit' || toolName === 'Write') {
@@ -3736,10 +3609,9 @@ registerIpcHandler('/hook/postToolUseFailure', (turn, body) => {
   const toolInput = (body.tool_input ?? {}) as Record<string, unknown>;
   const toolUseId = String(body.tool_use_id ?? '');
 
-  turn.toolStartedAt?.delete(toolUseId);
+  turn.onToolEnd?.(callId(body));
   // A failed call started nothing that a task-notification will end.
   if (toolUseId && classifyAsyncTool(toolName, toolInput)) onAsyncToolReturned(turn.sessionKey, toolUseId, 'failed');
-  turn.onToolEnd?.();
   fireAndForget('onToolEnd', () => turn.options.onToolEnd?.());
   const event: ToolResultEvent = {
     toolUseId,
@@ -3752,8 +3624,8 @@ registerIpcHandler('/hook/postToolUseFailure', (turn, body) => {
   return { ok: true };
 });
 
-// Stop fires when claude finishes responding. PtyProvider's onClaudeStop sets
-// stopReceived on the live pty session so end-of-turn detection switches to
+// Stop fires when claude finishes responding. PtyProvider's onClaudeStop notes
+// it with the turn so end-of-turn detection switches to
 // the short settle window and stops requiring the input prompt to be visible.
 // Between our turns too, for the wake-ups still pending at the end of a turn
 // claude started itself (session-wakeups.ts); such a turn has no onClaudeStop.

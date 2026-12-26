@@ -16,6 +16,8 @@ const fake = vi.hoisted(() => ({
   answer: null as number | null, // index tapped, or null for a timeout
   answers: [] as (number | null | 'hold')[], // one per question when set: index, timeout, or never answered
   asked: [] as string[][],
+  ids: [] as string[], // the id each question was opened under
+  gone: false, // the question's message was deleted by hand
   sent: [] as string[],
   edited: [] as string[],
   deleted: [] as number[],
@@ -53,11 +55,13 @@ vi.mock('../../src/claude/pty-idle-reaper.js', () => ({
 vi.mock('../../src/claude/ask-user.js', () => ({
   questionTimeoutMs: () => 600_000,
   withdrawPendingQuestion: () => { fake.withdrawn++; },
-  createPendingQuestion: (labels: string[]) => {
+  createPendingQuestion: (labels: string[], _timeoutMs: number, _key: string, _who: number[], opts: { id?: string }) => {
     fake.asked.push(labels);
+    const id = opts.id ?? `question${fake.ids.length + 1}`;
+    fake.ids.push(id);
     const answer = fake.answers.length > 0 ? fake.answers.shift()! : fake.answer;
     return {
-      id: 'abcd1234',
+      id,
       promise: answer === 'hold'
         ? new Promise(() => {})
         : Promise.resolve(answer === null ? null : { index: answer, label: labels[answer] }),
@@ -68,6 +72,7 @@ vi.mock('../../src/claude/ask-user.js', () => ({
 const { guardSpawn, allowPrewarm, buildMemoryGuardMessage, buildWaitingMessage, formatIdle, resolveMinAvailableMB, clearStartingClaudes, SPAWN_RESERVE_MB, WAIT_POLL_MS } = await import('../../src/claude/memory-guard.js');
 const { parseMeminfo } = await import('../../src/utils/memory-pressure.js');
 const { config } = await import('../../src/config.js');
+const { journalIn } = await import('../../src/claude/journal.js');
 
 const KEY = '37620077:4242';
 
@@ -80,6 +85,7 @@ function ctx() {
         return { message_id: 7, chat: { id: 37620077 } };
       },
       editMessageText: async (_chat: number, _id: number, text: string) => {
+        if (fake.gone) throw new Error('Bad Request: message to edit not found');
         fake.edited.push(text);
         return true;
       },
@@ -110,6 +116,8 @@ beforeEach(() => {
   fake.answer = null;
   fake.answers = [];
   fake.asked = [];
+  fake.ids = [];
+  fake.gone = false;
   fake.sent = [];
   fake.edited = [];
   fake.deleted = [];
@@ -260,6 +268,67 @@ describe('guardSpawn', () => {
     expect(fake.edited[1]).toContain("Memory is tight");
     expect(fake.edited[1]).toContain("Waited 10 min for room and it didn't come.");
     expect(fake.deleted).toEqual([7]);
+  });
+
+  describe('when the bot restarts while it asks', () => {
+    /** The journal the next bot gets: what was on disk of this one. */
+    const restarted = (entries: object) => journalIn(JSON.parse(JSON.stringify(entries)), () => {});
+
+    it('goes on with the question that is in the chat, under the id its buttons have', async () => {
+      fake.availableMB = [700];
+      const entries = {};
+      fake.answers = ['hold'];
+      void guardSpawn(ctx(), KEY, journalIn(entries, () => {}));
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+
+      fake.answers = [3]; // Drop
+      const outcome = await guardSpawn(ctx(), KEY, restarted(entries));
+      expect(outcome.proceed).toBe(false);
+      expect(fake.sent).toHaveLength(1);
+      expect(fake.ids).toEqual(['question1', 'question1']);
+      expect(fake.asked[1]).toEqual(fake.asked[0]);
+      expect(fake.deleted).toEqual([7]);
+    });
+
+    it('goes on waiting for room when that was chosen', async () => {
+      fake.availableMB = [700];
+      const entries = {};
+      fake.answers = [2, 'hold']; // Wait for room
+      void guardSpawn(ctx(), KEY, journalIn(entries, () => {}));
+      await vi.waitFor(() => expect(fake.edited[0]).toContain('Waiting for room'));
+
+      fake.answers = [0]; // Start anyway, on the buttons that stay up meanwhile
+      expect((await guardSpawn(ctx(), KEY, restarted(entries))).proceed).toBe(true);
+      expect(fake.ids).toEqual(['question1', 'question2', 'question2']);
+      expect(fake.edited[1]).toContain('Waiting for room');
+      expect(fake.sent).toHaveLength(1);
+    });
+
+    it('takes the question back when there is room by then', async () => {
+      fake.availableMB = [700];
+      const entries = {};
+      fake.answers = ['hold'];
+      void guardSpawn(ctx(), KEY, journalIn(entries, () => {}));
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+
+      fake.availableMB = [2048];
+      expect((await guardSpawn(ctx(), KEY, restarted(entries))).proceed).toBe(true);
+      expect(fake.asked).toHaveLength(1);
+      expect(fake.deleted).toEqual([7]);
+    });
+
+    it('asks in a new message when the question was deleted', async () => {
+      fake.availableMB = [700];
+      const entries = {};
+      fake.answers = ['hold'];
+      void guardSpawn(ctx(), KEY, journalIn(entries, () => {}));
+      await vi.waitFor(() => expect(fake.sent).toHaveLength(1));
+
+      fake.gone = true;
+      fake.answers = [0];
+      expect((await guardSpawn(ctx(), KEY, restarted(entries))).proceed).toBe(true);
+      expect(fake.sent).toHaveLength(2);
+    });
   });
 
   it('starts anyway when there is no chat to ask', async () => {

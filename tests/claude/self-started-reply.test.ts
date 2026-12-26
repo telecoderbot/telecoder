@@ -88,6 +88,8 @@ const {
   onAsyncToolArmed,
   watchForWakeup,
   markTurnStart,
+  markTurnSent,
+  markTurnOver,
   markTurnEnd,
   markSelfTurnInterrupted,
   settleBeforePost,
@@ -798,5 +800,90 @@ describe('a turn a wake-up starts (the self-paced /loop)', () => {
     append(...wakeupFires(), prose('Second pass done.'), TURN_CLOSED);
     await vi.waitFor(() => expect(fx.replies).toHaveLength(1), WAIT);
     expect(fx.replies[0]!.text).toContain('Second pass done.');
+  });
+});
+
+describe('a turn claude started itself that failed', () => {
+  it('says so, since nothing else would', async () => {
+    armAndEndTurn();
+    append(completion('toolu_01'), {
+      type: 'assistant', isApiErrorMessage: true,
+      message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'API Error: 529 Overloaded' }] },
+    }, TURN_CLOSED);
+    await vi.waitFor(() => expect(fx.replies.map((r) => r.text)).toEqual(['API Error: 529 Overloaded']), WAIT);
+  });
+});
+
+describe("around a turn of TeleCoder's", () => {
+  const asked = { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'And the tests?' }] } };
+  const interrupted = { type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } };
+
+  function start(): void {
+    armAndEndTurn();
+    markTurnStart(SESSION_KEY);
+    markTurnSent(SESSION_KEY);
+  }
+
+  it('sends what claude went on to do by itself once that turn has been delivered', async () => {
+    start();
+    append(asked, prose('They pass.'), TURN_CLOSED, completion('toolu_01'), prose('The review is in as well.'), TURN_CLOSED);
+    markTurnOver(SESSION_KEY);
+    await whenRepliesSent();
+    expect(fx.replies).toEqual([]);
+
+    markTurnEnd(SESSION_KEY);
+    await vi.waitFor(() => expect(fx.statusLines).toHaveLength(1), WAIT);
+    expect(fx.replies.map((r) => r.text)).toEqual(['The review is in as well.']);
+  });
+
+  it('knows a turn that was stopped by its note', async () => {
+    start();
+    append(asked, prose('Let me run them.'), interrupted, completion('toolu_01'), prose('The review is in.'), TURN_CLOSED);
+    markTurnEnd(SESSION_KEY);
+    await vi.waitFor(() => expect(fx.replies.map((r) => r.text)).toEqual(['The review is in.']), WAIT);
+  });
+
+  it('posts nothing for the reply Claude Code files where a stopped turn got none', async () => {
+    start();
+    append(asked, interrupted, {
+      type: 'assistant', message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'No response requested.' }] },
+    });
+    markTurnEnd(SESSION_KEY);
+    markTurnStart(SESSION_KEY); // sends what is still to go out
+    await whenRepliesSent();
+    expect(fx.replies).toEqual([]);
+  });
+
+  it("doesn't take the end of the turn before for its end", async () => {
+    armAndEndTurn();
+    markTurnStart(SESSION_KEY);
+    append(TURN_CLOSED);
+    markTurnSent(SESSION_KEY);
+    append(TURN_CLOSED, asked, prose('They pass.'), TURN_CLOSED);
+    markTurnEnd(SESSION_KEY);
+    await whenRepliesSent();
+    expect(fx.replies).toEqual([]);
+    expect(hasSelfStartedTurn()).toBe(false);
+  });
+
+  it('goes by where the log ends for a turn that has no end in it', async () => {
+    start();
+    append(asked, prose('They pass.'));
+    markTurnOver(SESSION_KEY);
+    append(completion('toolu_01'), prose('The review is in.'), TURN_CLOSED);
+    markTurnEnd(SESSION_KEY);
+    await vi.waitFor(() => expect(fx.replies.map((r) => r.text)).toEqual(['The review is in.']), WAIT);
+  });
+
+  it('reads a record that is still being written once it is whole', async () => {
+    armAndEndTurn();
+    const line = `${JSON.stringify(prose('The review is in.'))}\n`;
+    append(completion('toolu_01'));
+    fs.appendFileSync(logPath(), line.slice(0, 40));
+    await cardShows('review the diff');
+    markTurnEnd(SESSION_KEY); // reads what there is
+    fs.appendFileSync(logPath(), line.slice(40));
+    append(TURN_CLOSED);
+    await vi.waitFor(() => expect(fx.replies.map((r) => r.text)).toEqual(['The review is in.']), WAIT);
   });
 });

@@ -18,8 +18,10 @@
  */
 
 import { GrammyError, type Api, type Context } from 'grammy';
+import { memoryJournal, uninterrupted, type Journal } from '../claude/journal.js';
 import { EntityText, type EntityMessage } from './entities.js';
 import { promptLabel, cutLabel } from './prompt-label.js';
+import { isMessageGone } from './send.js';
 import { getToolIcon, extractToolDetail, elideToolOutput, stripAnsi } from './terminal-renderer.js';
 import type { ToolResultEvent, EditDiffEvent } from '../providers/types.js';
 import { getSessionKeyFromCtx } from '../utils/session-key.js';
@@ -99,13 +101,29 @@ interface LogView {
   drawnAt?: number;
 }
 
+/**
+ * What the turn's journal has of its log (claude/journal.ts), for the next bot to
+ * go on with it. Noted when the log is drawn, so an action the chat hasn't seen
+ * yet can be missing from it.
+ */
+interface KeptLog {
+  messageId: number;
+  entries: ActionEntry[];
+  total: number;
+}
+
 interface ActionLogState {
+  /** The turn's own, with the log in it as a {@link KeptLog}. */
+  journal: Journal;
   sessionKey: string;
   api: Api;
   chatId: number;
   threadId?: number;
   messageId: number | null;
+  /** The newest actions, as many as the log ever shows. */
   entries: ActionEntry[];
+  /** How many there were in all. */
+  total: number;
   lastUpdate: number;
   rateLimitedUntil: number;
   /** The log isn't posted before this, to let what belongs above it land first. Zero when nothing holds it. */
@@ -135,13 +153,22 @@ interface ActionLogState {
  */
 export class ActionLogger {
   private logStates: Map<string, ActionLogState> = new Map();
+  /** Logs of turns that are over, waiting out {@link COLLAPSE_DELAY_MS}. */
+  private collapsing: Set<ActionLogState> = new Set();
 
   /**
    * Initialize action logging for a session. Creates the state but doesn't send a message yet.
    * `statusSource` is the turn's live status line, drawn at the bottom of the log while the turn runs,
-   * and `prompt` what the turn was sent, drawn under it.
+   * and `prompt` what the turn was sent, drawn under it. A log the turn's `journal` has from before a
+   * restart goes on.
    */
-  async initialize(ctx: Context, sessionKey: string, statusSource?: StatusSource, prompt?: string): Promise<void> {
+  async initialize(
+    ctx: Context,
+    sessionKey: string,
+    statusSource?: StatusSource,
+    prompt?: string,
+    journal: Journal = memoryJournal(),
+  ): Promise<void> {
     const chatId = ctx.chat?.id;
     if (chatId === undefined) return;
 
@@ -152,14 +179,17 @@ export class ActionLogger {
     // took the whole turn down with it.
     const threadId = getSessionKeyFromCtx(ctx)?.threadId;
 
+    const kept = journal.get<KeptLog>('log');
     // Just create the state, don't send a message yet
     this.logStates.set(sessionKey, {
+      journal,
       sessionKey,
       api: ctx.api,
       chatId,
       threadId,
-      messageId: null, // Will be created when first action is added
-      entries: [],
+      messageId: kept?.messageId ?? null, // Will be created when first action is added
+      entries: [...(kept?.entries ?? [])],
+      total: kept?.total ?? 0,
       lastUpdate: Date.now(),
       rateLimitedUntil: 0,
       notBefore: 0,
@@ -210,12 +240,17 @@ export class ActionLogger {
       type: 'tool_result',
       icon,
       title: `${label} ${event.isError ? 'error' : 'result'}`,
-      subtitle,
-      content,
+      subtitle: subtitle && cutForLiveLog(subtitle),
+      content: cutForLiveLog(content),
       status
     };
 
-    state.entries.push(entry);
+    await this.addEntry(state, entry);
+  }
+
+  private async addEntry(state: ActionLogState, entry: ActionEntry): Promise<void> {
+    state.entries = [...state.entries, entry].slice(-LIVE_LOG_ENTRIES);
+    state.total += 1;
     await this.requestDraw(state);
   }
 
@@ -259,12 +294,11 @@ export class ActionLogger {
       type: 'edit_diff',
       icon: headerIcon,
       title: `${event.toolName} ${fileLabel}`,
-      content: lines.join('\n'),
+      content: cutForLiveLog(lines.join('\n')),
       status: 'completed'
     };
 
-    state.entries.push(entry);
-    await this.requestDraw(state);
+    await this.addEntry(state, entry);
   }
 
   /**
@@ -345,10 +379,14 @@ export class ActionLogger {
       drawn = JSON.stringify({ text, entities });
       if (state.messageId === null) {
         const sendOpts = state.threadId !== undefined ? { message_thread_id: state.threadId } : {};
-        const message = await state.api.sendMessage(state.chatId, text, { entities, ...sendOpts });
-        state.messageId = message.message_id;
+        await uninterrupted(async () => {
+          const message = await state.api.sendMessage(state.chatId, text, { entities, ...sendOpts });
+          state.messageId = message.message_id;
+          this.keepLog(state);
+        });
       } else if (drawn !== state.lastDrawn) {
         await state.api.editMessageText(state.chatId, state.messageId, text, { entities });
+        this.keepLog(state);
       } else {
         return;
       }
@@ -362,6 +400,12 @@ export class ActionLogger {
     }
   }
 
+  /** Note the log as it is in the chat now, for the next bot. */
+  private keepLog(state: ActionLogState): void {
+    const { messageId, entries, total } = state;
+    if (messageId !== null) state.journal.set('log', { messageId, entries, total } satisfies KeptLog);
+  }
+
   private handleDrawError(state: ActionLogState, error: unknown, drawn: string): void {
     if (error instanceof GrammyError) {
       if (error.error_code === 429) {
@@ -373,15 +417,15 @@ export class ActionLogger {
         return;
       }
 
-      const msg = error.message.toLowerCase();
-      if (msg.includes('message is not modified')) {
+      if (error.message.toLowerCase().includes('message is not modified')) {
         state.lastDrawn = drawn;
         return;
       }
-      if (msg.includes('message_id_invalid') || msg.includes('message to edit not found')) {
+      if (isMessageGone(error)) {
         // Message was deleted: let the log go, so the next action opens a new one.
         state.finalized = true;
         this.cancelDraw(state);
+        state.journal.set('log', undefined);
         if (this.logStates.get(state.sessionKey) === state) this.logStates.delete(state.sessionKey);
         return;
       }
@@ -400,7 +444,7 @@ export class ActionLogger {
       prompt: state.ended ? undefined : state.prompt,
       drawnAt: state.ended ? undefined : Date.now(),
     };
-    return this.renderActionLog(state.entries, this.entriesThatFit(state.entries, view), view);
+    return this.renderActionLog(state, this.entriesThatFit(state, view), view);
   }
 
   /**
@@ -413,9 +457,9 @@ export class ActionLogger {
    * Measured on the text as sent: the formatting goes out as entities rather
    * than markup, so its length is what Telegram counts.
    */
-  private entriesThatFit(entries: ActionEntry[], view: LogView): number {
-    let shown = Math.min(entries.length, LIVE_LOG_ENTRIES);
-    while (shown > 1 && this.renderActionLog(entries, shown, view).text.length > MAX_MESSAGE_CHARS) shown--;
+  private entriesThatFit(state: ActionLogState, view: LogView): number {
+    let shown = state.entries.length;
+    while (shown > 1 && this.renderActionLog(state, shown, view).text.length > MAX_MESSAGE_CHARS) shown--;
     return shown;
   }
 
@@ -445,14 +489,14 @@ export class ActionLogger {
    * that isn't running has no time to give, and says how much of it is
    * showing on its own, at the top.
    */
-  private renderActionLog(entries: ActionEntry[], shown: number, view: LogView): EntityMessage {
+  private renderActionLog({ entries, total }: ActionLogState, shown: number, view: LogView): EntityMessage {
     const b = new EntityText();
     b.add(view.live ? '⏳ ' : '📋 ').bold('Action Log');
 
     if (view.drawnAt !== undefined) {
-      this.addProgressLine(b.newline(2), view.drawnAt, shown, entries.length);
-    } else if (entries.length > shown) {
-      b.newline(2).italic(`Showing last ${shown} of ${entries.length} actions`);
+      this.addProgressLine(b.newline(2), view.drawnAt, shown, total);
+    } else if (total > shown) {
+      b.newline(2).italic(`Showing last ${shown} of ${total} actions`);
     }
 
     for (const entry of entries.slice(-shown)) {
@@ -462,14 +506,14 @@ export class ActionLogger {
       b.newline(2).add(`${entry.icon} ${statusEmoji} [`)
         .dateTime(serverClockTime(entry.timestamp), entry.timestamp)
         .add(`] ${entry.title}`);
-      if (entry.subtitle) b.newline().code(cutForLiveLog(entry.subtitle));
-      if (entry.content) b.newline().pre(cutForLiveLog(entry.content));
+      if (entry.subtitle) b.newline().code(entry.subtitle);
+      if (entry.content) b.newline().pre(entry.content);
     }
 
     if (view.status) b.newline(2).append(view.status);
     if (view.prompt) b.newline(2).italic(`▸ ${view.prompt}`);
     if (view.drawnAt !== undefined) {
-      this.addProgressLine(b.newline(2), view.drawnAt, shown, entries.length);
+      this.addProgressLine(b.newline(2), view.drawnAt, shown, total);
     }
 
     return b.build();
@@ -513,14 +557,26 @@ export class ActionLogger {
     const state = this.logStates.get(sessionKey);
     if (!state) return;
     state.ended = true;
-    setTimeout(async () => {
-      try {
-        await this.finalize(state);
-      } finally {
-        // Unless a newer turn's log has taken the session over since.
-        if (this.logStates.get(sessionKey) === state) this.logStates.delete(sessionKey);
-      }
-    }, COLLAPSE_DELAY_MS);
+    this.collapsing.add(state);
+    setTimeout(() => void this.collapse(state), COLLAPSE_DELAY_MS);
+  }
+
+  private async collapse(state: ActionLogState): Promise<void> {
+    this.collapsing.delete(state);
+    try {
+      await this.finalize(state);
+    } finally {
+      // Unless a newer turn's log has taken the session over since.
+      if (this.logStates.get(state.sessionKey) === state) this.logStates.delete(state.sessionKey);
+    }
+  }
+
+  /**
+   * The bot is on its way out: collapse the logs of turns that are over now, as
+   * nobody would later. Those of running turns are the next bot's.
+   */
+  async collapseEnded(): Promise<void> {
+    await Promise.all([...this.collapsing].map((state) => this.collapse(state)));
   }
 
   /**
@@ -549,10 +605,12 @@ export class ActionLogger {
       state.notBefore = notBefore;
       return;
     }
+    state.journal.set('log', undefined);
     this.logStates.set(sessionKey, {
       ...state,
       messageId: null,
       entries: [],
+      total: 0,
       lastUpdate: Date.now(),
       notBefore,
       dirty: false,
@@ -593,7 +651,7 @@ export class ActionLogger {
 
     try {
       const view: LogView = { live: false };
-      const { text, entities } = this.renderActionLog(state.entries, this.entriesThatFit(state.entries, view), view);
+      const { text, entities } = this.renderActionLog(state, this.entriesThatFit(state, view), view);
       if (JSON.stringify({ text, entities }) === state.lastDrawn) return;
       await state.api.editMessageText(state.chatId, state.messageId, text, { entities });
     } catch (error) {

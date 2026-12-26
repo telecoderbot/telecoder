@@ -33,12 +33,6 @@ const fx = vi.hoisted(() => ({
   },
 }));
 
-// The real tracker writes a marker into ~/.telecoder for every turn.
-vi.mock('../../src/claude/in-flight-tracker.js', () => ({
-  markInFlight: () => {},
-  clearInFlight: () => {},
-}));
-
 vi.mock('../../src/providers/claude-provider.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/providers/claude-provider.js')>();
   return { ...actual, getPtyProvider: () => fx.pty };
@@ -178,7 +172,7 @@ function makeBot(): Bot {
     arrivedIn.push({ text, thread: ctx.message.message_thread_id });
     if (ctx.message.message_thread_id !== undefined) return;
     startedBy.push(ctx.from?.id);
-    await queueRequest(String(CHAT), text, () => runTurn(text));
+    await queueRequest(String(CHAT), () => runTurn(text));
   });
   return b;
 }
@@ -672,7 +666,7 @@ describe('setting a message aside', () => {
   });
 
   it('asks after a turn no update started, which only the request queue knows about', async () => {
-    void queueRequest(String(CHAT), '[scheduled]', () => runTurn('[scheduled]'));
+    void queueRequest(String(CHAT), () => runTurn('[scheduled]'));
     await advance();
     const id = send('hello');
     await advance();
@@ -690,7 +684,7 @@ describe('setting a message aside', () => {
   it('stops holding up a bot command the moment it is set aside', async () => {
     // Behind a turn no update started, what a bot command waits for is the message
     // ahead of it, which is waiting for Claude. Once set aside, it isn't any more.
-    void queueRequest(String(CHAT), '[scheduled]', () => runTurn('[scheduled]'));
+    void queueRequest(String(CHAT), () => runTurn('[scheduled]'));
     await advance();
     const id = send('hello');
     send('/clear');
@@ -1283,7 +1277,7 @@ describe('a turn no update started, like a /cron fire', () => {
   // These hold nothing in sequentialize, which is what makes them different: a
   // message gets past it and is held by holdQueuedMessage instead.
   function fireScheduled(): void {
-    void queueRequest(String(CHAT), '[scheduled]', () => runTurn('[scheduled]'));
+    void queueRequest(String(CHAT), () => runTurn('[scheduled]'));
   }
 
   it('holds a message until it ends', async () => {

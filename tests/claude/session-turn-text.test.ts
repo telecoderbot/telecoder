@@ -11,7 +11,7 @@ vi.mock('os', async (importOriginal) => {
   return { ...actual, default: actual, homedir: () => process.env.TELECODER_TEST_HOME ?? actual.homedir() };
 });
 
-const { describeLogTail, readCommandReply, readCommandReplySince, readLastAssistantTurnText, readRecentExchanges, readUserPrompts } = await import('../../src/claude/session-jsonl.js');
+const { commandReplyIn, describeLogTail, readCommandReplySince, readLastAssistantTurnText, readRecentExchanges, readTurnInLog, readUserPrompts } = await import('../../src/claude/session-jsonl.js');
 
 const CWD = '/home/someone/dev/telecoder';
 const SESSION = 'aaaaaaaa-bbbb-cccc-dddd-ffffffffffff';
@@ -381,7 +381,13 @@ describe('a rewound conversation', () => {
   });
 });
 
-describe('readCommandReply', () => {
+describe('the reply to a command', () => {
+  /** As the provider reads it: out of the records written since the command went in. */
+  const replySince = (offset: number, session = SESSION) => {
+    const log = readTurnInLog(CWD, session, offset);
+    return log && commandReplyIn(log.records);
+  };
+
   /** Write `before` as the log, then append `after`; returns the byte offset `after` starts at. */
   function logAround(before: unknown[], after: unknown[]): number {
     writeLog(before);
@@ -404,7 +410,7 @@ describe('readCommandReply', () => {
     // The reader for prompts finds the reply before the command: the chat got
     // "I built `edit_profile`." again as /mcp's answer.
     expect(readLastAssistantTurnText(CWD, SESSION)).toBe('I built `edit_profile`.');
-    expect(readCommandReply(CWD, SESSION, offset)).toBe('MCP dialog dismissed');
+    expect(replySince(offset)).toBe('MCP dialog dismissed');
   });
 
   it('reads the output a command logs on user records instead', () => {
@@ -414,7 +420,7 @@ describe('readCommandReply', () => {
       unflagged('u2', mcpCommand),
       unflagged('u3', '<local-command-stdout>Reconnected to sjs-dev.</local-command-stdout>'),
     ]);
-    expect(readCommandReply(CWD, SESSION, offset)).toBe('Reconnected to sjs-dev.');
+    expect(replySince(offset)).toBe('Reconnected to sjs-dev.');
   });
 
   it("answers /context with Claude Code's markdown copy, its tables as lists", () => {
@@ -424,7 +430,7 @@ describe('readCommandReply', () => {
     const fixture = fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'context-command-2.1.325.jsonl'), 'utf-8')
       .split('\n').filter(Boolean).map((line) => JSON.parse(line));
     const offset = logAround(earlier, fixture);
-    const reply = readCommandReply(CWD, SESSION, offset)!;
+    const reply = replySince(offset)!;
     expect(reply).toMatch(/^## Context Usage\n/);
     expect(reply).toContain('**Tokens:** 35.9k / 1m (4%)');
     expect(reply).toContain('_Tokens · Percentage_\n- **System prompt:** 3.8k · 0.4%');
@@ -439,7 +445,7 @@ describe('readCommandReply', () => {
       unflagged('u2', '<command-name>/plan-day</command-name>'),
       { type: 'user', isMeta: true, message: { role: 'user', content: '# Plan the day\n\nList what is due.' } },
     ]);
-    expect(readCommandReply(CWD, SESSION, offset)).toBeUndefined();
+    expect(replySince(offset)).toBeUndefined();
   });
 
   it('answers a command that prompts the model with what the model said', () => {
@@ -448,28 +454,28 @@ describe('readCommandReply', () => {
       userPrompt('u3', 'Review the pending changes.'),
       assistant('a2', 'Looks good.'),
     ]);
-    expect(readCommandReply(CWD, SESSION, offset)).toBe('Looks good.');
+    expect(replySince(offset)).toBe('Looks good.');
   });
 
   it('drops the colour codes a command\'s output can carry', () => {
     const offset = logAround(earlier, [
       localCommand('<local-command-stdout>\x1b[1mSet model\x1b[22m to opus</local-command-stdout>'),
     ]);
-    expect(readCommandReply(CWD, SESSION, offset)).toBe('Set model to opus');
+    expect(replySince(offset)).toBe('Set model to opus');
   });
 
   it('is undefined when the command wrote nothing worth showing', () => {
     const offset = logAround(earlier, [{ type: 'mode' }, { type: 'permission-mode' }]);
-    expect(readCommandReply(CWD, SESSION, offset)).toBeUndefined();
+    expect(replySince(offset)).toBeUndefined();
   });
 
   it('reads nothing from a log that is shorter than it was at submit', () => {
     writeLog(earlier);
-    expect(readCommandReply(CWD, SESSION, 1_000_000)).toBeUndefined();
+    expect(replySince(1_000_000)).toBeUndefined();
   });
 
   it('is undefined when the session log is not on disk', () => {
-    expect(readCommandReply(CWD, 'no-such-session', 0)).toBeUndefined();
+    expect(replySince(0, 'no-such-session')).toBeUndefined();
   });
 });
 

@@ -42,8 +42,8 @@ describe('sendToAgent screening', () => {
     const response = await sendToAgent(KEY, 'fix the tests', { telegramCtx: ctx });
 
     expect(response.text).toBe('ran');
-    expect(screenShellCommand).toHaveBeenCalledWith(ctx, KEY, 'fix the tests');
-    expect(screenPrompt).toHaveBeenCalledWith(ctx, KEY, 'fix the tests');
+    expect(screenShellCommand.mock.calls[0]!.slice(0, 3)).toEqual([ctx, KEY, 'fix the tests']);
+    expect(screenPrompt.mock.calls[0]!.slice(0, 3)).toEqual([ctx, KEY, 'fix the tests']);
     expect(providerSend).toHaveBeenCalledTimes(1);
     expect(providerSend.mock.calls[0]![1]).toBe('fix the tests');
   });

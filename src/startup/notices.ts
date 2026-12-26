@@ -1,67 +1,50 @@
 /**
  * The two startup messages that aren't about restoring a session: warning a
- * chat that its task was cut off mid-run, and confirming a user-initiated
- * restart actually landed.
+ * chat that its task was cut off mid-run by a build that couldn't go on with it,
+ * and confirming a user-initiated restart actually landed.
  *
  * Both go by the `notified` set every startup message fills in, so a chat
  * that already heard from us this startup doesn't get piled on.
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
 import { GrammyError, type Bot } from 'grammy';
-import { config } from '../config.js';
+import { z } from 'zod';
+import { BOT_ID, config } from '../config.js';
 import { sessionManager } from '../claude/session-manager.js';
 import { sessionHistory } from '../claude/session-history.js';
-import { consumeAllInFlight } from '../claude/in-flight-tracker.js';
+import { getStateDir, readJsonFile } from '../utils/json-store.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { describeRunningBuild } from '../utils/build-info.js';
 import { sanitizeError } from '../utils/sanitize.js';
 import { isThreadForgotten, isThreadGoneError } from '../bot/deleted-threads.js';
-import { taskListDisplay } from '../telegram/task-list.js';
-import { allowedChatIds, threadOpts, sendBlockWithPlainFallback } from './shared.js';
+import { tellCutOff } from '../bot/turns.js';
+import { messageSender } from '../telegram/message-sender.js';
+import { allowedChatIds, threadOpts } from './shared.js';
+
+const cutOffSchema = z.object({
+  entries: z.array(z.object({ sessionKey: z.string(), messagePreview: z.string() })),
+});
 
 /**
- * If a task was running when the bot exited (clean or crash), surface that
- * to the affected chat so the user knows their last prompt may not have
- * completed. Also ensures the session is restored in memory so the next
- * message arrives at a live session.
+ * Tell the chats whose turn ended with the bot, so the user knows their last
+ * prompt may not have completed. A bot goes on with the turns of the one before it
+ * (carry-on-turns.ts), but the builds that didn't left a file with the turns they
+ * were in, and the first start after an update finds it.
  */
 export async function notifyInterruptedSessions(bot: Bot, notified: Set<string>): Promise<void> {
-  const interrupted = consumeAllInFlight();
-  if (interrupted.length === 0) return;
+  const file = path.join(getStateDir(), `in-flight-${BOT_ID}.json`);
+  const interrupted = readJsonFile(file, cutOffSchema, 'InFlight')?.entries ?? [];
+  fs.rmSync(file, { force: true });
 
-  const allowedIds = allowedChatIds();
-
-  for (const entry of interrupted) {
-    const { chatId, threadId } = parseSessionKey(entry.sessionKey);
-    if (!allowedIds.has(chatId)) continue;
+  for (const { sessionKey, messagePreview } of interrupted) {
+    if (!allowedChatIds().has(parseSessionKey(sessionKey).chatId)) continue;
 
     // Make sure the session is live in memory so the user can immediately reply.
-    if (!sessionManager.getSession(entry.sessionKey)) {
-      sessionManager.resumeLastSession(entry.sessionKey);
-    }
-
-    const opts = threadOpts(threadId);
-    const text = '⚠️ I was interrupted while running a task. The last action may not have completed.';
-    try {
-      await bot.api.sendMessage(chatId, text, opts);
-      notified.add(entry.sessionKey);
-    } catch (err) {
-      console.error(`[InFlight] Failed to notify ${entry.sessionKey}:`, err);
-    }
-
-    // Deliver the interrupted prompt as its own chunked block so long prompts
-    // survive intact rather than getting clipped into the header.
-    if (entry.messagePreview) {
-      try {
-        await bot.api.sendMessage(chatId, '📝 Last prompt:', opts);
-        await sendBlockWithPlainFallback(bot, chatId, opts, entry.messagePreview, 'InFlight');
-      } catch (err) {
-        console.error(`[InFlight] Failed to deliver prompt for ${entry.sessionKey}:`, err);
-      }
-    }
-
-    const claudeSessionId = sessionManager.getSession(entry.sessionKey)?.claudeSessionId;
-    await taskListDisplay.showRestored(bot.api, entry.sessionKey, claudeSessionId);
+    if (!sessionManager.getSession(sessionKey)) sessionManager.resumeLastSession(sessionKey);
+    await tellCutOff(bot.api, sessionKey, messagePreview);
+    notified.add(sessionKey);
   }
 }
 
@@ -110,6 +93,8 @@ export async function notifyRestartComplete(bot: Bot, notified: Set<string>): Pr
     try {
       // Plain text, no formatting to carry.
       await bot.api.sendMessage(chatId, text, threadOpts(threadId));
+      // The answer of a turn that went on over the restart goes below this.
+      messageSender.noteInterveningPost(sessionKey);
       console.log(`[Restart] Confirmed restart to ${sessionKey}`);
       return;
     } catch (err) {

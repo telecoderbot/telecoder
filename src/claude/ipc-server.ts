@@ -46,18 +46,16 @@ export interface ActiveTurn {
    */
   onClaudeStop?: () => void;
   /**
-   * Bumped on PreToolUse, decremented on PostToolUse/Failure. PtyProvider uses
-   * this to refuse the idle-fallback end-of-turn while a tool is still in
-   * flight (e.g. telecoder_ask_user can block for minutes waiting on a button
-   * tap; otherwise we'd resolve the turn long before the tool returns).
+   * Called on PreToolUse, and on PostToolUse/Failure, with the id of the call.
+   * PtyProvider uses this to refuse the idle-fallback end-of-turn while a tool
+   * is still in flight (e.g. telecoder_ask_user can block for minutes waiting on
+   * a button tap; otherwise we'd resolve the turn long before the tool returns).
+   * `onToolStart` says whether the call is new: one that was waiting for an
+   * answer when the bot restarted comes in again. `onToolEnd` says when it
+   * started, for dating one that went to the background partway through.
    */
-  onToolStart?: () => void;
-  onToolEnd?: () => void;
-  /**
-   * When each tool call still running in this turn started, by tool_use id.
-   * For dating a call that goes to the background partway through.
-   */
-  toolStartedAt?: Map<string, number>;
+  onToolStart?: (callId: string) => boolean;
+  onToolEnd?: (callId: string) => number | undefined;
   /**
    * A turn claude started itself, to answer a background task that reported
    * back after TeleCoder's turn ended. Nothing streams it: the monitor relay

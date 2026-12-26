@@ -47,6 +47,7 @@ vi.mock('../../src/claude/ipc-server.js', async (importOriginal) => {
   return { ...actual, getIpcPort: () => 45678 };
 });
 
+const { memoryJournal } = await import('../../src/claude/journal.js');
 const { PtyProvider } = await import('../../src/claude/pty-provider.js');
 
 const KEY = '888';
@@ -70,7 +71,7 @@ function makeRig(): Rig {
   const provider = new PtyProvider();
   const internals = provider as unknown as Record<string, unknown> & {
     _getOrCreateSession(key: string): unknown;
-    _runPtyTurn(key: string, prompt: string, options?: { abortController?: AbortController }): Promise<string>;
+    _runPtyTurn(turn: Record<string, unknown>, prompt: string): Promise<unknown>;
   };
   internals._getOrCreateSession(KEY);
   const term = fake.terms[fake.terms.length - 1]!;
@@ -104,7 +105,8 @@ function makeRig(): Rig {
     setScreen: (s) => { screen = s; },
     runTurn: async (prompt, controller) => {
       controllerForTurn = controller;
-      await internals._runPtyTurn(KEY, prompt, { abortController: controller ?? new AbortController() });
+      const options = { abortController: controller ?? new AbortController() };
+      await internals._runPtyTurn({ sessionKey: KEY, options, journal: memoryJournal(), sent: null, tip: null, backgroundHint: false }, prompt);
       controllerForTurn = undefined;
     },
   };

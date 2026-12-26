@@ -67,8 +67,10 @@ vi.mock('../../src/telegram/message-sender.js', () => ({
   },
 }));
 
+const { memoryJournal } = await import('../../src/claude/journal.js');
+const { newSentTurn } = await import('../../src/claude/sent-turn.js');
 const { PtyProvider } = await import('../../src/claude/pty-provider.js');
-const { recordDeliveredProse, clearDeliveredProse } = await import('../../src/claude/turn-prose.js');
+const { recordDeliveredProse } = await import('../../src/claude/turn-prose.js');
 
 const KEY = '999';
 const RULE = '─'.repeat(100);
@@ -92,12 +94,23 @@ const dialog = (bulletOn: boolean) => [
 ].join('\n');
 const WORKING = ['● Reading 1 file… (ctrl+o to expand)', '✶ Percolating… (29s)', RULE, '❯ ', RULE, '  esc to interrupt'].join('\n');
 const CTX = { chat: { id: 1 } };
+const SESSION_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+
+/** A turn, once its prompt is in. */
+const turnOf = (options: unknown = {}) => ({
+  sessionKey: KEY,
+  options,
+  journal: memoryJournal(),
+  sent: newSentTurn({ pid: 4242, cwd: process.cwd(), claudeSessionId: SESSION_ID }, 'count the bytes'),
+  tip: null,
+  backgroundHint: false,
+});
 
 interface Session {
   lastChunkAt: number;
   endOfTurnResolver: ((text: string) => void) | null;
   endOfTurnRejector: ((error: Error) => void) | null;
-  turnRelay: { sessionKey: string; options: unknown } | null;
+  turn: ReturnType<typeof turnOf> | null;
   relayingModal: boolean;
   pausedTurn: { promptId: string | undefined; delivered: string | undefined } | null;
 }
@@ -108,10 +121,9 @@ function makeRig() {
     sessions: Map<string, Session>;
     _getOrCreateSession(key: string): unknown;
     _waitForReady(s: Session, key: string, idleMs: number, capMs: number, ceilingMs: number): Promise<string>;
-    _awaitReady(s: Session, key: string, options: unknown): Promise<string>;
+    _awaitReady(s: Session, asker: unknown): Promise<string>;
     _watchForDialog(s: Session, turn: (text: string) => void): void;
     _relayMidTurn(s: Session): void;
-    _postPausedTurnReply(s: Session, key: string, options: unknown): Promise<void>;
   };
   internals._getOrCreateSession(KEY);
   const session = internals.sessions.get(KEY)!;
@@ -135,7 +147,6 @@ beforeEach(() => {
   chat.intervening.length = 0;
   log.promptId = 'p1';
   log.turnText = undefined;
-  clearDeliveredProse(KEY);
 });
 afterEach(() => { vi.useRealTimers(); });
 
@@ -162,7 +173,7 @@ describe('a permission dialog whose call row blinks', () => {
     internals._relayMidTurn = (s: Session) => { relays++; s.relayingModal = true; };
     const turn = () => {};
     session.endOfTurnResolver = turn;
-    session.turnRelay = { sessionKey: KEY, options: {} };
+    session.turn = turnOf();
 
     internals._watchForDialog(session, turn);
     await vi.advanceTimersByTimeAsync(5_000);
@@ -178,7 +189,7 @@ describe('a permission dialog whose call row blinks', () => {
     internals._relayMidTurn = (s: Session) => { relays++; s.relayingModal = true; };
     const turn = () => {};
     session.endOfTurnResolver = turn;
-    session.turnRelay = { sessionKey: KEY, options: {} };
+    session.turn = turnOf();
 
     internals._watchForDialog(session, turn);
     await vi.advanceTimersByTimeAsync(5_000);
@@ -197,7 +208,7 @@ describe('the mid-turn dialog watch', () => {
     internals._relayMidTurn = () => { relays++; };
     const turn = () => {};
     session.endOfTurnResolver = turn;
-    session.turnRelay = { sessionKey: KEY, options: {} };
+    session.turn = turnOf();
 
     internals._watchForDialog(session, turn);
     await vi.advanceTimersByTimeAsync(10_000);
@@ -211,9 +222,9 @@ describe('the mid-turn dialog watch', () => {
     blinking(rig);
     let relays = 0;
     internals._relayMidTurn = (s: Session) => { relays++; s.relayingModal = true; };
-    session.turnRelay = { sessionKey: KEY, options: {} };
+    session.turn = turnOf();
 
-    void (internals._awaitEndOfTurn as (s: Session) => Promise<string>)(session);
+    void (internals._awaitEndOfTurn as (s: Session, turn: unknown) => Promise<string>).call(internals, session, session.turn);
     await vi.advanceTimersByTimeAsync(5_000);
 
     expect(relays).toBe(1);
@@ -224,7 +235,7 @@ describe('the mid-turn dialog watch', () => {
     internals._getScreenText = () => WORKING;
     const turn = () => {};
     session.endOfTurnResolver = turn;
-    session.turnRelay = { sessionKey: KEY, options: {} };
+    session.turn = turnOf();
     internals._watchForDialog(session, turn);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(vi.getTimerCount()).toBe(1);
@@ -243,9 +254,9 @@ describe('a prompt held while claude asks more than once', () => {
     const verdicts = ['modal', 'modal', 'modal', 'ready'];
     internals._waitForReady = async () => verdicts.shift()!;
     const relayed: string[] = [];
-    internals._relayModal = async (_s: unknown, _k: unknown, _o: unknown, stage: string) => { relayed.push(stage); };
+    internals._relayModal = async (_s: unknown, _asker: unknown, stage: string) => { relayed.push(stage); };
 
-    await expect(internals._awaitReady(session, KEY, { telegramCtx: CTX })).resolves.toBe('ready');
+    await expect(internals._awaitReady(session, turnOf({ telegramCtx: CTX }))).resolves.toBe('ready');
     expect(relayed).toEqual(['before-prompt', 'before-prompt', 'before-prompt']);
   });
 
@@ -254,13 +265,13 @@ describe('a prompt held while claude asks more than once', () => {
     internals._waitForReady = async () => 'modal';
     internals._relayModal = async () => { throw new Error("Nobody answered Claude Code's dialog"); };
 
-    await expect(internals._awaitReady(session, KEY, { telegramCtx: CTX })).rejects.toThrow(/Nobody answered/);
+    await expect(internals._awaitReady(session, turnOf({ telegramCtx: CTX }))).rejects.toThrow(/Nobody answered/);
   });
 });
 
 describe('a turn left paused on a dialog nobody answered', () => {
-  /** Run the real mid-turn relay with a relay that gives up, as a timeout does. */
-  async function pauseTurn(screen: string) {
+  /** Run the real mid-turn relay with a relay that gives up, as a timeout does. `delivered` had gone out above the dialog. */
+  async function pauseTurn(screen: string, delivered = '') {
     const rig = makeRig();
     const { internals, session } = rig;
     internals._getScreenText = () => screen;
@@ -268,15 +279,15 @@ describe('a turn left paused on a dialog nobody answered', () => {
     const failed: Error[] = [];
     session.endOfTurnResolver = () => {};
     session.endOfTurnRejector = (error) => { failed.push(error); };
-    session.turnRelay = { sessionKey: KEY, options: { telegramCtx: CTX } };
+    session.turn = turnOf({ telegramCtx: CTX });
+    recordDeliveredProse(session.turn.journal, delivered);
     internals._relayMidTurn(session);
     await vi.advanceTimersByTimeAsync(0);
     return { ...rig, failed };
   }
 
   it('is remembered, with what had gone out above the dialog', async () => {
-    recordDeliveredProse(KEY, 'Here is the plan.');
-    const { session, failed } = await pauseTurn(dialog(true));
+    const { session, failed } = await pauseTurn(dialog(true), 'Here is the plan.');
 
     expect(failed).toHaveLength(1);
     expect(session.pausedTurn).toEqual({ promptId: 'p1', delivered: 'Here is the plan.' });
@@ -290,15 +301,13 @@ describe('a turn left paused on a dialog nobody answered', () => {
   });
 
   it('has the rest of its reply posted once claude is back at the input box, ahead of the held prompt', async () => {
-    recordDeliveredProse(KEY, 'Here is the plan.');
-    const { internals, session } = await pauseTurn(dialog(true));
-    // The next message: a new turn starts clean, the dialog is answered, claude carries the plan out.
-    clearDeliveredProse(KEY);
+    const { internals, session } = await pauseTurn(dialog(true), 'Here is the plan.');
+    // The next message: the dialog is answered, and claude carries the plan out.
     const verdicts = ['modal', 'ready'];
     internals._waitForReady = async () => verdicts.shift()!;
     internals._relayModal = async () => { log.turnText = 'Here is the plan.\n\nApproved, and all three steps are done.'; };
 
-    await expect(internals._awaitReady(session, KEY, { telegramCtx: CTX })).resolves.toBe('ready');
+    await expect(internals._awaitReady(session, turnOf({ telegramCtx: CTX }))).resolves.toBe('ready');
 
     expect(chat.sent).toEqual(['Approved, and all three steps are done.']);
     expect(chat.intervening).toEqual([KEY]);
@@ -306,12 +315,11 @@ describe('a turn left paused on a dialog nobody answered', () => {
   });
 
   it('posts nothing when the answer ended the turn there', async () => {
-    recordDeliveredProse(KEY, 'Here is the plan.');
-    const { internals, session } = await pauseTurn(dialog(true));
+    const { internals, session } = await pauseTurn(dialog(true), 'Here is the plan.');
     log.turnText = 'Here is the plan.';
     internals._waitForReady = async () => 'ready';
 
-    await internals._awaitReady(session, KEY, { telegramCtx: CTX });
+    await internals._awaitReady(session, turnOf({ telegramCtx: CTX }));
 
     expect(chat.sent).toEqual([]);
     expect(session.pausedTurn).toBeNull();
@@ -323,7 +331,7 @@ describe('a turn left paused on a dialog nobody answered', () => {
     log.turnText = 'An answer to another prompt.';
     internals._waitForReady = async () => 'ready';
 
-    await internals._awaitReady(session, KEY, { telegramCtx: CTX });
+    await internals._awaitReady(session, turnOf({ telegramCtx: CTX }));
 
     expect(chat.sent).toEqual([]);
   });
@@ -333,7 +341,7 @@ describe('a turn left paused on a dialog nobody answered', () => {
     internals._waitForReady = async () => 'modal';
     internals._relayModal = async () => { throw new Error('Nobody answered'); };
 
-    await expect(internals._awaitReady(session, KEY, { telegramCtx: CTX })).rejects.toThrow();
+    await expect(internals._awaitReady(session, turnOf({ telegramCtx: CTX }))).rejects.toThrow();
 
     expect(session.pausedTurn).not.toBeNull();
   });
