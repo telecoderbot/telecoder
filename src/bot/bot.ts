@@ -96,8 +96,7 @@ import {
   handleUnsupportedAudio,
   handleUnsupportedMediaDocument,
 } from './handlers/media-fallback.js';
-import { createBatchMiddleware } from './middleware/message-batcher.js';
-import { bundleParts, createForwardMiddleware } from './middleware/forward-collector.js';
+import { bundleParts, createTextMiddleware } from './middleware/text-collector.js';
 import { handleBundle } from './handlers/bundle.handler.js';
 import { collectMessages, handleCollect, handleCollectCallback, initCollections } from './handlers/collect.handler.js';
 import { albumParts, createAlbumMiddleware } from './middleware/album-collector.js';
@@ -345,10 +344,12 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   initCollections();
   bot.use(collectMessages);
 
-  // Messages forwarded together, and the comment sent just ahead of them: gather
-  // them into one. Ahead of the mention gate, which reads the comment, and of
-  // the album collector, so a forwarded album's parts are labelled one by one.
-  bot.use(createForwardMiddleware());
+  // The parts of a long text that Telegram split, and messages forwarded together
+  // with the comment sent just ahead of them: gather them into one. Ahead of the
+  // commands below, which can be that long too, of the mention gate, which reads the
+  // whole, and of the album collector, so a forwarded album's parts are labelled one
+  // by one. From here on, what one person sends and taps stays in order.
+  bot.use(createTextMiddleware());
 
   // Files sent together arrive one message each: gather them into one. Ahead of
   // the mention gate, which reads the caption only one of them carries.
@@ -370,8 +371,8 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   bot.use(groupRoleMiddleware);
 
   // A message answering telecoder_request_secret comes out of the stream
-  // here, deleted from the chat before anything below can batch it, queue it
-  // or hand it to the agent. The turn that asked is blocked on the answer, so
+  // here, deleted from the chat before anything below can queue it or hand it
+  // to the agent. The turn that asked is blocked on the answer, so
   // the answer can't wait in line behind it either. Commands pass, so /cancel
   // still works.
   bot.use(captureSecretMessages);
@@ -561,12 +562,6 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   bot.callbackQuery(/^access:/, adminOnly(handleAccessCallback));
   bot.callbackQuery(/^botrestart:/, adminOnly(handleBotRestartCallback));
   bot.callbackQuery(/^botrebuild:/, adminOnly(handleBotRebuildCallback));
-
-  // Batch consecutive text messages BEFORE sequentialize.
-  // When Telegram splits a long paste into multiple messages, this combines
-  // them into a single prompt. Must run before sequentialize because that
-  // middleware serializes same-session updates (preventing concurrent batching).
-  bot.use(createBatchMiddleware());
 
   // Sequentialize: same-chat updates are processed in order.
   // This runs AFTER /cancel so cancel bypasses it.

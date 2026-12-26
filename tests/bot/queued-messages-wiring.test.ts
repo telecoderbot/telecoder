@@ -58,7 +58,7 @@ const { createBot } = await import('../../src/bot/bot.js');
 const { sessionManager } = await import('../../src/claude/session-manager.js');
 const { armReminders, forgetParkedMessages, initParkedMessages } = await import('../../src/bot/middleware/queued-messages.js');
 const { config } = await import('../../src/config.js');
-const { SPLIT_PART_MIN_LENGTH } = await import('../../src/bot/middleware/message-batcher.js');
+const { SPLIT_PART_MIN_LENGTH } = await import('../../src/bot/middleware/text-collector.js');
 
 const CHAT = 1; // In the suite's ALLOWED_USER_IDS.
 const GROUP = -1009990001; // In the suite's ALLOWED_GROUP_IDS.
@@ -385,10 +385,10 @@ describe('the bot as assembled', () => {
     await vi.waitFor(() => expect(fx.prompts).toEqual(['first', 'second, fixed']), WAIT);
   });
 
-  describe('with messages merged by the batcher', () => {
+  describe('with the parts of a long text', () => {
     beforeEach(() => { config.MESSAGE_BATCH_TIMEOUT_MS = 30; });
     afterEach(() => { config.MESSAGE_BATCH_TIMEOUT_MS = 0; });
-    // Only a message long enough to be the front of a split opens a batch.
+    // Only a message long enough to be the front of a split waits for more.
     const PART_ONE = 'part one'.padEnd(SPLIT_PART_MIN_LENGTH, '.');
 
     it('sends the whole of a merged message set aside', async () => {

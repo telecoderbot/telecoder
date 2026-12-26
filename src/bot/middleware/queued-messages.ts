@@ -137,10 +137,10 @@ import {
 import { sanitizeError } from '../../utils/sanitize.js';
 import { forceReplyFlow } from '../../telegram/force-reply-tracker.js';
 import { getSessionKeyFromCtx, parseSessionKey, type SessionKey } from '../../utils/session-key.js';
-import { markAlreadyAddressed, stripBotMention } from './group-mention.middleware.js';
-import { wasBatched } from './message-batcher.js';
-import { markBeenInLine } from './second-pass.js';
+import { stripBotMention } from './group-mention.middleware.js';
+import { markSecondPass } from './second-pass.js';
 import { isStaleMessage } from './stale-filter.js';
+import { wasSplit } from './text-collector.js';
 
 /**
  * How long a message must have been waiting before it says so. Long enough that
@@ -1065,7 +1065,7 @@ export async function handleEditedMessage(ctx: Context): Promise<void> {
   const waiting = queued.get(key) ?? setAside;
   if (!waiting) return;
 
-  if (wasBatched(waiting.update.message)) {
+  if (wasSplit(waiting.update.message)) {
     console.log(`[Queued] Ignored an edit to message ${edited.message_id}: merged with the messages after it`);
     return;
   }
@@ -1355,8 +1355,7 @@ async function sendItem(item: InboxItem): Promise<boolean> {
   if (!bot) return false;
   const { update } = item;
   const { message } = update;
-  if (item.sentOn) markAlreadyAddressed(update);
-  if (item.inLine) markBeenInLine(update);
+  if (item.sentOn || item.inLine) markSecondPass(update);
   // Handlers ignore a message from before the bot started, which one that was
   // set aside is after any restart since it arrived.
   if (message) message.date = Math.floor(Date.now() / 1000);

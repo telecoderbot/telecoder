@@ -46,7 +46,7 @@ const updatesInFlight = new Set<Update>();
 
 /**
  * Notes updates from the moment they arrive until their handler returns.
- * Registered first, so an update waiting on the batcher or behind another in
+ * Registered first, so an update waiting for the rest of it or behind another in
  * sequentialize counts as much as one being answered.
  */
 export const noteUpdatesInFlight: MiddlewareFn = async ({ update }, next) => {

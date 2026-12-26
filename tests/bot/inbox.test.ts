@@ -829,14 +829,14 @@ describe('what is said in a group', () => {
     expect(fx.prompts[0]).toMatch(/^User sent 3 messages together, 2 of them forwarded\./);
   });
 
-  it('gets to Claude after a restart when the bot was just sending it on, with no mention left in it', async () => {
+  it('gets to Claude after a restart when it was sent with /steer, with no mention in it', async () => {
     send('@probe_bot first', GROUP);
     await promptsAre('first');
-    // Long enough to go down before it gets past the gate.
-    now.config.FORWARD_COMMENT_WAIT_MS = NOT_BEFORE_THE_END;
+    fx.slowToStop = true;
     send('/steer second', GROUP);
-    await vi.waitFor(() => expect(onDisk()).toContain('second'), WAIT);
+    await vi.waitFor(() => expect(onDisk()).toEqual(['first', 'second']), WAIT);
 
+    fx.slowToStop = false;
     await restart();
 
     await promptsAre('second');

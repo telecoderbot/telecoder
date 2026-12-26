@@ -77,9 +77,16 @@ reasoning — the commit bodies are the long form, this is the index.
   crossed one, as when Claude asked while the bot was restarting, answered a
   permission prompt nobody had seen, or was taken for the secret Claude had asked
   for. It now waits for Claude like any other.
-- **Messages that arrive at once keep their order.** Of three or more in the same
-  moment, as when the bot comes back after a restart, the third could go ahead of
-  the second.
+- **What you send stays in the order you sent it.** Of three or more messages in the
+  same moment, as when the bot comes back after a restart, the third could go ahead
+  of the second. A photo, a voice note or a tap right behind a long paste went ahead
+  of it, while the paste was still waiting for its other parts.
+- **A long paste behind a command stays whole.** Telegram splits what is longer than
+  4096 characters, and the rest of a long `/steer` or `/later` went to Claude as a
+  message of its own.
+- **What the bot sends on for you gets to Claude.** With `/collect` open, a message you
+  had set aside, or one that waited out a restart, went into the collection. The text
+  of a `/steer` could be taken for the secret Claude had asked for.
 - **Editing a queued message keeps what was sent with it.** An edit to the comment
   on forwarded messages, or to the caption of an album, sent Claude that one alone.
 - **The log leaves out secrets.** A failed request to Telegram could be logged with

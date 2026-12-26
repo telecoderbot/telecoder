@@ -110,7 +110,8 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
 - `/ctrlb` moves a command Claude is waiting on to the background, as Ctrl+B does in a
   terminal; the live status message offers it while it applies
 - Messages that have to wait say so, and can be taken back or set aside
-- Rapid split pastes are combined into one prompt
+- A long paste that Telegram split up reaches Claude as one prompt, also behind a command
+  such as `/steer`
 - Predicted next-prompt buttons under each reply (`/suggestions`)
 - [Working while Claude works](working-while-claude-works.md)
 

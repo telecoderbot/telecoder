@@ -1,5 +1,5 @@
 /**
- * Messages sent as one: a forwarded lot gathered by the forward collector, or
+ * Messages sent as one: a forwarded lot gathered by the text collector, or
  * whatever was collected with /collect. Every message keeps its place and its
  * label (the user's own, or forwarded from whom and when), its files are saved
  * the way an album's are, and a voice note among them is transcribed. Claude
@@ -11,7 +11,7 @@ import type { Message, MessageOrigin } from 'grammy/types';
 import { config } from '../../config.js';
 import { isDuplicate, markProcessed } from '../../telegram/deduplication.js';
 import { isStaleMessage } from '../middleware/stale-filter.js';
-import { bundleParts } from '../middleware/forward-collector.js';
+import { bundleParts } from '../middleware/text-collector.js';
 import { startTurn } from '../turns.js';
 import { sanitizeError } from '../../utils/sanitize.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';

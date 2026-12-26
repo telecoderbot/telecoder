@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Context } from 'grammy';
 import type { Message } from 'grammy/types';
 import { ALBUM_WAIT_MS, albumParts, createAlbumMiddleware } from '../../src/bot/middleware/album-collector.js';
+import { markSecondPass } from '../../src/bot/middleware/second-pass.js';
 import { albumPrompt } from '../../src/bot/handlers/album.handler.js';
 import { summarizeUserPrompt } from '../../src/telegram/prompt-label.js';
 
@@ -11,7 +12,7 @@ function partCtx(messageId: number, extra: Partial<Message> = {}, groupId: strin
     document: { file_id: `f${messageId}`, file_unique_id: `u${messageId}` },
     media_group_id: groupId ?? undefined, ...extra,
   };
-  return { chat: { id: 1 }, from: { id: from }, message } as unknown as Context;
+  return { chat: { id: 1 }, from: { id: from }, message, update: { update_id: messageId, message } } as unknown as Context;
 }
 
 function textCtx(messageId: number, text: string, from = 7): Context {
@@ -160,9 +161,35 @@ describe('album collector', () => {
     expect(order).toEqual([1, 3, 4, 5]);
   });
 
+  it("doesn't take files for one lot that were sent apart, though they get here at once", async () => {
+    const collect = createAlbumMiddleware();
+    const next = vi.fn(async () => {});
+    const [first, second] = [partCtx(1), partCtx(2, { date: 60 })];
+
+    const done = [collect(first, next), collect(second, next)];
+    await vi.advanceTimersByTimeAsync(ALBUM_WAIT_MS);
+    await Promise.all(done);
+
+    expect(next).toHaveBeenCalledTimes(2);
+    for (const ctx of [first, second]) expect(albumParts(ctx.message)).toBeUndefined();
+  });
+
+  it('lets the files go when their sender taps something, which goes behind them', async () => {
+    const collect = createAlbumMiddleware();
+    const order: string[] = [];
+    const tap = { chat: { id: 1 }, from: { id: 7 }, callbackQuery: { data: 'x' }, update: {} } as unknown as Context;
+
+    const done = [collect(partCtx(1), async () => { order.push('file'); }), collect(tap, async () => { order.push('tap'); })];
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.all(done);
+
+    expect(order).toEqual(['file', 'tap']);
+  });
+
   it('sends a gathered album on at once when it comes back through', async () => {
     const next = vi.fn(async () => {});
     const replayed = partCtx(1, { album: [{ message_id: 2 }] } as Partial<Message>);
+    markSecondPass(replayed.update);
     await createAlbumMiddleware()(replayed, next);
     expect(next).toHaveBeenCalledOnce();
   });

@@ -23,24 +23,13 @@
  */
 
 import { type Context, type MiddlewareFn } from 'grammy';
-import type { MessageEntity, Update, UserFromGetMe } from 'grammy/types';
+import type { MessageEntity, UserFromGetMe } from 'grammy/types';
 import { config } from '../../config.js';
 import { isForceReplyPrompt } from '../../telegram/force-reply-tracker.js';
 import { isOpenQuestionMessage } from '../../claude/typed-answer.js';
-import { hasBeenInLine } from './second-pass.js';
+import { isSecondPass } from './second-pass.js';
 
 type TextAndEntities = { text: string; entities: MessageEntity[] };
-
-/**
- * Updates this gate has already let through, going round again: a message set
- * aside and then sent. It can't judge one a second time, because stripBotMention
- * has taken out the very mention it would look for.
- */
-const alreadyAddressed = new WeakSet<Update>();
-
-export function markAlreadyAddressed(update: Update): void {
-  alreadyAddressed.add(update);
-}
 
 /** A message's text or its media caption, whichever carries the words. */
 function textAndEntities(msg: NonNullable<Context['message']>): TextAndEntities {
@@ -142,7 +131,7 @@ export function stripBotMention(msg: NonNullable<Context['message']>, me: UserFr
  * or logging a line per message.
  */
 export const groupMentionMiddleware: MiddlewareFn<Context> = async (ctx, next) => {
-  if (!config.GROUP_REQUIRE_MENTION || alreadyAddressed.has(ctx.update) || hasBeenInLine(ctx.update)) return next();
+  if (!config.GROUP_REQUIRE_MENTION || isSecondPass(ctx.update)) return next();
   if (!isAddressedToBot(ctx)) return;
   if (ctx.message) stripBotMention(ctx.message, ctx.me);
   return next();

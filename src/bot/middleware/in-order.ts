@@ -1,17 +1,19 @@
 /**
- * Keeps the messages of one sender in the order they came.
+ * Keeps what one sender does in the order it came.
  *
  * The collectors hold a message for what may belong to it, and let it go when
- * something else comes in (forward-collector.ts, album-collector.ts). The one that
+ * something else comes in (text-collector.ts, album-collector.ts). The one that
  * ended the wait has to stay behind the one it let go, and so does everything that
  * comes in at that same moment: after a restart of the bot, that is all that was
- * sent meanwhile. So each message takes its place as it arrives, and goes on from
- * there once the one before it is past.
+ * sent meanwhile. So each message and each tap takes its place as it arrives, and
+ * goes on from there once the one before it is past.
  */
 
-import type { NextFunction } from 'grammy';
+import type { Context, NextFunction } from 'grammy';
+import type { Message } from 'grammy/types';
+import { getSessionKeyFromCtx } from '../../utils/session-key.js';
 
-/** Take a message's place behind the last one of `key`. What it returns lets the message go on, when its turn has come. */
+/** Take a place behind the last one of `key`. What it returns goes on from there, when its turn has come. */
 export type TakePlace = (key: string, next: NextFunction) => () => Promise<void>;
 
 export function keepOrder(): TakePlace {
@@ -31,4 +33,20 @@ export function keepOrder(): TakePlace {
       return next();
     };
   };
+}
+
+/** Whose message or tap this is, and in which conversation. Undefined for anything else. */
+export function senderKey(ctx: Context): string | undefined {
+  if (!ctx.message && !ctx.callbackQuery) return undefined;
+  const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
+  return sessionKey && ctx.from ? `${sessionKey}#${ctx.from.id}` : undefined;
+}
+
+/**
+ * Whether a message was sent within `ms` of the one before it, as far as Telegram's
+ * whole seconds tell. When they got here says little: what was sent while the bot
+ * was away comes in at once.
+ */
+export function sentWithin(ms: number, before: Message, message: Message): boolean {
+  return message.date - before.date <= Math.ceil(ms / 1000);
 }

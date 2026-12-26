@@ -17,25 +17,26 @@
  *
  * The parts are gathered into the first to arrive, which carries the others in
  * `album` and goes on alone. handlers/album.handler.ts sends the lot as one
- * prompt. The others leave the stream. Anything else the sender sends ends the
- * wait, and the files go first, so nothing overtakes them.
+ * prompt. The others leave the stream. Anything else the sender sends or taps ends
+ * the wait, and the files go first (in-order.ts).
  *
  * The caption moves onto that first part when another has it. The group
  * mention gate reads it to decide whether a message is for the bot, and this
  * runs ahead of the gate, since a part without the caption would fail it on its
  * own. It runs behind auth, so only an allowed sender's parts are gathered, and
- * ahead of sequentialize, like the message batcher: the parts would otherwise
- * wait there behind the first one's turn.
+ * ahead of sequentialize, like the text collector: the parts would otherwise wait
+ * there behind the first one's turn.
  *
  * The parts ride on the message itself, so they stay with a message set aside
- * and sent later, which comes back through here and goes straight on.
+ * and sent later.
  */
 
 import { type Context, type MiddlewareFn } from 'grammy';
 import type { Message } from 'grammy/types';
 import { absorb } from '../inbox.js';
-import { keepOrder } from './in-order.js';
-import { hasBeenInLine } from './second-pass.js';
+import { keepOrder, senderKey, sentWithin } from './in-order.js';
+import { isSecondPass } from './second-pass.js';
+import { bundleParts } from './text-collector.js';
 
 /**
  * How long after the last file the lot is taken as complete. The files of one
@@ -51,7 +52,7 @@ interface PendingAlbum {
   close: () => void;
 }
 
-const albums: Map<string, PendingAlbum> = new Map();
+const lastOf = ({ lead, parts }: PendingAlbum): Message => parts.at(-1) ?? lead;
 
 /** The other parts of the album this message leads, or undefined when it leads none. */
 export function albumParts(message: object | undefined): Message[] | undefined {
@@ -64,17 +65,18 @@ function isFile(message: Message): boolean {
 }
 
 export function createAlbumMiddleware(): MiddlewareFn<Context> {
+  const albums = new Map<string, PendingAlbum>();
   const takePlace = keepOrder();
   return async (ctx, next) => {
-    const message = ctx.message;
-    // A bundle carries its album's parts already, each on its own.
-    if (!message || albumParts(message) || (message as { bundle?: unknown }).bundle || !ctx.chat || hasBeenInLine(ctx.update)) return next();
+    const key = senderKey(ctx);
+    if (!key || isSecondPass(ctx.update)) return next();
 
-    const thread = message.is_topic_message ? message.message_thread_id : undefined;
-    const key = `${ctx.chat.id}:${thread ?? ''}:${ctx.from?.id ?? ''}`;
+    const { message } = ctx;
     const existing = albums.get(key);
+    // A bundle carries its album's parts already, each on its own.
+    const isPart = message !== undefined && isFile(message) && !bundleParts(message);
 
-    if (existing && isFile(message)) {
+    if (existing && isPart && sentWithin(ALBUM_WAIT_MS, lastOf(existing), message)) {
       existing.parts.push(message);
       absorb(message, existing.lead);
       existing.timer.refresh();
@@ -83,7 +85,7 @@ export function createAlbumMiddleware(): MiddlewareFn<Context> {
 
     const goOn = takePlace(key, next);
     existing?.close();
-    if (!isFile(message)) return goOn();
+    if (!isPart) return goOn();
 
     const parts: Message[] = [];
     await new Promise<void>((resolve) => {

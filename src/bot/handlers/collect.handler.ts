@@ -1,7 +1,7 @@
 /**
  * /collect: gather messages from anywhere, then send them to Claude as one.
  *
- * Forwards picked together already go as one (middleware/forward-collector.ts),
+ * Forwards picked together already go as one (middleware/text-collector.ts),
  * but forwards from several chats are several trips: forward from one chat, go
  * to the next, forward again, with minutes between them. No wait catches that,
  * so /collect opens a collection instead. Until it's sent, everything its owner
@@ -37,10 +37,8 @@ import { isAdmin } from '../../utils/admins.js';
 import { ensureStateDir, getStateDir, readJsonFile, writeJsonFile } from '../../utils/json-store.js';
 import { sanitizeError } from '../../utils/sanitize.js';
 import { getSessionKeyFromCtx, parseSessionKey, type SessionKey } from '../../utils/session-key.js';
-import { albumParts } from '../middleware/album-collector.js';
-import { bundleParts } from '../middleware/forward-collector.js';
 import { replayInPlace } from '../middleware/queued-messages.js';
-import { hasBeenInLine } from '../middleware/second-pass.js';
+import { isSecondPass } from '../middleware/second-pass.js';
 
 type MessageUpdate = Update & { message: Message };
 
@@ -190,7 +188,7 @@ export const collectMessages: MiddlewareFn<Context> = async (ctx, next) => {
   }
 
   const m = ctx.message;
-  if (!m || !ctx.from || bundleParts(m) || albumParts(m) || !hasContent(m) || hasBeenInLine(ctx.update)) return next();
+  if (!m || !ctx.from || !hasContent(m) || isSecondPass(ctx.update)) return next();
   const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
   const c = sessionKey ? collections.get(sessionKey) : undefined;
   if (!c || !sessionKey || c.ownerId !== ctx.from.id) return next();

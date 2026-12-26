@@ -13,9 +13,9 @@
  * question timed out.
  *
  * {@link captureTypedAnswers} takes the message out of the update stream ahead
- * of the batcher, the queue and sequentialize, for the reason secret-request.ts
- * gives: an answer waiting behind the turn that asked would never arrive.
- * Commands pass, so /cancel, /steer and /later still work.
+ * of the queue and sequentialize, for the reason secret-request.ts gives: an
+ * answer waiting behind the turn that asked would never arrive. Commands pass,
+ * so /cancel, /steer and /later still work.
  *
  * telecoder_ask_user opens a question to typed answers, and so does one of
  * Claude Code's own dialogs when it has a place for words: a text field, or a
@@ -29,7 +29,7 @@ import type { Message } from 'grammy/types';
 import { clip } from '../telegram/entities.js';
 import { repliedForceReplyFlow } from '../telegram/force-reply-tracker.js';
 import { getSessionKeyFromCtx } from '../utils/session-key.js';
-import { hasBeenInLine } from '../bot/middleware/second-pass.js';
+import { isSecondPass } from '../bot/middleware/second-pass.js';
 
 /** The line a question ends on, saying it takes a typed answer. */
 export const TYPED_ANSWER_HINT = '✏️ Or reply with your own answer.';
@@ -113,8 +113,8 @@ export async function acknowledgeTypedAnswer(ctx: Context): Promise<void> {
 /**
  * Hand a text message to the open question it answers, and nothing after this
  * middleware sees it. Registered after the secret capture and ahead of the
- * batcher, the queue and sequentialize. An answer to one of the bot's
- * ForceReply prompts goes on to the flow that asked.
+ * queue and sequentialize. An answer to one of the bot's ForceReply prompts goes
+ * on to the flow that asked.
  */
 export const captureTypedAnswers: MiddlewareFn<Context> = async (ctx, next) => {
   const message = ctx.message;
@@ -122,8 +122,8 @@ export const captureTypedAnswers: MiddlewareFn<Context> = async (ctx, next) => {
   if (!message || text === undefined || text.startsWith('/') || repliedForceReplyFlow(ctx)) return next();
   // Forwarded, or leading others: material for Claude, not an answer typed at the question.
   if (message.forward_origin || (message as { bundle?: unknown }).bundle) return next();
-  // It was waiting in line before the bot restarted, so it was a message of its own.
-  if (hasBeenInLine(ctx.update)) return next();
+  // It was a message for Claude before, and still is.
+  if (isSecondPass(ctx.update)) return next();
 
   const keyInfo = getSessionKeyFromCtx(ctx);
   const taker = keyInfo ? pickTaker(keyInfo.sessionKey, message) : undefined;

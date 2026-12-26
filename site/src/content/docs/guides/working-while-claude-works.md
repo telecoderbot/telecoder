@@ -207,7 +207,7 @@ and how many are working on a reply.
 ## Smaller things
 
 - **Long pastes**: Telegram splits a long message into parts. The bot glues them back into
-  one prompt.
+  one prompt, also behind a command such as `/steer`.
 - **Suggested next prompts**: the prompt Claude Code predicts you'll send next
   can appear as a `💡` button under the reply. Turn it on with `/suggestions`.
 - **Voice notes**: talk instead of typing. See [Voice](voice.md).

@@ -52,7 +52,7 @@ import { envWithoutParentSession } from '../utils/claude-env.js';
 import { isAdmin } from '../utils/admins.js';
 import { sanitizeError } from '../utils/sanitize.js';
 import { getSessionKeyFromCtx, parseSessionKey } from '../utils/session-key.js';
-import { hasBeenInLine } from '../bot/middleware/second-pass.js';
+import { isSecondPass } from '../bot/middleware/second-pass.js';
 import { messageOf, timeLeft, type OpenQuestion } from './ask.js';
 import { closeWithdrawnQuestion, noteAwaitingUser, questionTimeoutMs } from './ask-user.js';
 import { memoryJournal, type Journal } from './journal.js';
@@ -388,9 +388,9 @@ export function cancelSecretRequest(sessionKey: string): boolean {
 /**
  * Take a message meant as a secret out of the update stream: delete it from
  * the chat and hand it to the request, and nothing after this middleware sees
- * it. Registered ahead of the batcher, the queue and sequentialize, since the
- * turn that asked is blocked until it gets an answer, and an answer waiting
- * behind that turn would never arrive.
+ * it. Registered ahead of the queue and sequentialize, since the turn that
+ * asked is blocked until it gets an answer, and an answer waiting behind that
+ * turn would never arrive.
  *
  * Commands go through, so /cancel works. A secret that starts with `/` can't
  * be given this way.
@@ -400,8 +400,8 @@ export const captureSecretMessages: MiddlewareFn<Context> = async (ctx, next) =>
   const text = message?.text;
   if (!message || text === undefined || text.startsWith('/')) return next();
   // Leading other messages (forwarded with it, or collected): not a secret typed in.
-  // Nor is one that was waiting in line before the bot restarted.
-  if ((message as { bundle?: unknown }).bundle || hasBeenInLine(ctx.update)) return next();
+  // Nor is one that was a message for Claude before.
+  if ((message as { bundle?: unknown }).bundle || isSecondPass(ctx.update)) return next();
 
   const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
   if (!sessionKey) return next();
