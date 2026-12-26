@@ -46,6 +46,7 @@ import { beginClosing, unlessClosing } from './utils/closing.js';
 import { tickWasStalled } from './utils/host-stall.js';
 import { EXIT_TELEGRAM_UNAVAILABLE } from './utils/exit-codes.js';
 import { describeRunningBuild } from './utils/build-info.js';
+import { guardLogOutput } from './utils/log-output.js';
 import { migrateLegacyStateDirAndLog } from './utils/state-dir-migration.js';
 import { verifyBotTokenOrExit } from './startup/verify-token.js';
 import { warnIfClaudeNotLoggedIn } from './claude/claude-auth.js';
@@ -55,18 +56,8 @@ import { startWatchServer, stopWatchServer } from './claude/pty-watch.js';
 
 export { requestRestart, requestSiblingRestart, requestRestartAll } from './worker-restart.js';
 
-// When running as a worker thread (multi-instance mode), prefix all console
-// output with the instance name so logs from different bots are distinguishable.
-const instanceName = process.env.TELECODER_INSTANCE_NAME;
-if (instanceName) {
-  const prefix = `[${instanceName}]`;
-  const origLog = console.log.bind(console);
-  const origError = console.error.bind(console);
-  const origWarn = console.warn.bind(console);
-  console.log = (...args: unknown[]) => origLog(prefix, ...args);
-  console.error = (...args: unknown[]) => origError(prefix, ...args);
-  console.warn = (...args: unknown[]) => origWarn(prefix, ...args);
-}
+// Under the launcher the bots share a log, and each has its name in front.
+guardLogOutput(console, process.env.TELECODER_INSTANCE_NAME);
 
 // Drop any Claude Code session markers we inherited before a provider spawns
 // anything. Restarting the bot from inside a claude session (which is how it
