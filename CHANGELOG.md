@@ -70,6 +70,9 @@ reasoning — the commit bodies are the long form, this is the index.
   to be forgotten with it.
 - **A turn cancelled before Claude wrote anything ends as *🛑 Cancelled*.** Its live
   message was left as just `…`.
+- **A long answer of your own in a question that takes several.** Once it filled more
+  than a line of Claude's screen, the question came back without its `Submit` button,
+  and another answer after it was added to that first line instead of replacing it.
 - **Only what you send after a question counts as its answer.** A message that
   crossed one, as when Claude asked while the bot was restarting, answered a
   permission prompt nobody had seen, or was taken for the secret Claude had asked

@@ -642,7 +642,14 @@ function isAdvanceRow(body: string[], i: number, col: number): boolean {
   const line = body[i];
   if (line === undefined || !ADVANCE_ROW.test(line.replace(/^(\s*)❯/u, '$1 ').trim())) return false;
   if (line.replace(/^(\s*)❯/u, '$1 ').search(/\S/) !== col + NUMBER_WIDTH) return false;
-  return CHECKBOX_ROW.test((body[i - 1] ?? '').slice(col));
+  return underCheckbox(body, i, col);
+}
+
+/** True when the row above the line at `i` has a checkbox. A long answer typed on that row runs on over the lines below it. */
+function underCheckbox(body: string[], i: number, col: number): boolean {
+  let row = i - 1;
+  while (row > 0 && indentOf(body[row]!) > col) row--;
+  return CHECKBOX_ROW.test((body[row] ?? '').slice(col));
 }
 
 /** Note the window edge a row marks: the list goes on past it, by an amount it doesn't give. */
@@ -716,7 +723,7 @@ function extractOptions(
   // On a list's `Next` row the glyph is where it always is and the text is
   // not: the rows' column is still the one their numbers are in.
   const onAdvance = ADVANCE_ROW.test(match[3].trim()) && match[2].length === 1 + NUMBER_WIDTH
-    && CHECKBOX_ROW.test((body[cursor - 1] ?? '').slice(glyphCol + 2));
+    && underCheckbox(body, cursor, glyphCol + 2);
   const labelCol = onAdvance ? glyphCol + 2 : glyphCol + 1 + match[2].length;
   const roleOf = (i: number): ReturnType<typeof rowRole> => (
     isAdvanceRow(body, i, labelCol) ? 'row' : rowRole(body[i], labelCol, glyphCol)

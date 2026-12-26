@@ -79,6 +79,8 @@ const PRESS_POLL_MS = 100;
 const REDRAW_MS = 500;
 /** How long a tab gets to open after the arrow that asks for it. */
 const TAB_SWITCH_MS = 1_500;
+/** Most rows of the screen a line is cleared of before typing on it. The longest message fills about forty. */
+const MAX_CLEARS = 50;
 /**
  * Most presses of ↓ spent getting a resting list to take the cursor. `/config`
  * needs two from its tabs: one to the search box, one more to the list.
@@ -496,6 +498,11 @@ function refusalRow(modal: TuiModal): ModalOption | undefined {
   return modal.options.find((option) => option.text === 'No');
 }
 
+/** The row a message is typed on, in a dialog that takes one on a row. */
+function typedRow(modal: TuiModal): ModalOption | undefined {
+  return typedInput(modal) === 'note' ? refusalRow(modal) : answerRow(modal) ?? feedbackRow(modal);
+}
+
 /** What a tap does, what a message does, and what happens once either has. */
 function closingLine(modal: TuiModal, stage: RelayStage): string {
   const typing = typedInput(modal);
@@ -637,21 +644,23 @@ function ask(
 type Press = ModalChoice | { kind: 'text'; text: string };
 
 /**
- * Do what was answered, in `modal` as it now stands on screen. `earlier` when
- * the answer is from before the bot restarted: a dialog that has gone since is
- * one that bot pressed the answer in, just before it went down. Claude may be
- * asking the next thing by now, in a dialog that differs only in what it says.
+ * Do what was answered, in the dialog that was asked about as it now stands on
+ * screen. `earlier` when the answer is from before the bot restarted. That bot
+ * may have begun on it, and then it is done again from the start. A dialog that
+ * has gone since is one that bot finished answering, just before it went down.
+ * Claude may be asking the next thing by now, in a dialog that differs only in
+ * what it says.
  */
-async function press(pty: ModalPty, modal: TuiModal, what: Press, earlier: boolean): Promise<ModalOutcome> {
-  const current = stillOpen(pty, modal, earlier ? saysTheSame : sameDialog);
-  if (!current) return earlier ? pressedBefore(modal, what) : CHANGED;
+async function press(pty: ModalPty, asked: TuiModal, what: Press, earlier: boolean): Promise<ModalOutcome> {
+  const current = stillOpen(pty, asked, earlier ? (now) => maybeBegun(now, asked, what) : sameDialog);
+  if (!current) return earlier ? pressedBefore(asked, what) : CHANGED;
 
   switch (what.kind) {
     case 'text': {
-      const typing = typedInput(current);
-      if (typing === 'field') return typeIntoField(pty, current, what.text);
-      if (typing === 'row') return typeIntoRow(pty, current, what.text);
-      return refuseWithNote(pty, current, what.text);
+      const typing = typedInput(asked);
+      if (typing === 'field') return typeIntoField(pty, current, asked, what.text);
+      if (typing === 'row') return typeIntoRow(pty, current, asked, what.text);
+      return refuseWithNote(pty, current, asked, what.text);
     }
     case 'key':
       pty.write(what.key);
@@ -735,10 +744,32 @@ function sameDialog(a: TuiModal, b: TuiModal): boolean {
  * a Yes to one command must never go to another that is asked about the same way.
  */
 function saysTheSame(a: TuiModal, b: TuiModal): boolean {
-  const said = ({ parts, options }: TuiModal): string => (
-    JSON.stringify([parts, options.map(({ number, text, detail }) => [number, text, detail])])
-  );
-  return sameDialog(a, b) && said(a) === said(b);
+  return said(a) === said(b) && sameHints(a, b);
+}
+
+/**
+ * True when `now` is the dialog that was asked about, and the bot before may have
+ * begun to answer it with `what`. That moves the cursor, which can change what the
+ * footer says, and types some or all of a message on its row or in its field. The
+ * rest has to say the same.
+ *
+ * What stands in a field changes what is listed under it, so of a dialog with one
+ * only the heading is left to go by. Typing in it commits nothing.
+ */
+function maybeBegun(now: TuiModal, asked: TuiModal, what: Press): boolean {
+  if (what.kind === 'key') return saysTheSame(now, asked);
+  if (what.kind !== 'text') return said(now) === said(asked);
+  if (asked.field) return now.field !== undefined && now.title === asked.title && now.tabs?.active === asked.tabs?.active;
+  const row = typedRow(asked)?.index;
+  return said(now, row) === said(asked, row);
+}
+
+/** All a dialog says above its footer, but for what is on the row at `except`. */
+function said({ title, tabs, parts, options }: TuiModal, except?: number): string {
+  return JSON.stringify([
+    title, tabs?.active, parts,
+    options.map(({ index, number, text, detail }) => (index === except ? number : [number, text, detail])),
+  ]);
 }
 
 /** True when two reads show the dialog exactly as it was: same rows, same cursor, same keys. */
@@ -933,18 +964,30 @@ function searchKey(hint: { key: string; action: string }): boolean {
 const TYPED_NEEDLE = 16;
 
 /**
+ * Empty the line that is about to be typed on: of a file name `/export` put in
+ * its field, an answer typed earlier, or what a bot that went down had typed of
+ * this one. Ctrl+U clears one row of the screen, and a long text has more of
+ * them, so it is pressed until nothing changes. On an empty line it does nothing.
+ */
+async function clearLine(pty: ModalPty): Promise<void> {
+  let shown = read(pty);
+  for (let presses = 0; shown && presses < MAX_CLEARS; presses++) {
+    pty.write('\x15');
+    shown = await redrawn(pty, shown);
+  }
+}
+
+/**
  * Type a message into the dialog's text field, in place of what it holds.
  *
- * Ctrl+U first: `/export` opens with a file name already in its field, and a
- * name typed after it would be appended to it. On an empty field the press
- * does nothing. Then the field is read back, because text that didn't arrive
- * is a dialog about to be confirmed with something else in it. A field
- * narrower than the text shows the end of it, so either end counts.
+ * The field is read back, because text that didn't arrive is a dialog about to
+ * be confirmed with something else in it. A field narrower than the text shows
+ * the end of it, so either end counts.
  *
  * Before any of it, the keys have to be going to the field. `/config` keeps
  * them on its list once a row has been picked, and says `/ to search`.
  */
-async function typeIntoField(pty: ModalPty, modal: TuiModal, text: string): Promise<ModalOutcome> {
+async function typeIntoField(pty: ModalPty, modal: TuiModal, asked: TuiModal, text: string): Promise<ModalOutcome> {
   const line = keyable(text);
   if (!line) return { kind: 'failed', why: 'the message had no text to type' };
 
@@ -960,8 +1003,7 @@ async function typeIntoField(pty: ModalPty, modal: TuiModal, text: string): Prom
     }
   }
 
-  pty.write('\x15');
-  await delay(KEY_SETTLE_MS);
+  await clearLine(pty);
   pty.write(line);
   await delay(KEY_SETTLE_MS);
 
@@ -969,7 +1011,7 @@ async function typeIntoField(pty: ModalPty, modal: TuiModal, text: string): Prom
   if (!shown || !(shown.includes(line.slice(0, TYPED_NEEDLE)) || shown.includes(line.slice(-TYPED_NEEDLE)))) {
     return { kind: 'failed', why: 'the dialog\'s field didn\'t take the text' };
   }
-  return { kind: 'answered', label: typedLabel(text), dialog: modal };
+  return { kind: 'answered', label: typedLabel(text), dialog: asked };
 }
 
 /**
@@ -979,23 +1021,27 @@ async function typeIntoField(pty: ModalPty, modal: TuiModal, text: string): Prom
  * `No, and tell Claude what to do differently`, or the note would be typed at
  * a list, where its letters and digits are keys. And the note has to be in the
  * row before Enter, or Enter sends a bare No and the note is lost.
+ *
+ * A note that is open already, as a bot that went down can leave it, gets no
+ * Tab: that would close it.
  */
-async function refuseWithNote(pty: ModalPty, modal: TuiModal, text: string): Promise<ModalOutcome> {
+async function refuseWithNote(pty: ModalPty, modal: TuiModal, asked: TuiModal, text: string): Promise<ModalOutcome> {
   const line = keyable(text);
-  const no = refusalRow(modal);
+  const no = refusalRow(asked);
   if (!line || !no) return { kind: 'failed', why: 'this dialog has no place for a note' };
 
   const landed = await walkTo(pty, modal, no.index);
   if ('kind' in landed) return landed;
 
-  pty.write('\t');
-  await delay(KEY_SETTLE_MS);
-  const amended = read(pty);
-  const field = amended?.options[amended.highlighted];
-  if (!amended || !field || field.number !== no.number || field.text === no.text || !/^No\b/.test(field.text)) {
-    return { kind: 'failed', why: 'the dialog didn\'t open a note on its No row' };
+  if (!noteOpen(landed, no)) {
+    pty.write('\t');
+    await delay(KEY_SETTLE_MS);
+    if (!noteOpen(read(pty), no)) {
+      return { kind: 'failed', why: 'the dialog didn\'t open a note on its No row' };
+    }
   }
 
+  await clearLine(pty);
   pty.write(line);
   await delay(KEY_SETTLE_MS);
   const typed = read(pty);
@@ -1008,11 +1054,16 @@ async function refuseWithNote(pty: ModalPty, modal: TuiModal, text: string): Pro
   return { kind: 'answered', label: `No — ${clip(line, 40)}`, dialog: typed, option: no };
 }
 
+/** True when the cursor is on the No row and that is a note to type in: it then reads `No, …`. */
+function noteOpen(modal: TuiModal | null, no: ModalOption): boolean {
+  const row = modal?.options[modal.highlighted];
+  return row !== undefined && row.number === no.number && row.text !== no.text && /^No\b/.test(row.text);
+}
+
 /**
  * Answer a question, or a plan, in words: walk to the row that takes them,
  * type, and send. See {@link typedInput}.
  *
- * Ctrl+U first, as for a field: an answer typed earlier is still in the row.
  * The text is read back in the row before anything is sent, since Enter on an
  * empty row declines the question outright.
  *
@@ -1020,16 +1071,15 @@ async function refuseWithNote(pty: ModalPty, modal: TuiModal, text: string): Pro
  * the dialog on past the other boxes. The cursor goes back up a row instead:
  * on the typed row the arrow keys move along the text, not the dialog's tabs.
  */
-async function typeIntoRow(pty: ModalPty, modal: TuiModal, text: string): Promise<ModalOutcome> {
+async function typeIntoRow(pty: ModalPty, modal: TuiModal, asked: TuiModal, text: string): Promise<ModalOutcome> {
   const line = keyable(text);
-  const row = answerRow(modal) ?? feedbackRow(modal);
+  const row = typedRow(asked);
   if (!line || !row) return { kind: 'failed', why: 'this dialog has no place for a typed answer' };
 
   const landed = await walkTo(pty, modal, row.index);
   if ('kind' in landed) return landed;
 
-  pty.write('\x15');
-  await delay(KEY_SETTLE_MS);
+  await clearLine(pty);
   pty.write(line);
   await delay(KEY_SETTLE_MS);
   const typed = read(pty);
@@ -1041,7 +1091,7 @@ async function typeIntoRow(pty: ModalPty, modal: TuiModal, text: string): Promis
   const label = typedLabel(text);
   if (row.text.startsWith('[')) {
     pty.write('\x1b[A');
-    return { kind: 'answered', label, dialog: modal };
+    return { kind: 'answered', label, dialog: asked };
   }
   pty.write('\r');
   return { kind: 'answered', label, dialog: typed, option: row };

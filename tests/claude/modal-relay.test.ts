@@ -11,6 +11,7 @@ import { memoryJournal } from '../../src/claude/journal.js';
 import { parseModal } from '../../src/claude/tui-modal.js';
 import { resolvePendingQuestion } from '../../src/claude/ask-user.js';
 import { _resetTypedAnswersForTests, pickTaker } from '../../src/claude/typed-answer.js';
+import { fakeExport, fakePermission, fakeQuestion, inputBox } from '../helpers/fake-dialogs.js';
 
 const SEP = '─'.repeat(120);
 
@@ -29,8 +30,6 @@ const trustDialog = [
 const trustDialogOnSecond = trustDialog
   .replace(' ❯ No, exit', '   No, exit')
   .replace('   Yes, I trust this folder', ' ❯ Yes, I trust this folder');
-
-const inputBox = [SEP, '❯ ', SEP, '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n');
 
 /**
  * WebFetch's permission prompt off a live 2.1.284 pty, with the cursor on
@@ -881,68 +880,6 @@ function fakeRewindChoices(): ModalPty & { written: string[]; cursor: () => numb
   };
 }
 
-/** `/export`'s file-name screen in a pty: Ctrl+U empties the field, text goes in at its end. */
-function fakeExport(): ModalPty & { written: string[]; value: () => string } {
-  const box = '─'.repeat(114);
-  let value = '2026-11-28-conversation.txt';
-  let saved = false;
-  const written: string[] = [];
-  return {
-    written,
-    value: () => value,
-    write(data: string) {
-      written.push(data);
-      if (data === '\x15') value = '';
-      else if (data === '\r') saved = true;
-      else if (data !== '\x1b') value += data;
-    },
-    screen: () => (saved ? inputBox : [
-      '❯ /export', SEP, '  Export conversation', '  File name',
-      `  ╭${box}╮`, `  │ ${value.padEnd(113)}│`, `  ╰${box}╯`,
-      '  Enter to save · Esc to go back',
-    ].join('\n')),
-  };
-}
-
-/**
- * The permission prompt in a pty, as measured: Tab turns the row under the
- * cursor into a note, on Yes and on No alike, and what is typed then replaces
- * the row's invitation. `deaf` makes it ignore Tab.
- */
-function fakePermission({ deaf = false } = {}): ModalPty & { written: string[]; answer: () => string | null } {
-  const rows = ['Yes', 'Yes, and always allow access to /tmp/x from this project', 'Yes, and switch to auto mode', 'No'];
-  const invites: Record<number, string> = { 0: 'and tell Claude what to do next', 3: 'and tell Claude what to do differently' };
-  let cursor = 0;
-  let amending = false;
-  let note = '';
-  let answer: string | null = null;
-  const written: string[] = [];
-  return {
-    written,
-    answer: () => answer,
-    write(data: string) {
-      written.push(data);
-      if (data === '\x1b[B') cursor = Math.min(3, cursor + 1);
-      else if (data === '\x1b[A') cursor = Math.max(0, cursor - 1);
-      else if (data === '\t') amending = !deaf && cursor in invites;
-      else if (data === '\r') answer = amending ? `${rows[cursor]}, ${note}` : rows[cursor];
-      else if (amending) note += data;
-    },
-    screen() {
-      if (answer !== null) return working;
-      const drawn = rows.map((text, i) => {
-        const amended = amending && i === cursor ? `${text}, ${note || invites[i]}` : text;
-        return ` ${i === cursor ? '❯' : ' '} ${i + 1}. ${amended}`;
-      });
-      return [
-        SEP, ' Bash command', '   touch probe.txt', '   Create an empty probe.txt file', ' Do you want to proceed?',
-        ...drawn,
-        amending ? ' Esc to cancel' : ' Esc to cancel · Tab to amend',
-      ].join('\n');
-    },
-  };
-}
-
 /** One sent after whatever was asked. */
 const NEXT_MESSAGE = { message_id: 1_000_000 };
 
@@ -1058,7 +995,8 @@ describe('typing into a dialog', () => {
 
     expect(await pending).toMatchObject({ kind: 'answered', label: 'typed “notes for monday.txt”' });
     expect(pty.value()).toBe('notes for monday.txt');
-    expect(pty.written).toEqual(['\x15', 'notes for monday.txt']);
+    // Ctrl+U until nothing is left to clear.
+    expect(pty.written).toEqual(['\x15', '\x15', 'notes for monday.txt']);
     // The question closes on what was typed, and stops taking messages.
     expect(edits.at(-1)!.text).toContain('✏️ notes for monday.txt');
     expect(pickTaker('42', NEXT_MESSAGE)).toBeUndefined();
@@ -1074,7 +1012,7 @@ describe('typing into a dialog', () => {
 
     expect(await pending).toMatchObject({ kind: 'closed', label: 'Enter — save' });
     expect(sent[1].text).toContain('monday.txt');
-    expect(pty.written).toEqual(['\x15', 'monday.txt', '\r']);
+    expect(pty.written).toEqual(['\x15', '\x15', 'monday.txt', '\r']);
   });
 
   it('keeps anything a terminal would act on out of what it types', async () => {
@@ -1085,7 +1023,7 @@ describe('typing into a dialog', () => {
     await type(sent, 1, 'a\x1b[Ab\r\nc\td');
 
     await pending;
-    expect(pty.written).toEqual(['\x15', 'a [Ab c d']);
+    expect(pty.written).toEqual(['\x15', '\x15', 'a [Ab c d']);
   });
 
   it('reports a field that did not take the text', async () => {
@@ -1110,7 +1048,7 @@ describe('typing into a dialog', () => {
     expect(await pending).toMatchObject({ kind: 'answered', label: 'No — use the staging database instead' });
     // To No, never to the Yes the cursor starts on.
     expect(pty.answer()).toBe('No, use the staging database instead');
-    expect(pty.written).toEqual(['\x1b[B', '\x1b[B', '\x1b[B', '\t', 'use the staging database instead', '\r']);
+    expect(pty.written).toEqual(['\x1b[B', '\x1b[B', '\x1b[B', '\t', '\x15', 'use the staging database instead', '\r']);
   });
 
   it('presses Enter on no note the row did not open for', async () => {
@@ -1364,47 +1302,6 @@ describe('a dialog with tabs', () => {
   });
 });
 
-/**
- * A question of Claude's in a pty, as 2.1.332 runs it: the row above the rule
- * is a line to type on, Enter there sends what it holds and declines the
- * question when it holds nothing. With `boxes` the question takes several
- * answers: typing ticks the row, and a `Submit` row follows it.
- */
-function fakeQuestion({ boxes = false } = {}): ModalPty & { written: string[]; answer: () => string | null; typed: () => string } {
-  const rows = boxes ? ['[ ] Apple', '[ ] Banana', '', 'Submit', 'Chat about this'] : ['Red', 'Blue', '', 'Chat about this'];
-  const typeRow = 2;
-  let cursor = 0;
-  let text = '';
-  let answer: string | null = null;
-  const written: string[] = [];
-  return {
-    written,
-    answer: () => answer,
-    typed: () => text,
-    write(data: string) {
-      written.push(data);
-      if (data === '\x1b[B') cursor = Math.min(rows.length - 1, cursor + 1);
-      else if (data === '\x1b[A') cursor = Math.max(0, cursor - 1);
-      else if (data === '\x15') { if (cursor === typeRow) text = ''; }
-      else if (data === '\r') answer = cursor === typeRow ? text || 'declined' : rows[cursor];
-      else if (cursor === typeRow) text += data;
-    },
-    screen() {
-      if (answer !== null) return working;
-      let number = 0;
-      const drawn = rows.flatMap((label, i) => {
-        const glyph = i === cursor ? '❯' : ' ';
-        if (label === 'Submit') return [`${glyph}    Submit`];
-        number += 1;
-        const shown = i !== typeRow ? label
-          : boxes ? `[${text ? '✔' : ' '}] ${text || 'Type something'}` : text || 'Type something.';
-        return [...(label === 'Chat about this' ? [SEP] : []), `${glyph} ${number}. ${shown}`];
-      });
-      return [SEP, ' ☐ Color', 'Red or blue?', ...drawn, 'Enter to select · ↑/↓ to navigate · Esc to cancel'].join('\n');
-    },
-  };
-}
-
 /** The dialog under a plan, on 2.1.332 in a session started with the bypass flag. */
 const planDialog = [
   SEP,
@@ -1468,6 +1365,18 @@ describe("answering Claude's question in words", () => {
     await tap(sent, 2, 'Submit');
     expect(await pending).toMatchObject({ kind: 'closed', label: 'Submit' });
     expect(pty.answer()).toBe('Submit');
+  });
+
+  it('replaces all of an answer typed earlier, however many rows that took', async () => {
+    const pty = fakeQuestion({ boxes: true });
+    const { ctx, sent } = fakeCtx();
+
+    const pending = relayDialog(pty, asker(ctx, 'mid-turn'), QUICK);
+    await type(sent, 1, 'long'.repeat(80));
+    await type(sent, 2, 'kiwi');
+    await tap(sent, 3, 'Submit');
+    await pending;
+    expect(pty.typed()).toBe('kiwi');
   });
 
   it('sends nothing when the row did not take the text', async () => {

@@ -14,6 +14,7 @@ import * as path from 'path';
 import type { Context } from 'grammy';
 import type { JournalEntries } from '../../src/claude/journal.js';
 import type { Asker, ModalPty } from '../../src/claude/modal-relay.js';
+import { fakeExport, fakePermission, fakeQuestion, type FakeDialog } from '../helpers/fake-dialogs.js';
 
 // Every bot in here loads its modules afresh, which on a busy machine takes a while.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -338,6 +339,67 @@ describe('a dialog that is open when the bot restarts', () => {
     await bot.drop();
     expect(bot.underWay()).toBeUndefined();
     expect(chat).toEqual([{ id: 1, text: expect.stringContaining('🚫'), buttons: [] }]);
+  });
+});
+
+describe('an answer being given when the bot goes down', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** What came of it: claude's screen, what it was told, and the chat. */
+  const outcome = (claude: FakeDialog) => ({
+    screen: claude.screen(),
+    answer: claude.answer(),
+    chat: chat.map(({ text, buttons }) => [text, buttons.map((b) => b.text)]),
+  });
+
+  /** Have the answer given by a bot that goes down once it has pressed so many keys, and by the next one after that. */
+  async function given(answer: () => Promise<unknown>, claude: FakeDialog, keys = Infinity) {
+    disk = '{}';
+    chat = [];
+    bot.dies();
+    bot = await startBot();
+    const dying = bot;
+    const write = claude.write.bind(claude);
+    claude.write = (data) => {
+      write(data);
+      if (claude.written.length === keys) dying.dies();
+    };
+    void bot.relay(claude);
+    await answer();
+    await vi.advanceTimersByTimeAsync(20_000);
+    if (keys !== Infinity) {
+      expect(claude.written).toHaveLength(keys);
+      expect(disk).not.toContain('screen/pressed');
+      bot = await startBot();
+      void bot.relay(claude);
+      await vi.advanceTimersByTimeAsync(20_000);
+    }
+    return outcome(claude);
+  }
+
+  it.each<[string, () => FakeDialog, string]>([
+    ['the note to a No', () => fakePermission(), 'No, use the staging one'],
+    ['an answer to a question', () => fakeQuestion(), 'use the staging one'],
+    ['one more answer to a question that takes several', () => fakeQuestion({ boxes: true }), '3. [✔] use the staging one'],
+    ['a name in a field', () => fakeExport(), 'use the staging one'],
+  ])('ends up as it would have, whichever key was the last: %s', async (_what, dialog, typed) => {
+    const say = () => bot.say('use the staging one');
+    const undisturbed = dialog();
+    const expected = await given(say, undisturbed);
+    expect(expected.answer ?? expected.screen).toContain(typed);
+
+    for (let keys = 1; keys <= undisturbed.written.length; keys++) {
+      expect(await given(say, dialog(), keys), `down after ${JSON.stringify(undisturbed.written.slice(0, keys))}`).toEqual(expected);
+    }
+  });
+
+  it('goes on to the row that was tapped, also from one with another footer', async () => {
+    const tap = () => bot.tap(1, '4. Chat about this');
+    for (const keys of [1, 2, 3, 4]) {
+      expect(await given(tap, fakeQuestion(), keys), `down after ${keys} keys`)
+        .toMatchObject({ answer: 'Chat about this', chat: [[expect.stringContaining('✅ Answered: 4. Chat about this'), []]] });
+    }
   });
 });
 

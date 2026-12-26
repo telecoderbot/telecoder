@@ -1133,6 +1133,20 @@ describe("Claude's question dialog", () => {
     expect(parseModal(boxes(4, 'kiwi'))!.options[3].text).toBe('[✔] kiwi');
   });
 
+  it('finds that row under an answer of several lines, as measured on 2.1.358', () => {
+    const answer = [
+      'a long answer of my own that takes more than a single row of the terminal, so that we can see how the',
+      '         dialog draws the rest of it',
+      '         on two more',
+    ].join('\n');
+    for (const row of [1, 4, 5]) {
+      const modal = parseModal(boxes(row, answer))!;
+      expect(modal.options.map((o) => o.number ?? o.text)).toEqual([1, 2, 3, 4, 'Submit', 5]);
+      expect(modal.highlighted).toBe(row - 1);
+      expect(modal.options[3].text).toContain('[✔] a long answer of my own');
+    }
+  });
+
   it('reads tabs drawn between arrows, with the question as the heading', () => {
     const screen = boxes(1);
     const modal = parseModal(screen, openTab(screen, '☐ Fruit'))!;
