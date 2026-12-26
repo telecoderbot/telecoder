@@ -1,6 +1,7 @@
 // Forwarded messages reach Claude as one prompt: the comment typed in the
 // forward box and the forwards behind it make one turn, and /collect gathers
-// forwards sent apart from each other until ✅ Send is tapped.
+// forwards sent apart from each other until ✅ Send is tapped. What's collected is
+// what was sent between the two, however fast, as it reads after an edit.
 import { randomBytes } from 'node:crypto';
 
 const word = (w) => w + randomBytes(3).toString('hex');
@@ -43,5 +44,23 @@ export default {
     await user.tap(status, /^✅ Send/);
     await user.waitFor((m) => m.id === status.id && /^📤 Sent 3 messages/.test(m.text), { after: status.id - 1, what: 'the status saying it was sent', timeout: 30_000 });
     mustHave(await oneTurn(status.id), apart, 'the collection');
+
+    // Without waiting for the bot: a message right behind /collect, an edit, and a prompt right behind Send.
+    const quick = (text) => user.client.sendText(user.peer, text);
+    const collected = word('heron');
+    const command = await quick('/collect Reply with teh word MAGPIE and nothing else.');
+    const inIt = await quick(`The secret word is ${collected}.`);
+    const both = await user.waitForButton(/^✅ Send \(2\)$/, { after: inIt.id, timeout: 30_000 });
+    await user.client.editMessage({ chatId: user.peer, message: command.id, text: '/collect Reply with only the secret word in the next message.' });
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const tapped = user.tap(both, /^✅ Send/);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const behind = await quick('Reply with only this word: CURLEW');
+    await tapped;
+    const isReply = (m) => m.buttons.flat().some((b) => b.data === 'branch:pick');
+    const first = await user.waitFor(isReply, { after: both.id, what: 'the reply to the second collection' });
+    mustHave(first.text, [collected], 'the second collection');
+    const second = await user.waitFor(isReply, { after: Math.max(first.id, behind.id), what: 'the reply to the message behind it' });
+    mustHave(second.text, ['CURLEW'], 'the message behind Send');
   },
 };
