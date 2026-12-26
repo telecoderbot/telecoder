@@ -70,6 +70,8 @@ vi.mock('../../src/providers/provider-router.js', async (importOriginal) => {
         journal.set('turn', { pid: 1 });
         return true;
       });
+      // Many a step gives nothing.
+      await journal.step('quiet', () => {});
       const over = new Promise((resolve) => {
         fx.ends.set(message, { answer: () => resolve({ text: `answer to ${message}`, toolsUsed: [] }) });
         const stop = () => { if (!fx.slowToStop) resolve({ text: '', toolsUsed: [] }); };

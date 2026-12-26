@@ -44,8 +44,8 @@ export interface Journal {
   forget(name: string): void;
 }
 
-/** Each result in an object of its own, so that one that is `undefined` is still there in JSON. */
-export const journalEntriesSchema = z.record(z.string(), z.object({ v: z.unknown() }));
+/** Each result in an object of its own, so that one that is `undefined` is still there in JSON, as `{}`. */
+export const journalEntriesSchema = z.record(z.string(), z.object({ v: z.unknown().optional() }));
 export type JournalEntries = Record<string, { v?: unknown }>;
 
 let underWay = 0;

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { journalIn, memoryJournal, scoped, whenStepsDone, type JournalEntries } from '../../src/claude/journal.js';
+import { journalEntriesSchema, journalIn, memoryJournal, scoped, whenStepsDone, type JournalEntries } from '../../src/claude/journal.js';
 import { beginClosing, reopen } from '../../src/utils/closing.js';
 
 /** What is on disk, and a journal as the next bot would read it back. */
@@ -8,7 +8,7 @@ function disk() {
   return {
     file: () => file,
     open(caughtUp?: () => void) {
-      const entries = JSON.parse(file) as JournalEntries;
+      const entries: JournalEntries = journalEntriesSchema.parse(JSON.parse(file));
       return journalIn(entries, () => { file = JSON.stringify(entries); }, caughtUp);
     },
   };
