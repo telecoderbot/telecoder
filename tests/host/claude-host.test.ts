@@ -79,7 +79,8 @@ describe('the Claude host', { timeout: 30_000 }, () => {
     // Its output lands after the bot has gone.
     pty.write('one\r');
     await first.leaveClaudeHost();
-    expect(first.claudesOutliveRestart()).toBe(false);
+    // Or what the next bot goes on with would be finished by this one as well.
+    expect(first.claudesOutliveRestart()).toBe(true);
     await new Promise((r) => setTimeout(r, 300));
 
     const second = await bot();

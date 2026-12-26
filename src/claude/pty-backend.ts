@@ -240,9 +240,12 @@ export async function connectClaudeHost(
   });
 }
 
-/** Whether the claudes keep running when this bot restarts. */
+/**
+ * Whether the claudes keep running when this bot restarts. That still goes once it
+ * has left them to the next one, which then goes on with what this one had going.
+ */
 export function claudesOutliveRestart(): boolean {
-  return connection !== null;
+  return connection !== null || leaving;
 }
 
 /** The claudes that were running when this bot connected. Once: whoever asks takes them over. */

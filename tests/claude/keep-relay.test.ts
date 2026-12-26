@@ -248,6 +248,29 @@ describe('a reply on its way to the chat', () => {
     bot.teardown(KEY);
   });
 
+  it('leaves the one behind it to the next bot when this one is told to stop', async () => {
+    const { bot, part } = await answering('two');
+    fs.appendFileSync(log, finished('toolu_2')
+      + line({ type: 'assistant', message: { content: [{ type: 'text', text: 'four' }] } })
+      + line({ type: 'system', subtype: 'turn_duration' }));
+    await vi.waitFor(() => expect(bot.keepRelay(KEY)!.outbox).toHaveLength(2));
+    bot.beginClosing();
+    bot.suspendRelays();
+    const settled = bot.whenStepsDone(5_000);
+    part.land();
+    await settled;
+    // As the provider does on its way out, for every claude.
+    host = JSON.stringify(bot.keepRelay(KEY));
+    onItsWay = () => {};
+
+    const after = await start();
+    after.restoreRelay(KEY, fromHost(), false);
+    await after.whenRepliesSent();
+    expect(chat).toEqual(['one', 'two', 'three', STATUS_LINE, 'four', STATUS_LINE]);
+    after.teardown(KEY);
+    bot.teardown(KEY);
+  });
+
   it('is there in full before a bot stops whose claudes end with it', async () => {
     const { bot, part } = await answering('one', { hasHost: false });
     bot.beginClosing();
