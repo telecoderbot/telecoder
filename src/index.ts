@@ -13,7 +13,7 @@
 
 // First, so an old Node.js is told so before any other module loads.
 import './node-version-check.js';
-import { run } from '@grammyjs/runner';
+import { run, type RunnerHandle } from '@grammyjs/runner';
 import { isMainThread, parentPort } from 'worker_threads';
 import { createBot } from './bot/bot.js';
 import { resumeThreadsSetup } from './telegram/threads-setup.js';
@@ -42,7 +42,7 @@ import { actionLogger } from './telegram/action-logger.js';
 import { settleOpenQuestions } from './startup/open-questions.js';
 import { notifyInterruptedSessions, notifyRestartComplete } from './startup/notices.js';
 import { settleWaitingMarks } from './telegram/waiting-mark.js';
-import { beginClosing } from './utils/closing.js';
+import { beginClosing, unlessClosing } from './utils/closing.js';
 import { tickWasStalled } from './utils/host-stall.js';
 import { EXIT_TELEGRAM_UNAVAILABLE } from './utils/exit-codes.js';
 import { describeRunningBuild } from './utils/build-info.js';
@@ -132,6 +132,45 @@ const SHUTDOWN_TIMEOUT_MS = 5_000;
 async function main() {
   console.log('🤖 Starting TeleCoder...');
 
+  // Set once the bot is that far.
+  let runner: RunnerHandle | undefined;
+  let heartbeatTimer: NodeJS.Timeout | undefined;
+
+  // The one way out, whoever asks for it and however far the start has got: a
+  // bot can be told to stop while it is still picking up what the last one left.
+  let shuttingDown = false;
+  // Normally 0 — a shutdown is a shutdown. /botrestart under systemd sets
+  // process.exitCode first, because there the exit *is* the restart and the
+  // code is what tells systemd to bring us back rather than stand down.
+  const exitCode = () => (typeof process.exitCode === 'number' ? process.exitCode : 0);
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log('\n👋 Shutting down...');
+    clearInterval(heartbeatTimer);
+    allowSleep();
+    stopCleanup();
+    // Don't let a stuck runner.stop() (e.g. a getUpdates call that never
+    // settles) hold the exit open — the launcher is waiting on it to restart us.
+    const exitWatchdog = setTimeout(() => {
+      console.warn(`[Shutdown] Not done within ${Math.round(SHUTDOWN_TIMEOUT_MS / 1000)}s — exiting anyway`);
+      process.exit(exitCode());
+    }, SHUTDOWN_TIMEOUT_MS);
+    exitWatchdog.unref();
+    // What's waiting is on disk, for the next bot: it mustn't start here because
+    // the turn in front of it ends.
+    beginClosing();
+    // The claudes too, unless the Claude host keeps them for the next bot: left
+    // to the exit, one goes on for as long as it takes to notice, while the bot
+    // that replaces this one may already have resumed its conversation in
+    // another.
+    await Promise.all([leaveWaiting(), actionLogger.collapseEnded(), runner?.stop(), getPtyProvider().shutdown()]);
+    stopWatchServer();
+    process.exit(exitCode());
+  };
+  process.on('SIGINT', () => { shutdown(); });
+  process.on('SIGTERM', () => { shutdown(); });
+
   // As a worker thread: the heartbeat and the exit listener come first, before
   // anything awaited. The launcher restarts a worker that's silent for 90s,
   // and startup can take longer than that: during a Telegram outage every
@@ -145,18 +184,11 @@ async function main() {
   // 'exit_for_restart' is the launcher answering a restart request: we exit
   // ourselves rather than waiting to be terminated. A worker.terminate() only
   // lands when the thread next runs JS, so a worker blocked in native code
-  // would never die, and never be respawned. Until the full shutdown is wired
-  // up below, an exit request ends the claudes started so far and exits, or
-  // leaves them to the Claude host.
-  let onExitRequest = (): void => {
-    const exit = () => process.exit(typeof process.exitCode === 'number' ? process.exitCode : 0);
-    setTimeout(exit, SHUTDOWN_TIMEOUT_MS).unref();
-    getPtyProvider().shutdown().then(exit, exit);
-  };
+  // would never die, and never be respawned.
   if (!isMainThread && parentPort) {
     const pp = parentPort;
     pp.on('message', (msg: { type?: string }) => {
-      if (msg?.type === 'shutdown' || msg?.type === 'exit_for_restart') onExitRequest();
+      if (msg?.type === 'shutdown' || msg?.type === 'exit_for_restart') void shutdown();
     });
     setInterval(() => pp.postMessage({ type: 'heartbeat' }), 30_000).unref();
   }
@@ -292,7 +324,8 @@ async function main() {
   // with per-chat ordering enforced by the sequentialize middleware in bot.ts.
   // This lets /cancel bypass the per-chat queue and interrupt running queries.
   // Reassigned when a polling conflict forces a fresh runner (see below).
-  let runner = run(bot);
+  await unlessClosing();
+  runner = run(bot);
 
   // The recap in recently used chats after /botrebuild or /botrestart
   let markerHandled = false;
@@ -371,7 +404,7 @@ async function main() {
   // True only while we're deliberately between runners, waiting out a polling
   // conflict. The check below would otherwise read that gap as a dead runner.
   let replacingRunner = false;
-  const heartbeatTimer = setInterval(async () => {
+  heartbeatTimer = setInterval(async () => {
     const now = Date.now();
     const sinceLast = now - lastHeartbeatAt;
     lastHeartbeatAt = now;
@@ -381,7 +414,7 @@ async function main() {
       heartbeatTimeouts = 0;
       return;
     }
-    if (!replacingRunner && !runner.isRunning()) {
+    if (!replacingRunner && !runner?.isRunning()) {
       console.error('[HEARTBEAT] Runner is no longer running — exiting for restart');
       process.exit(1);
     }
@@ -409,50 +442,8 @@ async function main() {
   }, HEARTBEAT_INTERVAL_MS);
   heartbeatTimer.unref(); // Don't prevent graceful shutdown
 
-  // Graceful shutdown (guarded against duplicate signals)
-  let shuttingDown = false;
-  // Normally 0 — a shutdown is a shutdown. /botrestart under systemd sets
-  // process.exitCode first, because there the exit *is* the restart and the
-  // code is what tells systemd to bring us back rather than stand down.
-  const exitCode = () => (typeof process.exitCode === 'number' ? process.exitCode : 0);
-  const shutdown = async () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    console.log('\n👋 Shutting down...');
-    clearInterval(heartbeatTimer);
-    allowSleep();
-    stopCleanup();
-    // Don't let a stuck runner.stop() (e.g. a getUpdates call that never
-    // settles) hold the exit open — the launcher is waiting on it to restart us.
-    const exitWatchdog = setTimeout(() => {
-      console.warn(`[Shutdown] Runner did not stop within ${Math.round(SHUTDOWN_TIMEOUT_MS / 1000)}s — exiting anyway`);
-      process.exit(exitCode());
-    }, SHUTDOWN_TIMEOUT_MS);
-    exitWatchdog.unref();
-    // What's waiting is on disk, for the next bot: it mustn't start here because
-    // the turn in front of it ends.
-    beginClosing();
-    // The claudes too, unless the Claude host keeps them for the next bot: left
-    // to the exit, one goes on for as long as it takes to notice, while the bot
-    // that replaces this one may already have resumed its conversation in
-    // another.
-    await Promise.all([leaveWaiting(), actionLogger.collapseEnded(), runner.stop(), getPtyProvider().shutdown()]);
-    stopWatchServer();
-    process.exit(exitCode());
-  };
-
-  process.on('SIGINT', () => { shutdown(); });
-  process.on('SIGTERM', () => { shutdown(); });
-
-  // When running as a worker thread, the launcher's exit requests now get the
-  // full shutdown (the listener and heartbeat were set up at the top of main).
-  if (!isMainThread && parentPort) {
-    onExitRequest = shutdown;
-
-    // Tells the launcher this worker is listening, so only once it is: the
-    // bot is up and the shutdown above is wired to the restart it may ask for.
-    initRestartWhenIdle(bot.api);
-  }
+  // Tells the launcher this worker is listening, so only once the bot is up.
+  initRestartWhenIdle(bot.api);
 
   // Keep alive until the runner stops (crash or explicit stop).
   //

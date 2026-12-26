@@ -408,6 +408,8 @@ export const keepUntilHandled: MiddlewareFn<Context> = async (ctx, next) => {
  * with, and so does what comes in until the process ends.
  */
 export function closeInbox(): void {
-  // It didn't crash on them.
+  if (!triesTimer) return;
+  // It didn't crash on what it started with.
+  clearTimeout(triesTimer);
   forgetTries();
 }
