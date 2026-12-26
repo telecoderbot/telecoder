@@ -15,6 +15,8 @@ export const CONFIG = path.join(BASE, 'config');
 export const PROJECTS = path.join(BASE, 'projects');
 export const SANDBOX = path.join(PROJECTS, 'sandbox');
 export const RUNS = path.join(BASE, 'runs');
+/** A bot that crashes on demand does so when this file turns up (crash-on-demand.mjs). */
+export const CRASH = path.join(CONFIG, 'crash');
 
 // The test account (the demo account), as the bot sees it.
 export const USER_ID = 9063134386;

@@ -7,7 +7,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync, createWriteStream, existsSync } from 'node:fs';
 import path from 'node:path';
-import { BUILD, CONFIG, PROJECTS, REPO, SANDBOX, SESSION, USER_ID } from './paths.mjs';
+import { BUILD, CONFIG, CRASH, E2E_DIR, PROJECTS, REPO, SANDBOX, SESSION, USER_ID } from './paths.mjs';
 
 // What the bot needs at run time; the rest of the repo (site, tests, videos)
 // stays out of the copy.
@@ -107,11 +107,12 @@ const INSTANCES = path.join(CONFIG, 'instances.json');
  * multi-bot launcher (dist/launcher.js), which starts and stops bots as that
  * file changes. The launcher may only ever run the test bot and the bots a
  * scenario names with `allow(username)`: any other is killed with the
- * launcher, and `refused()` says why.
+ * launcher, and `refused()` says why. With `crashes` too, `crash()` crashes it.
  */
-export async function startBot({ logPath, model = 'claude-haiku-5-5', extraEnv = {}, timeout = 90_000, launcher = false } = {}) {
+export async function startBot({ logPath, model = 'claude-haiku-5-5', extraEnv = {}, timeout = 90_000, launcher = false, crashes = false } = {}) {
   writeConfig(extraEnv);
   rmSync(INSTANCES, { force: true });
+  rmSync(CRASH, { force: true });
   const expected = readFileSync(path.join(SESSION, 'bot-username'), 'utf8').trim();
   // Before anything starts: the token the bot will read is the test bot's.
   const token = readFileSync(path.join(CONFIG, '.env'), 'utf8').match(/^TELEGRAM_BOT_TOKEN=(.*)$/m)?.[1];
@@ -135,6 +136,8 @@ export async function startBot({ logPath, model = 'claude-haiku-5-5', extraEnv =
   }
   const out = createWriteStream(logPath);
   const entry = path.join(BUILD, launcher ? 'dist/launcher.js' : 'dist/index.js');
+  // The launcher's worker threads take this over from it.
+  const nodeArgs = crashes ? ['--import', path.join(E2E_DIR, 'lib/crash-on-demand.mjs')] : [];
   let child;
   // Bots allowed to start, and the reason the run was stopped, if it was.
   const allowed = new Set([expected]);
@@ -161,7 +164,7 @@ export async function startBot({ logPath, model = 'claude-haiku-5-5', extraEnv =
   let exited = null;
   const launch = () => {
     exited = null;
-    child = spawn('node', [entry], { cwd: BUILD, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    child = spawn('node', [...nodeArgs, entry], { cwd: BUILD, env, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', onData);
     child.stderr.on('data', onData);
     child.on('exit', (code, signal) => { exited = { code, signal }; });
@@ -189,8 +192,25 @@ export async function startBot({ logPath, model = 'claude-haiku-5-5', extraEnv =
     // After the launcher is gone, which would otherwise take it as an edit.
     rmSync(INSTANCES, { force: true });
   };
+  /** Wait for the `n`th match of `pattern` in the output, from the start. */
+  const waitForLog = async (pattern, what, { n = 1, timeout: ms = 60_000 } = {}) => {
+    const until = Date.now() + ms;
+    for (;;) {
+      const found = [...text.matchAll(pattern)][n - 1];
+      if (found) return found;
+      if (exited || Date.now() > until) throw new Error(`No ${what} in the bot's log`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+  /** Have the bot crash, and wait until it's gone. The launcher starts it again after a second, or more if it goes on crashing. */
+  const crash = async () => {
+    const gone = /exited unexpectedly/g;
+    const n = [...text.matchAll(gone)].length + 1;
+    writeFileSync(CRASH, '');
+    await waitForLog(gone, 'crash', { n });
+  };
   return {
-    stop, logPath, logText: () => text, exited: () => exited,
+    stop, logPath, logText: () => text, waitForLog, crash, exited: () => exited,
     /** Start it again once it has exited, as pm2 or systemd would. */
     startAgain: launch,
     /** Let the launcher run this bot too (one a scenario made). */

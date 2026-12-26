@@ -6,17 +6,6 @@
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-
-/** Wait for the `n`th match of `pattern` in the launcher's output. */
-async function waitForLog(bot, pattern, what, n, timeout = 60_000) {
-  const end = Date.now() + timeout;
-  while ([...bot.logText().matchAll(pattern)].length < n) {
-    if (bot.exited() || Date.now() > end) throw new Error(`No ${what} in the bot's log`);
-    await wait(50);
-  }
-}
-
 export default {
   launcher: true,
   async run({ user, bot, sandbox }) {
@@ -34,13 +23,13 @@ export default {
 
     // Tapped once the new bot is there.
     await user.send('/botrestart one');
-    await waitForLog(bot, /\[Adopt\] \S+: claude kept running/g, 'claude taken over', 1);
+    await bot.waitForLog(/\[Adopt\] \S+: claude kept running/g, 'claude taken over');
     await user.tap(fruit, /Pear/);
     const tree = await user.waitForButton(/Elm/, { after: fruit.id, what: 'the second question', timeout: 60_000 });
 
     // Answered in words while no bot is there.
     await user.send('/botrestart one');
-    await waitForLog(bot, /\[ClaudeHost\] bot \d+ disconnected, keeping its 1 claude/g, 'claude kept over the second restart', 2);
+    await bot.waitForLog(/\[ClaudeHost\] bot \d+ disconnected, keeping its 1 claude/g, 'claude kept over the second restart', { n: 2 });
     const typed = await user.send('Birch');
     await user.waitFor((m) => !m.out && /FRUIT=\W*Pear/i.test(m.text) && /TREE=\W*Birch/i.test(m.text), { after: typed.id, what: 'Claude repeating both answers', timeout: 90_000 });
 

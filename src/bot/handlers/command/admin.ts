@@ -16,8 +16,10 @@ import { config, getReloadMarkerPath } from '../../../config.js';
 import { resolveClaudeBin } from '../../../utils/resolve-claude-bin.js';
 import { getModel } from '../../../providers/provider-router.js';
 import { getPtyProvider } from '../../../providers/claude-provider.js';
+import { claudesOutliveRestart } from '../../../claude/pty-backend.js';
 import { readMemory } from '../../../utils/memory-pressure.js';
 import { EntityText, type EntityMessage } from '../../../telegram/entities.js';
+import { messageSender } from '../../../telegram/message-sender.js';
 import { replyFormatted, replyParts } from '../../../telegram/send.js';
 import { getSessionKeyFromCtx } from '../../../utils/session-key.js';
 import { PROJECT_ROOT } from './shared.js';
@@ -74,8 +76,22 @@ export function writeReloadMarker(): void {
   }
 }
 
+/**
+ * Say something about a restart or a build. The answer of a turn that is running
+ * goes below it: up in its live message, above these, it would be easy to miss.
+ */
+async function announce(ctx: Context, text: string): Promise<void> {
+  await ctx.reply(text);
+  messageSender.noteInterveningPost(getSessionKeyFromCtx(ctx)?.sessionKey);
+}
+
+/** Offer to bring the conversation back, unless that happens by itself: Claude Code keeps running, or the recap comes. */
+async function offerRestore(ctx: Context): Promise<void> {
+  if (!config.AUTO_RESTORE_SESSION && !claudesOutliveRestart()) await sendRestoreButtons(ctx);
+}
+
 /** Send Continue/Resume inline buttons for manual session restore. */
-export async function sendRestoreButtons(ctx: Context): Promise<void> {
+async function sendRestoreButtons(ctx: Context): Promise<void> {
   const chatId = ctx.chat?.id;
   if (!chatId) return;
   try {
@@ -506,26 +522,24 @@ async function performRestart(ctx: Context, scope: RestartScope): Promise<void> 
     const warning = await staleLauncherWarning();
     const note = warning ? `\n\n${warning}` : '';
 
+    const working = claudesOutliveRestart() ? ' Claude Code keeps running meanwhile.' : '';
+
     if (scope === 'all') {
-      if (config.AUTO_RESTORE_SESSION) {
-        await ctx.reply(`🔁 Restarting all bot instances.\n\n⏳ Sessions will be restored automatically.${note}`);
-      } else {
-        await ctx.reply(`🔁 Restarting all bot instances.\n\n⏳ Please wait ~10 seconds.${note}`);
-        await sendRestoreButtons(ctx);
-      }
+      const wait = config.AUTO_RESTORE_SESSION ? 'Sessions will be restored automatically.' : `Please wait ~10 seconds.${working}`;
+      await announce(ctx, `🔁 Restarting all bot instances.\n\n⏳ ${wait}${note}`);
+      await offerRestore(ctx);
       // Marker writing for sibling bots happens in the launcher — it has the
       // tokens to derive each bot's marker path. We can't write them here.
       requestRestartAll(config.AUTO_RESTORE_SESSION);
       return;
     }
 
-    if (config.AUTO_RESTORE_SESSION) {
-      await ctx.reply(`🔁 Restarting this bot instance.\n\n⏳ Session will be restored automatically.${note}`);
-      writeReloadMarker();
-    } else {
-      await ctx.reply(`🔁 Restarting this bot instance.\n\n⏳ Other bots will not be affected. Please wait ~10 seconds.${note}`);
-      await sendRestoreButtons(ctx);
-    }
+    const wait = config.AUTO_RESTORE_SESSION
+      ? 'Session will be restored automatically.'
+      : `Other bots will not be affected. Please wait ~10 seconds.${working}`;
+    await announce(ctx, `🔁 Restarting this bot instance.\n\n⏳ ${wait}${note}`);
+    if (config.AUTO_RESTORE_SESSION) writeReloadMarker();
+    await offerRestore(ctx);
 
     requestRestart();
     return;
@@ -552,7 +566,7 @@ async function performRestart(ctx: Context, scope: RestartScope): Promise<void> 
         .add(' before checking status or resuming.')
         .build(),
     );
-    await sendRestoreButtons(ctx);
+    await offerRestore(ctx);
   }
 
   executeRestart(planned.plan);
@@ -770,7 +784,7 @@ async function performRebuild(ctx: Context, scope: RebuildScope): Promise<void> 
   }
 
   // Step 1: Build
-  await ctx.reply('🔨 Building...');
+  await announce(ctx, '🔨 Building...');
 
   try {
     await runBuild();
@@ -793,12 +807,12 @@ async function performRebuild(ctx: Context, scope: RebuildScope): Promise<void> 
       return;
     }
     if (scope === 'all') {
-      await ctx.reply(`✅ Build succeeded. Restarting all instances...${note}`);
+      await announce(ctx, `✅ Build succeeded. Restarting all instances...${note}`);
       requestRestartAll(config.AUTO_RESTORE_SESSION);
     } else {
       if (config.AUTO_RESTORE_SESSION) writeReloadMarker();
-      await ctx.reply(`✅ Build succeeded. Restarting this instance...${note}`);
-      if (!config.AUTO_RESTORE_SESSION) await sendRestoreButtons(ctx);
+      await announce(ctx, `✅ Build succeeded. Restarting this instance...${note}`);
+      await offerRestore(ctx);
       requestRestart();
     }
     return;
@@ -822,8 +836,8 @@ async function performRebuild(ctx: Context, scope: RebuildScope): Promise<void> 
 
   if (config.AUTO_RESTORE_SESSION) writeReloadMarker();
 
-  await ctx.reply('✅ Build succeeded. Restarting...');
-  if (!config.AUTO_RESTORE_SESSION) await sendRestoreButtons(ctx);
+  await announce(ctx, '✅ Build succeeded. Restarting...');
+  await offerRestore(ctx);
 
   executeRestart(planned.plan);
 }
