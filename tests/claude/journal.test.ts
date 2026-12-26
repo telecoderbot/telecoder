@@ -49,6 +49,22 @@ describe('a journal', () => {
     expect(scoped(store.open(), 'first').get('post')).toBe(1);
   });
 
+  it('forgets a part of it, for work that is done anew', async () => {
+    const store = disk();
+    const journal = store.open();
+    await journal.step('ask', () => 1);
+    await journal.step('ask/note', () => 2);
+    await journal.step('asked', () => 3);
+    journal.forget('ask');
+    expect(['ask', 'ask/note', 'asked'].map((name) => store.open().get(name))).toEqual([undefined, undefined, 3]);
+
+    await scoped(journal, 'first').step('post', () => 1);
+    await scoped(journal, 'second').step('post', () => 2);
+    scoped(journal, 'first').forget('post');
+    expect(store.open().get('first/post')).toBeUndefined();
+    expect(store.open().get('second/post')).toBe(2);
+  });
+
   it('says when the code is back where it was: at a new step, or waiting', async () => {
     const store = disk();
     await store.open().step('post', () => 1);

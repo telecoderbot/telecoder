@@ -10,9 +10,8 @@
  */
 
 import type { Api } from 'grammy';
-import { messageOf, openQuestionSchema } from '../claude/ask.js';
-import { closeWithdrawnQuestion } from '../claude/ask-user.js';
-import type { JournalEntries } from '../claude/journal.js';
+import { closeLeftOpen, openQuestionSchema } from '../claude/ask.js';
+import { journalIn, type JournalEntries } from '../claude/journal.js';
 import { takeAbandoned, whenCaughtUp } from '../claude/open-requests.js';
 import { claudesOutliveRestart } from '../claude/pty-backend.js';
 import { closeLeftOpenSecret } from '../claude/secret-request.js';
@@ -35,5 +34,5 @@ async function close(api: Api, entries: JournalEntries): Promise<void> {
   console.log(`[Questions] ${question.sessionKey}: closing a question (${question.kind}) from before the restart, nobody waits for the answer`);
   if (question.kind === 'poll') await api.stopPoll(question.chatId, question.messageId);
   else if (question.kind === 'secret') await closeLeftOpenSecret(api, question);
-  else await closeWithdrawnQuestion(api, messageOf(question), question.text, question.entities);
+  else await closeLeftOpen(api, journalIn(entries, () => {}));
 }

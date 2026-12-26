@@ -28,6 +28,7 @@
  * Measured against Claude Code 2.1.332, 2.1.345 and 2.1.352.
  */
 
+import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -183,28 +184,28 @@ async function elidedPlan(tail: string, roots: string[]): Promise<string | null>
   return best?.file ?? null;
 }
 
-/** What the relay has already put in the chat for the dialog it is following. */
-export interface PlanShown {
-  /** The plan as last posted. Empty when what was posted is that it couldn't be read. */
-  plan?: string;
+/** Tells one plan from another. A plan that couldn't be read has one too, since the chat was told so. */
+function digestOf(plan: string | null): string {
+  return plan === null ? 'unreadable' : createHash('sha256').update(plan).digest('hex');
 }
 
 /**
  * Post the plan that the approval dialog on `screenText` is about, ahead of
- * the dialog itself. Once per plan: `shown` remembers the last one, so a
- * dialog relayed again with the same plan doesn't repeat it, and one that
- * comes back changed does.
+ * the dialog itself. Once per plan: this gives a digest of the plan that is in
+ * the chat now, and with the last one in `shown`, a dialog relayed again with
+ * the same plan doesn't repeat it, and one that comes back changed does.
  *
  * A plan that can't be read is said to be missing, not passed over, since the
  * buttons under it approve it all the same. Nothing here throws: the dialog
  * and its buttons are owed to the chat whatever happens to the plan.
  */
 export async function showPlan(
-  ctx: Context, sessionKey: string, cwd: string, screenText: string, shown?: PlanShown,
-): Promise<void> {
+  ctx: Context, sessionKey: string, cwd: string, screenText: string, shown?: string,
+): Promise<string | undefined> {
   const file = planFileOn(screenText);
   const plan = file ? await readPlan(file, cwd) : null;
-  if (shown?.plan === (plan ?? '')) return;
+  const digest = digestOf(plan);
+  if (digest === shown) return shown;
 
   const { chatId, threadId } = parseSessionKey(sessionKey);
   const thread = threadId !== undefined ? { message_thread_id: threadId } : {};
@@ -225,8 +226,9 @@ export async function showPlan(
     } else {
       await sendMarkdown(ctx.api, chatId, `📋 **Claude's plan**\n\n${plan}`, thread);
     }
-    if (shown) shown.plan = plan ?? '';
+    return digest;
   } catch (err) {
     console.warn(`[PlanText] ${sessionKey}: couldn't post the plan:`, sanitizeError(err));
+    return shown;
   }
 }

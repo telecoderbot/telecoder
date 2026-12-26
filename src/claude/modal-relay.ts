@@ -39,22 +39,25 @@
  * keeps its allow, ask and deny rules on a tab each, and `/status` is the
  * first tab of the dialog `/config` and `/usage` open further along. Each tab
  * gets a button, and the relay does the walking there ({@link switchTab}).
+ *
+ * A dialog can stay open for hours, and the bot can restart meanwhile. So the
+ * relay keeps a journal (journal.ts), under `dialog` in that of whoever ran into
+ * the dialog: what it asked about, the answer, and that it was pressed. The next
+ * bot goes on with the question that is in the chat ({@link relayUnderWay}).
  */
 
 import * as path from 'path';
-import type { Context } from 'grammy';
-import type { Message, MessageEntity } from 'grammy/types';
-import {
-  closeAnsweredQuestion, closeExpiredQuestion, createPendingQuestion, questionTimeoutMinutes,
-  resolvePendingQuestionWithText, type AskUserAnswer,
-} from './ask-user.js';
+import type { Api, Context } from 'grammy';
+import type { MessageEntity } from 'grammy/types';
+import { askAndClose, closeLeftOpen, type Closed, type PostedQuestion } from './ask.js';
+import { questionTimeoutMinutes } from './ask-user.js';
 import { DialogLeftOpen } from './dialog-left-open.js';
+import { scoped, uninterrupted, type Journal } from './journal.js';
 import {
   arrowsTo, keystrokeFor, parseModal, tabsOn, type ModalOption, type ModalTabs, type TuiModal,
 } from './tui-modal.js';
 import { hasInputBox, screenSignature } from './tui-state.js';
-import { asksToApprovePlan, showPlan, type PlanShown } from './plan-text.js';
-import { acceptTypedAnswers, acknowledgeTypedAnswer, shownTypedAnswer } from './typed-answer.js';
+import { asksToApprovePlan, showPlan } from './plan-text.js';
 import { clip, EntityText, type EntityMessage } from '../telegram/entities.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { sanitizeError } from '../utils/sanitize.js';
@@ -102,6 +105,8 @@ export type ModalOutcome =
    * is nothing left to say about it.
    */
   | { kind: 'timeout'; told: boolean }
+  /** The turn it is in was stopped, which closes it, or claude has moved on from it. */
+  | { kind: 'withdrawn' }
   /** The user chose to leave it alone, or we could offer nothing to press. */
   | { kind: 'declined'; why: string }
   /** We could not drive it: the cursor would not land where it was asked to. */
@@ -216,6 +221,52 @@ export function layOut(
  */
 export type RelayStage = 'before-prompt' | 'mid-turn';
 
+/** Whoever ran into a dialog: where to ask about it, and where to note that. */
+export interface Asker {
+  sessionKey: string;
+  ctx: Context;
+  cwd: string;
+  stage: RelayStage;
+  /** The relay's notes go in here, under `dialog`. */
+  journal: Journal;
+  /** The claude the dialog is of, by its pid. */
+  claude?: number;
+  /** Aborts when the turn the dialog is in is stopped. */
+  signal?: AbortSignal;
+  hooks?: RelayHooks;
+}
+
+/** What the relay's part of the journal is called. */
+const NOTES = 'dialog';
+
+/** The screen of a dialog that was put in the chat, and what its buttons press, in their order. */
+interface Asked {
+  dialog: TuiModal;
+  choices: ModalChoice[];
+}
+
+/** The relay that was under way in `journal` when the bot restarted, and the claude it was of. Undefined when there was none. */
+export function relayUnderWay(journal: Journal): { claude?: number } | undefined {
+  const notes = scoped(journal, NOTES);
+  return notes.get('screen/asked') === undefined ? undefined : { claude: notes.get('claude') };
+}
+
+/** Forget a relay, once what came of it has been dealt with, so that the next one starts afresh. */
+export function forgetRelay(journal: Journal): void {
+  journal.forget(NOTES);
+}
+
+/** Give up on a relay from before a restart: its claude is gone. */
+export async function dropRelay(api: Api, journal: Journal): Promise<void> {
+  await closeScreen(api, scoped(journal, `${NOTES}/screen`));
+  forgetRelay(journal);
+}
+
+async function closeScreen(api: Api, screen: Journal): Promise<void> {
+  await closeLeftOpen(api, screen);
+  await closeLeftOpen(api, scoped(screen, 'note'));
+}
+
 /**
  * What the chat side does around a dialog's message, when the dialog belongs
  * to a turn that has a live message of its own (pty-provider's dialogHooks).
@@ -315,7 +366,7 @@ function appendTabs(b: EntityText, tabs: ModalTabs): void {
  * exactly as it was.
  */
 export type OpenDialog =
-  | Exclude<ModalOutcome, { kind: 'answered' }>
+  | Exclude<ModalOutcome, { kind: 'answered' | 'withdrawn' }>
   | { kind: 'still-open'; label: string };
 
 /**
@@ -478,119 +529,151 @@ function closingLine(modal: TuiModal, stage: RelayStage): string {
  * honest outcome and leaves the dialog for a person to deal with.
  *
  * A plan's approval dialog is the question without the plan, so the plan goes
- * out first (plan-text.ts). `shown` is what {@link relayDialog} has already
- * posted of it, so that one dialog doesn't post one plan twice.
+ * out first (plan-text.ts), once for as long as the dialog is relayed.
  *
  * One row is not pressed when tapped: a plan's `Tell Claude what to change`,
  * which asks for the note first ({@link askWhatToChange}).
  */
-export async function relayModal(
-  pty: ModalPty,
-  sessionKey: string,
-  ctx: Context,
-  cwd: string,
-  stage: RelayStage,
-  shown: PlanShown = {},
-  hooks?: RelayHooks,
-): Promise<ModalOutcome> {
-  const screenText = pty.screen();
-  const modal = read(pty, screenText);
-  if (!modal) return { kind: 'declined', why: 'the screen could not be read as a dialog' };
-  await tell(hooks?.beforePost);
-  if (asksToApprovePlan(modal)) await showPlan(ctx, sessionKey, cwd, screenText, shown);
+export async function relayModal(pty: ModalPty, asker: Asker): Promise<ModalOutcome> {
+  const notes = scoped(asker.journal, NOTES);
+  for (;;) {
+    const outcome = await relayScreen(pty, asker, notes);
+    if (outcome !== 'back') return outcome;
+    notes.forget('screen');
+  }
+}
 
-  const choices = buildChoices(modal);
-  const typing = typedInput(modal);
-  const labels = [...choices.map((c) => c.label), '✋ Leave it alone'];
-  const message = buildModalMessage(modal, cwd, stage);
+/** `back` when the choices are to be shown again. */
+async function relayScreen(pty: ModalPty, asker: Asker, notes: Journal): Promise<ModalOutcome | 'back'> {
+  const { sessionKey, ctx, cwd, stage, hooks } = asker;
+  const screen = scoped(notes, 'screen');
+
+  // Asked before the bot restarted, and claude went on without the answer.
+  const before = screen.get<Asked>('asked');
+  if (before && screen.get('answer') === undefined && !stillOpen(pty, before.dialog, saysTheSame)) {
+    await closeScreen(ctx.api, screen);
+    notes.forget('screen');
+    if (!blockingModal(pty.screen(), pty.marks?.())) return { kind: 'withdrawn' };
+  }
+
+  const asked = screen.get<Asked>('asked') ?? await putAbove(pty, asker, notes);
+  if (!asked) return { kind: 'declined', why: 'the screen could not be read as a dialog' };
+  const { dialog, choices } = asked;
+  const typing = typedInput(dialog);
+  const message = buildModalMessage(dialog, cwd, stage);
   if (choices.length === 0 && !typing) {
-    await send(ctx, sessionKey, message, undefined);
+    await screen.step('told', async () => { await send(ctx, sessionKey, message, undefined); });
     await tell(hooks?.posted);
     return { kind: 'declined', why: 'the dialog offers no keys this bot can press' };
   }
 
-  const asked = await ask(ctx, sessionKey, message, choices, labels, typing !== null, stage, hooks);
-  if (!asked.answer) return { kind: 'timeout', told: asked.told };
-  const { answer } = asked;
-  const choice = answer.typed ? undefined : choices[answer.index];
-  if (!answer.typed && !choice) return { kind: 'declined', why: 'you chose to leave it alone' };
+  const labels = [...choices.map((c) => c.label), '✋ Leave it alone'];
+  let reply = await ask(asker, screen, { message, choices, labels, typing: typing !== null });
+  if (!isAnswer(reply)) return unanswered(reply);
+  let choice = reply.answer.typed ? undefined : choices[reply.answer.index];
+  if (!reply.answer.typed && !choice) return { kind: 'declined', why: 'you chose to leave it alone' };
 
-  const current = stillOpen(pty, modal);
-  if (!current) return CHANGED;
-
-  if (!choice) {
-    const typing = typedInput(current);
-    if (typing === 'field') return typeIntoField(pty, current, answer.label);
-    if (typing === 'row') return typeIntoRow(pty, current, answer.label);
-    return refuseWithNote(pty, current, answer.label);
-  }
-  if (choice.kind === 'key') {
-    pty.write(choice.key);
-    return { kind: 'answered', label: choice.label, dialog: current };
-  }
-  if (choice.kind === 'tab') return switchTab(pty, current, choice.index, choice.label);
-  if (choice.kind === 'page') {
-    const awake = await wake(pty, current);
-    if ('kind' in awake) return awake;
-    return awake.more.uncounted
-      ? reveal(pty, awake, choice.direction, choice.label)
-      : scroll(pty, awake, choice.direction, choice.label);
-  }
   // The plan's row for a note is a line to type on, and a tap can't type.
-  if (feedbackRow(current)?.index === choice.index) {
-    const note = await askWhatToChange(pty, sessionKey, ctx, current, choice, stage, hooks);
-    return note === 'back' ? relayModal(pty, sessionKey, ctx, cwd, stage, shown, hooks) : note;
+  if (choice?.kind === 'row' && feedbackRow(dialog)?.index === choice.index) {
+    reply = await askWhatToChange(asker, scoped(screen, 'note'));
+    if (!isAnswer(reply)) return unanswered(reply);
+    if (reply.answer.typed) choice = undefined;
+    else if (reply.answer.index !== 0) return 'back';
   }
-  return pressOption(pty, current, choice.index, choice.label);
+
+  const { answer, earlier } = reply;
+  return screen.step('pressed', () => press(pty, dialog, choice ?? { kind: 'text', text: answer.label }, earlier));
+}
+
+/** Read the dialog on screen, and put what goes above its message in the chat. */
+async function putAbove(pty: ModalPty, { sessionKey, ctx, cwd, hooks }: Asker, notes: Journal): Promise<Asked | undefined> {
+  const screenText = pty.screen();
+  const dialog = read(pty, screenText);
+  if (!dialog) return undefined;
+  await tell(hooks?.beforePost);
+  if (asksToApprovePlan(dialog)) {
+    await uninterrupted(async () => notes.set('plan', await showPlan(ctx, sessionKey, cwd, screenText, notes.get('plan'))));
+  }
+  const asked: Asked = { dialog, choices: buildChoices(dialog) };
+  notes.set('screen/asked', asked);
+  return asked;
+}
+
+type Reply = Closed & { answer: NonNullable<Exclude<Closed['answer'], 'hung-up'>> };
+
+function isAnswer(reply: Closed): reply is Reply {
+  return reply.answer !== null && reply.answer !== 'hung-up';
+}
+
+function unanswered({ answer, told }: Closed): ModalOutcome {
+  return answer === null ? { kind: 'timeout', told } : { kind: 'withdrawn' };
 }
 
 /**
  * Put a question to the chat and wait for what comes back: a tap, a message
  * when `typing` says the question takes one, or no answer when nobody gives
- * one in QUESTION_TIMEOUT_MINUTES, as for any other question a turn asks. The
- * question's message is closed here in the two cases no tap closed it; `told`
- * says whether {@link unansweredNote} made it onto the message.
+ * one in QUESTION_TIMEOUT_MINUTES, as for any other question a turn asks.
  */
-async function ask(
-  ctx: Context,
-  sessionKey: string,
-  message: EntityMessage,
-  choices: ModalChoice[],
-  labels: string[],
-  typing: boolean,
-  stage: RelayStage,
-  hooks: RelayHooks | undefined,
-): Promise<{ answer: AskUserAnswer } | { answer: null; told: boolean }> {
-  const { id, promise } = createPendingQuestion(labels, undefined, sessionKey, undefined, { waitKind: 'dialog' });
-  const keyboard = layOut(choices, labels, (idx) => `q:${id}:${idx}`);
-  const { sent, entities } = await send(ctx, sessionKey, message, keyboard);
-  await tell(hooks?.posted);
+function ask(
+  { sessionKey, ctx, stage, signal, hooks }: Asker,
+  journal: Journal,
+  { message, choices, labels, typing }: { message: EntityMessage; choices: ModalChoice[]; labels: string[]; typing: boolean },
+): Promise<Closed> {
+  return askAndClose(ctx.api, journal, {
+    sessionKey,
+    labels,
+    waitKind: 'dialog',
+    // A message sent now is for the dialog, when it has a place for one.
+    takesText: typing,
+    expiredNote: unansweredNote(stage),
+    signal,
+    post: (id) => send(ctx, sessionKey, message, layOut(choices, labels, (idx) => `q:${id}:${idx}`)),
+    posted: () => tell(hooks?.posted),
+    settled: () => tell(hooks?.settled),
+  });
+}
 
-  // A message sent now is for the dialog, when it has a place for one.
-  const stopTyped = typing
-    ? acceptTypedAnswers({
-      sessionKey,
-      chatId: parseSessionKey(sessionKey).chatId,
-      messageId: sent.message_id,
-      take: async (msgCtx, text) => {
-        if (resolvePendingQuestionWithText(id, text, msgCtx.from?.id) !== 'resolved') return false;
-        await acknowledgeTypedAnswer(msgCtx);
-        return true;
-      },
-    })
-    : undefined;
-  const answer = await promise;
-  stopTyped?.();
-  await tell(hooks?.settled);
-  if (!answer) {
-    const told = await closeExpiredQuestion(ctx.api, sent, message.text, unansweredNote(stage), entities);
-    return { answer: null, told };
+/** What to do in the dialog: what one of its buttons does, or type a message where the dialog takes one. */
+type Press = ModalChoice | { kind: 'text'; text: string };
+
+/**
+ * Do what was answered, in `modal` as it now stands on screen. `earlier` when
+ * the answer is from before the bot restarted: a dialog that has gone since is
+ * one that bot pressed the answer in, just before it went down. Claude may be
+ * asking the next thing by now, in a dialog that differs only in what it says.
+ */
+async function press(pty: ModalPty, modal: TuiModal, what: Press, earlier: boolean): Promise<ModalOutcome> {
+  const current = stillOpen(pty, modal, earlier ? saysTheSame : sameDialog);
+  if (!current) return earlier ? pressedBefore(modal, what) : CHANGED;
+
+  switch (what.kind) {
+    case 'text': {
+      const typing = typedInput(current);
+      if (typing === 'field') return typeIntoField(pty, current, what.text);
+      if (typing === 'row') return typeIntoRow(pty, current, what.text);
+      return refuseWithNote(pty, current, what.text);
+    }
+    case 'key':
+      pty.write(what.key);
+      return { kind: 'answered', label: what.label, dialog: current };
+    case 'tab':
+      return switchTab(pty, current, what.index, what.label);
+    case 'page': {
+      const awake = await wake(pty, current);
+      if ('kind' in awake) return awake;
+      return awake.more.uncounted
+        ? reveal(pty, awake, what.direction, what.label)
+        : scroll(pty, awake, what.direction, what.label);
+    }
+    case 'row':
+      return pressOption(pty, current, what.index, what.label);
   }
-  // A tap closes its question in bot.ts; a typed answer has no tap to do it.
-  if (answer.typed) {
-    await closeAnsweredQuestion(ctx.api, sent, message.text, shownTypedAnswer(answer.label), entities);
-  }
-  return { answer };
+}
+
+function pressedBefore(dialog: TuiModal, what: Press): ModalOutcome {
+  if (what.kind === 'text') return { kind: 'answered', label: typedLabel(what.text), dialog };
+  const option = what.kind === 'row' ? dialog.options[what.index] : undefined;
+  return { kind: 'answered', label: what.label, dialog, ...(option ? { option } : {}) };
 }
 
 const CHANGED: ModalOutcome = { kind: 'failed', why: 'the dialog changed before your answer reached it' };
@@ -603,10 +686,10 @@ const CHANGED: ModalOutcome = { kind: 'failed', why: 'the dialog changed before 
  * dialog means something else anywhere else — at the input box, `s` is a
  * letter typed into the next message — so look again before pressing it.
  */
-function stillOpen(pty: ModalPty, modal: TuiModal): TuiModal | null {
+function stillOpen(pty: ModalPty, modal: TuiModal, same = sameDialog): TuiModal | null {
   const screen = pty.screen();
   const current = hasInputBox(screen) ? null : read(pty, screen);
-  return current && sameDialog(current, modal) ? current : null;
+  return current && same(current, modal) ? current : null;
 }
 
 /** What a tap on a plan's `Tell Claude what to change` is answered with. */
@@ -625,32 +708,14 @@ const BACK_TO_CHOICES = '◀️ Back to the choices';
  *
  * So the tap asks, and the next message is the note ({@link typeIntoRow}).
  * Enter on the empty line still has its button, and so does the way back to
- * the plan's other rows, which in a terminal is an arrow key. `back` asks the
- * caller to show the dialog again.
+ * the plan's other rows, which in a terminal is an arrow key.
  */
-async function askWhatToChange(
-  pty: ModalPty,
-  sessionKey: string,
-  ctx: Context,
-  modal: TuiModal,
-  row: Extract<ModalChoice, { kind: 'row' }>,
-  stage: RelayStage,
-  hooks: RelayHooks | undefined,
-): Promise<ModalOutcome | 'back'> {
+function askWhatToChange(asker: Asker, journal: Journal): Promise<Closed> {
   const message = new EntityText()
     .add('✏️ ').bold('What should change?').newline()
     .italic("Send it as a message and I'll give it to Claude with the plan.")
     .build();
-  const asked = await ask(ctx, sessionKey, message, [], [WITHOUT_NOTE, BACK_TO_CHOICES], true, stage, hooks);
-  if (!asked.answer) return { kind: 'timeout', told: asked.told };
-  const { answer } = asked;
-  if (!answer.typed && answer.index !== 0) return 'back';
-
-  const current = stillOpen(pty, modal);
-  if (!current) return CHANGED;
-  return answer.typed
-    ? typeIntoRow(pty, current, answer.label)
-    : pressOption(pty, current, row.index, row.label);
+  return ask(asker, journal, { message, choices: [], labels: [WITHOUT_NOTE, BACK_TO_CHOICES], typing: true });
 }
 
 /**
@@ -662,6 +727,18 @@ async function askWhatToChange(
 function sameDialog(a: TuiModal, b: TuiModal): boolean {
   return a.title === b.title && a.options.length === b.options.length && sameHints(a, b)
     && a.tabs?.active === b.tabs?.active;
+}
+
+/**
+ * True when two reads are of the same dialog and it says the same, wherever its
+ * cursor is. For a dialog from before a restart, since nobody watched it since:
+ * a Yes to one command must never go to another that is asked about the same way.
+ */
+function saysTheSame(a: TuiModal, b: TuiModal): boolean {
+  const said = ({ parts, options }: TuiModal): string => (
+    JSON.stringify([parts, options.map(({ number, text, detail }) => [number, text, detail])])
+  );
+  return sameDialog(a, b) && said(a) === said(b);
 }
 
 /** True when two reads show the dialog exactly as it was: same rows, same cursor, same keys. */
@@ -843,6 +920,10 @@ function keyable(text: string): string {
   return text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function typedLabel(text: string): string {
+  return `typed “${clip(keyable(text), 40)}”`;
+}
+
 /** The footer's `/ to search`: the list has the keys, and `/` hands them to the search box. */
 function searchKey(hint: { key: string; action: string }): boolean {
   return hint.key === '/' && /^search\b/.test(hint.action);
@@ -888,7 +969,7 @@ async function typeIntoField(pty: ModalPty, modal: TuiModal, text: string): Prom
   if (!shown || !(shown.includes(line.slice(0, TYPED_NEEDLE)) || shown.includes(line.slice(-TYPED_NEEDLE)))) {
     return { kind: 'failed', why: 'the dialog\'s field didn\'t take the text' };
   }
-  return { kind: 'answered', label: `typed “${clip(line, 40)}”`, dialog: modal };
+  return { kind: 'answered', label: typedLabel(text), dialog: modal };
 }
 
 /**
@@ -957,7 +1038,7 @@ async function typeIntoRow(pty: ModalPty, modal: TuiModal, text: string): Promis
     return { kind: 'failed', why: 'the dialog didn\'t take the text' };
   }
 
-  const label = `typed “${clip(line, 40)}”`;
+  const label = typedLabel(text);
   if (row.text.startsWith('[')) {
     pty.write('\x1b[A');
     return { kind: 'answered', label, dialog: modal };
@@ -1073,11 +1154,12 @@ export interface DialogStep {
 }
 
 /**
- * How a dialog the relay followed ended: closed, or left open for one of the
- * reasons in {@link OpenDialog}. A closed one carries the answers that closed
- * it, in order, for a caller that needs to know what was just done (rewind.ts).
+ * How a dialog the relay followed ended: closed, left open for one of the
+ * reasons in {@link OpenDialog}, or withdrawn. A closed one carries the answers
+ * that closed it, in order, for a caller that needs to know what was just done
+ * (rewind.ts).
  */
-export type DialogOutcome = { kind: 'closed'; label: string; steps: DialogStep[] } | OpenDialog;
+export type DialogOutcome = { kind: 'closed'; label: string; steps: DialogStep[] } | { kind: 'withdrawn' } | OpenDialog;
 
 export interface DialogTiming {
   /** How long a press gets to close the dialog or move it on before it counts as still open. */
@@ -1102,25 +1184,23 @@ export interface DialogTiming {
  *
  * No count caps the screens. Each one waits on a tap, and each offers "Leave
  * it alone", so the person answering decides when it ends.
+ *
+ * What it notes stays in the journal when it is over, for the caller to
+ * {@link forgetRelay} once it has dealt with what came of it.
  */
-export async function relayDialog(
-  pty: ModalPty,
-  sessionKey: string,
-  ctx: Context,
-  cwd: string,
-  stage: RelayStage,
-  timing: DialogTiming,
-  hooks?: RelayHooks,
-): Promise<DialogOutcome> {
-  const steps: DialogStep[] = [];
-  const shown: PlanShown = {};
+export async function relayDialog(pty: ModalPty, asker: Asker, timing: DialogTiming): Promise<DialogOutcome> {
+  const notes = scoped(asker.journal, NOTES);
+  notes.set('claude', asker.claude);
   for (;;) {
-    const outcome = await relayModal(pty, sessionKey, ctx, cwd, stage, shown, hooks);
+    const outcome = await relayModal(pty, asker);
     if (outcome.kind !== 'answered') return outcome;
-    steps.push({ dialog: outcome.dialog, label: outcome.label, ...(outcome.option ? { option: outcome.option } : {}) });
-    const next = await afterPress(pty, outcome.dialog, timing);
-    if (next === 'closed') return { kind: 'closed', label: outcome.label, steps };
-    if (next === 'unchanged') return { kind: 'still-open', label: outcome.label };
+    const { dialog, label, option } = outcome;
+    const next = await afterPress(pty, dialog, timing);
+    if (next === 'unchanged') return { kind: 'still-open', label };
+    const steps = [...notes.get<DialogStep[]>('steps') ?? [], { dialog, label, ...(option ? { option } : {}) }];
+    if (next === 'closed') return { kind: 'closed', label, steps };
+    notes.set('steps', steps);
+    notes.forget('screen');
   }
 }
 
@@ -1169,23 +1249,24 @@ function delay(ms: number): Promise<void> {
 async function send(
   ctx: Context,
   sessionKey: string,
-  message: EntityMessage,
+  { text, entities }: EntityMessage,
   keyboard: { text: string; callback_data: string }[][] | undefined,
-): Promise<{ sent: Message.TextMessage; entities?: MessageEntity[] }> {
+): Promise<PostedQuestion> {
   const { chatId, threadId } = parseSessionKey(sessionKey);
   const extra = {
     ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
     ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
   };
   try {
-    const sent = await ctx.api.sendMessage(chatId, message.text, { ...extra, entities: message.entities });
-    return { sent, entities: message.entities };
+    const { message_id: messageId } = await ctx.api.sendMessage(chatId, text, { ...extra, entities });
+    return { chatId, messageId, text, entities };
   } catch (err) {
     // Nothing in the text is parsed, so if Telegram refused it, an entity is
     // what it refused — and that shouldn't cost the dialog its buttons, the
     // only way to answer it from the chat. Anything else, like a network
     // failure, fails the plain send too and surfaces as it always did.
     console.warn('[ModalRelay] formatted dialog refused, sending it plain:', sanitizeError(err));
-    return { sent: await ctx.api.sendMessage(chatId, message.text, extra) };
+    const { message_id: messageId } = await ctx.api.sendMessage(chatId, text, extra);
+    return { chatId, messageId, text };
   }
 }

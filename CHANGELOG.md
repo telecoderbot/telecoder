@@ -39,7 +39,8 @@ reasoning — the commit bodies are the long form, this is the index.
   restart used to leave it in the chat with buttons that did nothing. Now it stays
   the same question: its buttons, a typed answer and the answers already given in
   a form all count, also those given while the bot was away. Polls, permission
-  prompts and requests for a secret stay open too. A secret itself is never
+  prompts, Claude Code's own dialogs (a plan to approve, a menu like `/mcp`) and
+  requests for a secret stay open too. A secret itself is never
   written to disk, so one that arrives in the very moment the bot stops is asked
   for again.
 

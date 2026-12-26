@@ -151,7 +151,17 @@ type ClosingApi = Pick<Api, 'editMessageText' | 'editMessageReplyMarkup'>;
 
 /** Ask one question with buttons, and close it when that's over. `null` when nobody answered in time. */
 export async function ask(api: ClosingApi, journal: Journal, q: Question): Promise<AskUserAnswer | null | 'hung-up'> {
-  const { question, answer, earlier } = await waitForAnswer<AskUserAnswer>(journal, {
+  return (await askAndClose(api, journal, q)).answer;
+}
+
+export interface Closed extends Answered<AskUserAnswer> {
+  /** False when nobody answered in time and the message couldn't be made to say so. */
+  told: boolean;
+}
+
+/** `ask`, for who needs to know more than the answer. */
+export async function askAndClose(api: ClosingApi, journal: Journal, q: Question): Promise<Closed> {
+  const answered = await waitForAnswer<AskUserAnswer>(journal, {
     ...q,
     open: (timeoutMs, before) => {
       const { id, promise } = createPendingQuestion(q.labels, timeoutMs, q.sessionKey, q.responderIds, {
@@ -171,15 +181,25 @@ export async function ask(api: ClosingApi, journal: Journal, q: Question): Promi
       : undefined,
   });
 
+  const { question, answer, earlier } = answered;
   const { text, entities } = question;
   const message = messageOf(question);
+  let told = true;
   if (answer === 'hung-up') await closeWithdrawnQuestion(api, message, text, entities);
-  else if (answer === null) await closeExpiredQuestion(api, message, text, q.expiredNote, entities);
+  else if (answer === null) told = await closeExpiredQuestion(api, message, text, q.expiredNote, entities);
   else if (answer.cancelled) await closeCancelledQuestion(api, message, text, entities);
   else if (answer.typed) await closeAnsweredQuestion(api, message, text, shownTypedAnswer(answer.label), entities);
   // A tap closes the question itself (bot.ts), if the bot lived to do it.
   else if (earlier) await closeAnsweredQuestion(api, message, text, answer.label, entities);
-  return answer;
+  return { ...answered, told };
+}
+
+/** Close the question in `journal` when it is still open in the chat, but nobody will wait for its answer any more. */
+export async function closeLeftOpen(api: ClosingApi, journal: Journal): Promise<void> {
+  const { data: question } = openQuestionSchema.safeParse(journal.get('question'));
+  const answer = journal.get('answer');
+  if (question?.kind !== 'buttons' || (answer !== undefined && answer !== 'hung-up')) return;
+  await closeWithdrawnQuestion(api, messageOf(question), question.text, question.entities);
 }
 
 /** A question's message, the way the calls that close one take it. */

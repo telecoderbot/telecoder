@@ -40,6 +40,8 @@ export interface Journal {
   get<T>(name: string): T | undefined;
   /** Note something that can change. */
   set(name: string, value: unknown): void;
+  /** Forget what `name` gave, or everything in the part of the journal that is called that, so that it can be done anew. */
+  forget(name: string): void;
 }
 
 /** Each result in an object of its own, so that one that is `undefined` is still there in JSON. */
@@ -76,6 +78,12 @@ export function journalIn(entries: JournalEntries, save: () => void, caughtUp: (
   return {
     get: <T>(name: string) => entries[name]?.v as T | undefined,
     set,
+    forget(name) {
+      for (const key of Object.keys(entries)) {
+        if (key === name || key.startsWith(`${name}/`)) delete entries[key];
+      }
+      save();
+    },
     waiting: caughtUp,
     async step<T>(name: string, run: () => Promise<T> | T): Promise<T> {
       const before = entries[name];
@@ -113,6 +121,7 @@ export function scoped(journal: Journal, scope: string): Journal {
     waiting: () => journal.waiting(),
     get: (name) => journal.get(named(name)),
     set: (name, value) => journal.set(named(name), value),
+    forget: (name) => journal.forget(named(name)),
   };
 }
 

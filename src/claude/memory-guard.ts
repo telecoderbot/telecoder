@@ -470,6 +470,11 @@ async function removeQuestion({ api, chatId, journal }: Exchange, footer: string
   });
 }
 
+/** Take the question out of the chat for a message that won't go on after a restart. `journal` is the guard's. */
+export async function dropGuardQuestion(ctx: Context, sessionKey: string, journal: Journal): Promise<void> {
+  await removeQuestion(exchangeIn(ctx, sessionKey, journal), '🚫 Nobody waits for an answer any more.');
+}
+
 interface WaitParts {
   mem: MemoryReading;
   starting: number;

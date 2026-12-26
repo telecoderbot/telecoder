@@ -88,7 +88,8 @@ background command has ended.
 
 A question stays open while the bot restarts, if [Claude Code keeps running through
 that](multiple-bots.md): its buttons still work, and an answer you give in the meantime
-counts. The same goes for a poll, a permission prompt and a request for a secret.
+counts. The same goes for a poll, a permission prompt, a request for a secret and Claude
+Code's own dialogs.
 
 ## Answering Claude Code's dialogs
 
@@ -105,6 +106,10 @@ dialog's message loses its buttons and ends on a ⏱️ line saying so; nothing 
 next message brings the dialog's buttons back. Answer them and Claude carries on with the
 turn it was in: any further dialog it opens arrives as well, what it goes on to write is
 posted when that turn ends, and your message is delivered after it.
+
+A restart of the bot doesn't count as nobody answering. The dialog keeps its buttons and the
+time it had left, and an answer from while the bot was away is pressed once it is back. If
+the dialog was gone by then, its message says so.
 
 At a permission prompt, send what Claude should do instead:
 

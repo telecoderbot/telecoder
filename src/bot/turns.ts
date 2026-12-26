@@ -13,10 +13,11 @@
  */
 
 import type { Api, Context } from 'grammy';
+import { closeLeftOpen } from '../claude/ask.js';
 import { turnErrorReply } from '../claude/claude-auth.js';
 import { unansweredDialogNotice } from '../claude/dialog-left-open.js';
 import { scoped, type Journal } from '../claude/journal.js';
-import { guardSpawn } from '../claude/memory-guard.js';
+import { dropGuardQuestion, guardSpawn } from '../claude/memory-guard.js';
 import { markTurnEnd } from '../claude/monitor-relay.js';
 import { cancelRequest, queueRequest, setAbortController } from '../claude/request-queue.js';
 import { turnWithClaude } from '../claude/sent-turn.js';
@@ -84,6 +85,7 @@ export async function wasCutOff(sessionKey: SessionKey): Promise<boolean> {
  */
 export async function giveUp(ctx: Context, item: InboxItem, turn: StoredTurn): Promise<void> {
   const journal = journalOfTurn(item, turn);
+  await closeQuestions(ctx, item.sessionKey, turn, journal);
   if (messageSender.hasAnswer(journal)) return;
   if (messageSender.hasLive(journal)) {
     await messageSender.startStreaming(ctx, turn.prompt, journal);
@@ -104,12 +106,14 @@ export async function carryOut(ctx: Context, item: InboxItem, turn: StoredTurn):
       // From here the message is the turn, and it no longer waits for one.
       noteOn(item, { started: true });
       await runTurn(ctx, sessionKey, turn, journal);
+      await closeQuestions(ctx, sessionKey, turn, journal);
     });
     return undefined;
   } catch (err) {
     // The next bot goes on with it, which beats an error that came of this one going away.
     await unlessClosing();
     const error = err instanceof Error ? err : new Error(String(err));
+    await closeQuestions(ctx, sessionKey, turn, journal);
     // How a turn that was still waiting ends on /cancel, which has said so itself.
     if (error.message === 'Queue cleared') return undefined;
     const told = journal.step('failure', () => reportFailure(ctx, sessionKey, turn, error));
@@ -166,6 +170,17 @@ async function runTurn(ctx: Context, sessionKey: SessionKey, turn: StoredTurn, j
     // What claude says from here on is no part of this turn, and is posted as it comes.
     markTurnEnd(sessionKey);
   }
+}
+
+/**
+ * Close what the turn asked in the chat and nobody waits for any more. A turn
+ * closes its questions itself, so there is only one when the bot restarted while
+ * it was open, and the turn then had nothing to go on with.
+ */
+async function closeQuestions(ctx: Context, sessionKey: SessionKey, { done }: StoredTurn, journal: Journal): Promise<void> {
+  if (done['guard/open'] && !done.guard) await dropGuardQuestion(ctx, sessionKey, scoped(journal, 'guard'));
+  const asked = Object.keys(done).flatMap((name) => /^(.+)\/question$/.exec(name)?.[1] ?? []);
+  await Promise.all(asked.map((part) => closeLeftOpen(ctx.api, scoped(journal, part))));
 }
 
 /** Offers to send the turn's prompt again, to whoever sent it. */

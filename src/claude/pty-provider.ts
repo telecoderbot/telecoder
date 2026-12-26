@@ -77,7 +77,7 @@ import {
   tailLines,
 } from './tui-state.js';
 import {
-  blockingModal, dialogLeftOpen, relayDialog, type ModalPty, type RelayStage,
+  blockingModal, dialogLeftOpen, dropRelay, forgetRelay, relayDialog, relayUnderWay, type ModalPty, type RelayStage,
 } from './modal-relay.js';
 import { questionTimeoutMs } from './ask-user.js';
 import {
@@ -1247,8 +1247,10 @@ export class PtyProvider implements Provider {
   private async _submit(session: PtySession, turn: RunningTurn, prompt: string): Promise<boolean> {
     const { sessionKey, options, journal } = turn;
     const abortSignal = options.abortController?.signal;
+    const ready = this._awaitReady(session, turn, abortSignal);
+    // A dialog from before a restart takes its answer again by now.
     journal.waiting();
-    if (await this._awaitReady(session, turn, abortSignal) === 'aborted') return false;
+    if (await ready === 'aborted') return false;
     // A /btw has the keyboard until its panel is closed, an overlay command
     // until it is done. Taking it over is synchronous with the last look at
     // the lock, so a /btw that starts after this sees `typing` and waits.
@@ -1872,6 +1874,8 @@ export class PtyProvider implements Provider {
       session.endOfTurnRejector = reject;
       this._checkEndOfTurnIn(session, IDLE_MS);
       this._watchForDialog(session, resolve);
+      // One from before a restart, which takes its answer again by the time the turn says it is back.
+      if (relayUnderWay(turn.journal)) this._relayMidTurn(session);
       turn.journal.waiting();
       const startedAt = turn.sent!.submittedAt;
       let extended = false;
@@ -2043,7 +2047,13 @@ export class PtyProvider implements Provider {
   private async _awaitReady(
     session: PtySession, asker: DialogAsker, abortSignal?: AbortSignal,
   ): Promise<'ready' | 'aborted'> {
-    const { sessionKey } = asker;
+    const { sessionKey, options, journal } = asker;
+    // A dialog the bot was asking about when it restarted comes first. It may
+    // have closed since, and what came of that is still to be dealt with.
+    const relaying = relayUnderWay(journal);
+    if (relaying?.claude === session.term.pid) await this._relayModal(session, asker, 'before-prompt');
+    else if (relaying) await dropRelay((options.telegramCtx as Context).api, journal);
+
     // A pty spawned with --resume is still replaying the transcript; give it
     // the patience that needs rather than pasting into a busy editor.
     const resuming = session.awaitingResumeReplay;
@@ -2256,7 +2266,8 @@ export class PtyProvider implements Provider {
    */
   private _relayMidTurn(session: PtySession): void {
     const { turn } = session;
-    if (!turn) return;
+    // One that is being stopped has its dialog closed with it.
+    if (!turn || turn.options.abortController?.signal.aborted) return;
 
     session.relayingModal = true;
     void this._relayModal(session, turn, 'mid-turn')
@@ -2344,19 +2355,32 @@ export class PtyProvider implements Provider {
       screen: () => this._getScreenText(session),
       marks: () => screenMarks(session.xterm),
     };
-    const outcome = await relayDialog(pty, sessionKey, ctx, session.cwd, stage, {
+    const outcome = await relayDialog(pty, {
+      sessionKey,
+      ctx,
+      cwd: session.cwd,
+      stage,
+      journal,
+      claude: session.term.pid,
+      signal: options.abortController?.signal,
+      hooks: dialogHooks({
+        sessionKey,
+        journal,
+        ctx,
+        // Only a turn that streams has prose of its own in the log to post.
+        flushes: () => stage === 'mid-turn' && session.stream !== null,
+        chat: async () => (await import('../telegram/message-sender.js')).messageSender,
+      }),
+    }, {
       clearMs: DIALOG_CLEAR_MS,
       settleMs: DIALOG_SETTLE_MS,
-    }, dialogHooks({
-      sessionKey,
-      journal,
-      ctx,
-      // Only a turn that streams has prose of its own in the log to post.
-      flushes: () => stage === 'mid-turn' && session.stream !== null,
-      chat: async () => (await import('../telegram/message-sender.js')).messageSender,
-    }));
+    });
     console.warn(`[PtyProvider] ${sessionKey}: claude opened a dialog — relay ${outcome.kind}`);
 
+    if (outcome.kind === 'withdrawn') {
+      forgetRelay(journal);
+      return;
+    }
     if (outcome.kind !== 'closed') throw dialogLeftOpen(outcome, stage);
     // Marked only now, with the dialog gone: from here the screen looks like a
     // finished turn until claude resumes, and _checkEndOfTurn needs to know
@@ -2366,7 +2390,9 @@ export class PtyProvider implements Provider {
     if (approvesPlan(outcome.steps)) this._afterPlanApproval(session, sessionKey);
 
     const rewind = rewindIn(outcome.steps);
-    if (rewind) await this._afterRewind(session, sessionKey, ctx, stage, rewind);
+    if (rewind) await this._afterRewind(session, asker, ctx, stage, rewind);
+    // Only now, or a bot that restarts before this is done wouldn't do it.
+    forgetRelay(journal);
   }
 
   /**
@@ -2404,19 +2430,21 @@ export class PtyProvider implements Provider {
    * its own, ahead of the message that was waiting behind it.
    */
   private async _afterRewind(
-    session: PtySession, sessionKey: string, ctx: Context, stage: RelayStage, rewind: Rewind,
+    session: PtySession, { sessionKey, journal }: DialogAsker, ctx: Context, stage: RelayStage, rewind: Rewind,
   ): Promise<void> {
     const promptCleared = await this._clearRestoredPrompt(session, rewind, REWIND_PROMPT_WAIT_MS);
     if (stage === 'mid-turn' && session.turn?.sent?.slashCommand) {
       this._noteTurn(session, { rewound: { rewind, promptCleared } });
       return;
     }
-    const report = await this._rewindReport(session, { rewind, promptCleared });
-    const { chatId, threadId } = parseSessionKey(sessionKey);
-    await ctx.api.sendMessage(chatId, report, threadId !== undefined ? { message_thread_id: threadId } : {})
-      .catch((err: unknown) => {
-        console.warn(`[PtyProvider] ${sessionKey}: couldn't post the rewind report:`, sanitizeError(err));
-      });
+    await journal.step('dialog/reported', async () => {
+      const report = await this._rewindReport(session, { rewind, promptCleared });
+      const { chatId, threadId } = parseSessionKey(sessionKey);
+      await ctx.api.sendMessage(chatId, report, threadId !== undefined ? { message_thread_id: threadId } : {})
+        .catch((err: unknown) => {
+          console.warn(`[PtyProvider] ${sessionKey}: couldn't post the rewind report:`, sanitizeError(err));
+        });
+    });
   }
 
   /**

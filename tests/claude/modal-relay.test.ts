@@ -5,8 +5,9 @@ import {
   blockingModal, buildChoices, buildModalMessage, dialogLeftOpen, layOut, openDialogError, relayDialog, relayModal,
   typedInput,
   unansweredNote,
-  type ModalPty, type OpenDialog, type RelayHooks,
+  type Asker, type ModalPty, type OpenDialog, type RelayHooks,
 } from '../../src/claude/modal-relay.js';
+import { memoryJournal } from '../../src/claude/journal.js';
 import { parseModal } from '../../src/claude/tui-modal.js';
 import { resolvePendingQuestion } from '../../src/claude/ask-user.js';
 import { _resetTypedAnswersForTests, pickTaker } from '../../src/claude/typed-answer.js';
@@ -121,6 +122,11 @@ function fakeCtx({ refuseEntities = false } = {}): {
     },
   } as unknown as Context;
   return { ctx, sent, edits };
+}
+
+/** Whoever ran into the dialog, in chat 42. */
+function asker(ctx: Context, stage: Asker['stage'], more: Partial<Asker> = {}): Asker {
+  return { sessionKey: '42', ctx, cwd: '/tmp/x', stage, journal: memoryJournal(), ...more };
 }
 
 /** The pending-question id inside the first button's callback_data. */
@@ -376,7 +382,7 @@ describe('relayModal', () => {
     const pty = fakePty([fetchDialogAt(0), fetchDialogAt(1), fetchDialogAt(2)]);
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     // Its rows and nothing else: with no footer, no key is named to offer.
     expect(sent[0].keyboard).toHaveLength(4);
@@ -390,7 +396,7 @@ describe('relayModal', () => {
     const pty = fakePty([trustDialog, trustDialogOnSecond]);
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/home/rik/dev/plainpost', 'before-prompt');
+    const pending = relayModal(pty, asker(ctx, 'before-prompt', { cwd: '/home/rik/dev/plainpost' }));
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     resolvePendingQuestion(questionId(sent), 1); // "Yes, I trust this folder"
 
@@ -402,7 +408,7 @@ describe('relayModal', () => {
     const pty = fakePty([trustDialog]);
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'before-prompt');
+    const pending = relayModal(pty, asker(ctx, 'before-prompt'));
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     resolvePendingQuestion(questionId(sent), 2); // "Esc — cancel"
 
@@ -418,7 +424,7 @@ describe('relayModal', () => {
     const pty: ModalPty = { write: (data) => { written.push(data); }, screen: () => screen };
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'before-prompt');
+    const pending = relayModal(pty, asker(ctx, 'before-prompt'));
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     screen = inputBox;
     resolvePendingQuestion(questionId(sent), 2); // "Esc — cancel"
@@ -434,7 +440,7 @@ describe('relayModal', () => {
     const pty = fakeTools(36);
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await tap(sent, 1, 'tool_030');
 
     expect(await pending).toMatchObject({ kind: 'answered', label: 'tool_030' });
@@ -449,7 +455,7 @@ describe('relayModal', () => {
     pty.write = (data) => { write(data); if (data === '\x1b[A') write(data); };
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await tap(sent, 1, 'tool_030');
 
     expect(await pending).toEqual({ kind: 'failed', why: 'the cursor stopped on "tool_023", not "tool_030"' });
@@ -460,7 +466,7 @@ describe('relayModal', () => {
     const pty = fakeTools(0);
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await tap(sent, 1, '↓ Scroll down (92 more)');
 
     expect(await pending).toMatchObject({ kind: 'answered', label: '↓ Scroll down (92 more)' });
@@ -475,7 +481,7 @@ describe('relayModal', () => {
     const pty = fakeTools(36);
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await tap(sent, 1, '↑ Scroll up (19 more)');
 
     expect(await pending).toMatchObject({ kind: 'answered' });
@@ -490,7 +496,7 @@ describe('relayModal', () => {
     const pty = fakePty([trustDialog]);
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'before-prompt');
+    const pending = relayModal(pty, asker(ctx, 'before-prompt'));
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     resolvePendingQuestion(questionId(sent), 1); // ask for row 2
 
@@ -504,7 +510,7 @@ describe('relayModal', () => {
     const pty = fakePty([trustDialog]);
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'before-prompt');
+    const pending = relayModal(pty, asker(ctx, 'before-prompt'));
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     resolvePendingQuestion(questionId(sent), 99); // out of range → resolves null
 
@@ -519,7 +525,7 @@ describe('relayModal', () => {
     const pty = fakePty([trustDialog]);
     const { ctx, sent, edits } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'before-prompt');
+    const pending = relayModal(pty, asker(ctx, 'before-prompt'));
     await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
 
     expect(await pending).toEqual({ kind: 'timeout', told: true });
@@ -549,7 +555,7 @@ describe('relayModal', () => {
     vi.useFakeTimers();
     const pty = fakePty([trustDialog]);
     const { ctx, sent, edits } = fakeCtx();
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
 
     expect(await pending).toEqual({ kind: 'timeout', told: true });
@@ -562,7 +568,7 @@ describe('relayModal', () => {
     const { ctx } = fakeCtx();
     vi.mocked(ctx.api.editMessageText).mockRejectedValue(new Error('Bad Request: message is too long'));
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
 
     expect(await pending).toEqual({ kind: 'timeout', told: false });
@@ -574,7 +580,7 @@ describe('relayModal', () => {
     const pty = fakePty([trustDialog]);
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'before-prompt');
+    const pending = relayModal(pty, asker(ctx, 'before-prompt'));
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     resolvePendingQuestion(questionId(sent), 3); // the trailing "Leave it alone"
 
@@ -586,7 +592,7 @@ describe('relayModal', () => {
     const pty = fakePty([inputBox]);
     const { ctx, sent } = fakeCtx();
 
-    expect((await relayModal(pty, '42', ctx, '/tmp/x', 'before-prompt')).kind).toBe('declined');
+    expect((await relayModal(pty, asker(ctx, 'before-prompt'))).kind).toBe('declined');
     expect(pty.written).toEqual([]);
     expect(sent).toHaveLength(0);
   });
@@ -595,7 +601,7 @@ describe('relayModal', () => {
     const pty = fakePty([trustDialog]);
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/home/rik/dev/plainpost', 'before-prompt');
+    const pending = relayModal(pty, asker(ctx, 'before-prompt', { cwd: '/home/rik/dev/plainpost' }));
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0].text).toContain('Yes, I trust this folder');
     expect(sent[0].text).toContain('/home/rik/dev/plainpost');
@@ -611,7 +617,7 @@ describe('relayModal', () => {
     const pty = fakePty([trustDialog]);
     const { ctx, sent } = fakeCtx({ refuseEntities: true });
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'before-prompt');
+    const pending = relayModal(pty, asker(ctx, 'before-prompt'));
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0].entities).toBeUndefined();
     expect(sent[0].keyboard).toHaveLength(4);
@@ -628,7 +634,7 @@ describe('relayDialog', () => {
     const pty = fakeMcp();
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayDialog(pty, '42', ctx, '/tmp/x', 'mid-turn', QUICK);
+    const pending = relayDialog(pty, asker(ctx, 'mid-turn'), QUICK);
     await tap(sent, 1, '✔ sjs-dev 111 tools');
     await tap(sent, 2, 'Esc — back');
     await tap(sent, 3, 'Esc — cancel');
@@ -643,7 +649,7 @@ describe('relayDialog', () => {
     const pty = fakeMcp();
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayDialog(pty, '42', ctx, '/tmp/x', 'mid-turn', QUICK);
+    const pending = relayDialog(pty, asker(ctx, 'mid-turn'), QUICK);
     await tap(sent, 1, '✔ sjs-dev 111 tools');
     await tap(sent, 2, '2. Reconnect');
 
@@ -655,7 +661,7 @@ describe('relayDialog', () => {
     const pty = fakeMcp();
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayDialog(pty, '42', ctx, '/tmp/x', 'mid-turn', QUICK);
+    const pending = relayDialog(pty, asker(ctx, 'mid-turn'), QUICK);
     await tap(sent, 1, '✔ sjs-dev 111 tools');
     await tap(sent, 2, '✋ Leave it alone');
 
@@ -669,7 +675,7 @@ describe('relayDialog', () => {
     const pty = fakePty([trustDialog, trustDialogOnSecond]);
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayDialog(pty, '42', ctx, '/tmp/x', 'before-prompt', QUICK);
+    const pending = relayDialog(pty, asker(ctx, 'before-prompt'), QUICK);
     await tap(sent, 1, 'Yes, I trust this folder');
 
     expect(await pending).toEqual({ kind: 'still-open', label: 'Yes, I trust this folder' });
@@ -966,7 +972,7 @@ describe('a windowed list', () => {
     const pty = fakeRewindChoices();
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await tap(sent, 1, '4. Summarize from here');
 
     expect(await pending).toMatchObject({ kind: 'answered', option: { number: 4, text: 'Summarize from here' } });
@@ -977,7 +983,7 @@ describe('a windowed list', () => {
     const pty = fakeRewindChoices();
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayDialog(pty, '42', ctx, '/tmp/x', 'mid-turn', QUICK);
+    const pending = relayDialog(pty, asker(ctx, 'mid-turn'), QUICK);
     await tap(sent, 1, '↓ Scroll down');
     // Four steps to the edge, one past it, one back. Nothing committed.
     await vi.waitFor(() => expect(sent).toHaveLength(2), { timeout: 3000 });
@@ -996,7 +1002,7 @@ describe('a windowed list', () => {
     const pty = fakeMcp();
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayDialog(pty, '42', ctx, '/tmp/x', 'mid-turn', QUICK);
+    const pending = relayDialog(pty, asker(ctx, 'mid-turn'), QUICK);
     await tap(sent, 1, '✔ sjs-dev 111 tools');
     await tap(sent, 2, '2. Reconnect');
 
@@ -1029,7 +1035,7 @@ describe('typing into a dialog', () => {
     const pty = fakePty([trustDialog]);
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     expect(pickTaker('42')).toBeUndefined();
     expect(sent[0].text).not.toContain('✏️');
@@ -1042,7 +1048,7 @@ describe('typing into a dialog', () => {
     const pty = fakeExport();
     const { ctx, sent, edits } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0].text).toContain("✏️ Send a message and I'll type it into the field");
     await type(sent, 1, 'notes for\nmonday.txt');
@@ -1059,7 +1065,7 @@ describe('typing into a dialog', () => {
     const pty = fakeExport();
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayDialog(pty, '42', ctx, '/tmp/x', 'mid-turn', QUICK);
+    const pending = relayDialog(pty, asker(ctx, 'mid-turn'), QUICK);
     await type(sent, 1, 'monday.txt');
     await tap(sent, 2, 'Enter — save');
 
@@ -1072,7 +1078,7 @@ describe('typing into a dialog', () => {
     const pty = fakeExport();
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await type(sent, 1, 'a\x1b[Ab\r\nc\td');
 
     await pending;
@@ -1085,7 +1091,7 @@ describe('typing into a dialog', () => {
     pty.write = (data) => { if (data === '\x15' || data === '\x1b') write(data); else pty.written.push(data); };
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await type(sent, 1, 'monday.txt');
 
     expect(await pending).toEqual({ kind: 'failed', why: "the dialog's field didn't take the text" });
@@ -1095,7 +1101,7 @@ describe('typing into a dialog', () => {
     const pty = fakePermission();
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await type(sent, 1, 'use the staging database instead');
 
     expect(await pending).toMatchObject({ kind: 'answered', label: 'No — use the staging database instead' });
@@ -1108,7 +1114,7 @@ describe('typing into a dialog', () => {
     const pty = fakePermission({ deaf: true });
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await type(sent, 1, '1');
 
     expect(await pending).toEqual({ kind: 'failed', why: "the dialog didn't open a note on its No row" });
@@ -1121,7 +1127,7 @@ describe('typing into a dialog', () => {
     const pty = fakePermission();
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await tap(sent, 1, '1. Yes');
 
     expect(await pending).toMatchObject({ kind: 'answered', label: '1. Yes' });
@@ -1262,7 +1268,7 @@ describe('a dialog with tabs', () => {
     const pty = fakeSettings();
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await tap(sent, 1, 'Reduce motion off');
 
     expect(await pending).toMatchObject({ kind: 'answered', option: { text: 'Reduce motion' } });
@@ -1274,7 +1280,7 @@ describe('a dialog with tabs', () => {
     const pty = fakeSettings({ focus: 'tabs' });
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await tap(sent, 1, 'Show tips on');
 
     expect(await pending).toMatchObject({ kind: 'answered' });
@@ -1285,7 +1291,7 @@ describe('a dialog with tabs', () => {
     const pty = fakeSettings({ tab: 0 });
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayDialog(pty, '42', ctx, '/tmp/x', 'mid-turn', QUICK);
+    const pending = relayDialog(pty, asker(ctx, 'mid-turn'), QUICK);
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0].layout![0]).toEqual(['Tab: Config', 'Tab: Usage']);
     await tap(sent, 1, 'Tab: Usage');
@@ -1305,7 +1311,7 @@ describe('a dialog with tabs', () => {
     pty.written.length = 0;
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await tap(sent, 1, 'Tab: Status');
 
     expect(await pending).toMatchObject({ kind: 'answered', label: 'Tab: Status' });
@@ -1319,7 +1325,7 @@ describe('a dialog with tabs', () => {
     const pty = fakeSettings({ focus: 'list' });
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await type(sent, 1, 'show tips');
 
     expect(await pending).toMatchObject({ kind: 'answered', label: 'typed “show tips”' });
@@ -1332,7 +1338,7 @@ describe('a dialog with tabs', () => {
     const pty = fakeSettings({ tab: 0, stuckTabs: true });
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await tap(sent, 1, 'Tab: Config');
 
     expect(await pending).toEqual({ kind: 'failed', why: 'the dialog didn\'t open "Config" when asked' });
@@ -1343,7 +1349,7 @@ describe('a dialog with tabs', () => {
     const pty = fakeSettings({ tab: 0 });
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     pty.write('\x1b[C');
     pty.write('\x1b[C');
@@ -1435,7 +1441,7 @@ describe("answering Claude's question in words", () => {
     const pty = fakeQuestion();
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await type(sent, 1, 'purple,\nplease');
 
     expect(await pending).toMatchObject({ kind: 'answered', label: 'typed “purple, please”' });
@@ -1447,7 +1453,7 @@ describe("answering Claude's question in words", () => {
     const pty = fakeQuestion({ boxes: true });
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayDialog(pty, '42', ctx, '/tmp/x', 'mid-turn', QUICK);
+    const pending = relayDialog(pty, asker(ctx, 'mid-turn'), QUICK);
     await type(sent, 1, 'kiwi');
     // Shown again, with the answer in it and its row still not a button.
     await vi.waitFor(() => expect(sent).toHaveLength(2), { timeout: 3000 });
@@ -1467,7 +1473,7 @@ describe("answering Claude's question in words", () => {
     pty.write = (data) => { if (data.startsWith('\x1b') || data === '\x15') write(data); else pty.written.push(data); };
     const { ctx, sent } = fakeCtx();
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn');
+    const pending = relayModal(pty, asker(ctx, 'mid-turn'));
     await type(sent, 1, 'purple');
 
     expect(await pending).toEqual({ kind: 'failed', why: "the dialog didn't take the text" });
@@ -1492,7 +1498,7 @@ describe('relay hooks', () => {
     const { ctx, sent } = fakeCtx();
     const { log, hooks } = recordingHooks(sent);
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn', undefined, hooks);
+    const pending = relayModal(pty, asker(ctx, 'mid-turn', { hooks }));
     await vi.waitFor(() => expect(log).toEqual(['beforePost:0', 'posted:1']));
     resolvePendingQuestion(questionId(sent), 0);
 
@@ -1505,7 +1511,7 @@ describe('relay hooks', () => {
     const { ctx, sent } = fakeCtx();
     const { log, hooks } = recordingHooks(sent);
 
-    const pending = relayDialog(pty, '42', ctx, '/tmp/x', 'mid-turn', QUICK, hooks);
+    const pending = relayDialog(pty, asker(ctx, 'mid-turn', { hooks }), QUICK);
     await tap(sent, 1, '✔ sjs-dev 111 tools');
     await tap(sent, 2, '2. Reconnect');
 
@@ -1521,7 +1527,7 @@ describe('relay hooks', () => {
     const { ctx, sent } = fakeCtx();
     const { log, hooks } = recordingHooks(sent);
 
-    expect((await relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn', undefined, hooks)).kind).toBe('declined');
+    expect((await relayModal(pty, asker(ctx, 'mid-turn', { hooks }))).kind).toBe('declined');
     expect(log).toEqual([]);
   });
 
@@ -1531,9 +1537,7 @@ describe('relay hooks', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const fail = async () => { throw new Error('chat side broke'); };
 
-    const pending = relayModal(pty, '42', ctx, '/tmp/x', 'mid-turn', undefined, {
-      beforePost: fail, posted: fail, settled: fail,
-    });
+    const pending = relayModal(pty, asker(ctx, 'mid-turn', { hooks: { beforePost: fail, posted: fail, settled: fail } }));
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     resolvePendingQuestion(questionId(sent), 0);
 

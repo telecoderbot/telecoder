@@ -5,7 +5,8 @@
  * again from its journal. That has to end in the one reply the turn has, with the
  * prompt typed once, wherever in the turn the restart or the crash came. The
  * provider is the real one here, at a stand-in for claude's terminal: an input
- * box that takes a paste, a clear and Enter, over a session log on disk.
+ * box that takes a paste, a clear and Enter, and a permission dialog that can
+ * cover it, over a session log on disk.
  */
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,6 +28,7 @@ const fake = vi.hoisted(() => {
     .mkdtempSync(nodePath.join(process.getBuiltinModule('os').tmpdir(), 'telecoder-carry-on-'));
 
   const RULE = '─'.repeat(100);
+  const ROWS = ['Yes', 'Yes, and switch to auto mode', 'No'];
 
   /** Claude's terminal, which goes on whether a bot is at it or not. */
   class Tui {
@@ -37,6 +39,11 @@ const fake = vi.hoisted(() => {
     typed: string[] = [];
     /** The prompts claude got. */
     prompts: string[] = [];
+    /** The command it asks permission for, in a dialog over the box. */
+    asksFor: string | null = null;
+    private cursor = 0;
+    /** What the dialogs were answered. */
+    answers: string[] = [];
     meta: unknown;
     at: Pty | null = null;
     /** Called after something was typed, with the box and claude as that left them. */
@@ -45,10 +52,21 @@ const fake = vi.hoisted(() => {
 
     constructor(readonly pid: number) {}
 
+    /** How long claude takes to get to what is typed. */
+    slow = 0;
+
+    /** Ask permission for `command`. */
+    ask(command: string): void {
+      this.asksFor = command;
+      this.cursor = 0;
+      this.draw();
+    }
+
     type(data: string): void {
       this.typed.push(data);
       const pasted = /^\x1b\[200~([^]*)\x1b\[201~$/.exec(data)?.[1];
-      if (pasted !== undefined) this.box += pasted;
+      if (this.asksFor !== null) this.pick(data);
+      else if (pasted !== undefined) this.box += pasted;
       else if (data === '\x15') this.box = '';
       else if (data === '\r' && this.box) {
         this.prompts.push(this.box);
@@ -60,11 +78,25 @@ const fake = vi.hoisted(() => {
       this.draw();
     }
 
+    private pick(data: string): void {
+      if (data === '\x1b[B') this.cursor = Math.min(ROWS.length - 1, this.cursor + 1);
+      else if (data === '\x1b[A') this.cursor = Math.max(0, this.cursor - 1);
+      else if (data === '\r' || data === '\x1b') {
+        this.answers.push(`${this.asksFor}: ${data === '\r' ? ROWS[this.cursor] : 'Esc'}`);
+        this.asksFor = null;
+      }
+    }
+
     screen(): string {
-      const rows = [
-        '● Earlier output', RULE, `❯ ${this.box}`, RULE,
-        `  ⏵⏵ auto mode on (shift+tab to cycle)${this.working ? ' · esc to interrupt' : ''}`,
-      ];
+      const rows = this.asksFor === null
+        ? [
+          '● Earlier output', RULE, `❯ ${this.box}`, RULE,
+          `  ⏵⏵ auto mode on (shift+tab to cycle)${this.working ? ' · esc to interrupt' : ''}`,
+        ]
+        : [
+          '● Earlier output', RULE, ' Bash command', `   ${this.asksFor}`, ' Do you want to proceed?',
+          ...ROWS.map((row, i) => ` ${i === this.cursor ? '❯' : ' '} ${i + 1}. ${row}`), ' Esc to cancel',
+        ];
       return `\x1b[2J\x1b[H${rows.join('\r\n')}`;
     }
 
@@ -86,7 +118,11 @@ const fake = vi.hoisted(() => {
       tui.at = this;
     }
     private get mine(): boolean { return this.tui.at === this; }
-    write(data: string): void { if (this.mine) this.tui.type(data); }
+    write(data: string): void {
+      if (!this.mine) return;
+      if (this.tui.slow) setTimeout(() => this.tui.type(data), this.tui.slow);
+      else this.tui.type(data);
+    }
     kill(): void { if (this.mine) this.tui.exit(); }
     onData(listener: (data: string) => void) {
       this.dataListeners.push(listener);
@@ -102,7 +138,7 @@ const fake = vi.hoisted(() => {
     keep(meta: unknown): void { if (this.mine) this.tui.meta = JSON.parse(JSON.stringify(meta)); }
   }
 
-  return { Tui, Pty, tuis: [] as Tui[] };
+  return { Tui, Pty, tuis: [] as Tui[], onStart: (_tui: Tui): void => {} };
 });
 
 vi.mock('os', async (importOriginal) => {
@@ -118,6 +154,7 @@ vi.mock('../../src/claude/pty-backend.js', () => ({
     const tui = new fake.Tui(1000 + fake.tuis.length);
     tui.onPrompt = (text) => record(prompt(text));
     fake.tuis.push(tui);
+    fake.onStart(tui);
     return new fake.Pty(tui);
   },
 }));
@@ -157,6 +194,12 @@ function record(...records: object[]): void {
 /** The turn's journal, as it is on disk. */
 let disk = '{}';
 
+/** The messages in the chat, with their buttons. */
+let messages: { text: string; buttons: { text: string; callback_data: string }[] }[] = [];
+
+type Extra = { reply_markup?: { inline_keyboard?: { text: string; callback_data: string }[][] } } | undefined;
+const buttonsIn = (extra: Extra) => (extra?.reply_markup?.inline_keyboard ?? []).flat();
+
 /** Let time pass until `holds`. */
 async function until(holds: () => boolean): Promise<void> {
   for (let passed = 0; !holds(); passed += 50) {
@@ -180,8 +223,29 @@ async function bot() {
   const { getPtyProvider } = await import('../../src/providers/claude-provider.js');
   const { journalIn } = await import('../../src/claude/journal.js');
   const { beginClosing } = await import('../../src/utils/closing.js');
+  const { resolvePendingQuestion } = await import('../../src/claude/ask-user.js');
+  // A dialog has it loaded, and under a fake clock that takes for ever.
+  await import('../../src/telegram/message-sender.js');
   const provider = getPtyProvider();
   let here = true;
+  const never = new Promise<never>(() => {});
+  const api = {
+    sendMessage: async (_chat: number, text: string, extra: Extra) => {
+      if (!here) return never;
+      messages.push({ text, buttons: buttonsIn(extra) });
+      return { message_id: messages.length };
+    },
+    editMessageText: async (_chat: number, id: number, text: string, extra: Extra) => {
+      if (!here) return never;
+      messages[id - 1] = { text, buttons: buttonsIn(extra) };
+      return true;
+    },
+  };
+  const telegramCtx = {
+    chat: { id: 1 }, from: { id: 1 }, api, reply: (text: string, extra: Extra) => api.sendMessage(1, text, extra),
+  } as unknown as Context;
+  let caughtUp = () => {};
+  const back = new Promise<void>((resolve) => { caughtUp = resolve; });
   const entries = JSON.parse(disk) as JournalEntries;
   const save = () => { if (here) disk = JSON.stringify(entries); };
   const gone = () => {
@@ -192,7 +256,16 @@ async function bot() {
     provider,
     /** Run the turn, as far as its journal says it isn't done yet. */
     run: (abortController = new AbortController()) =>
-      provider.sendToAgent(KEY, 'do it', { journal: journalIn(entries, save), abortController }),
+      provider.sendToAgent(KEY, 'do it', { journal: journalIn(entries, save, caughtUp), abortController, telegramCtx }),
+    /**
+     * Tap `label` on the message at the bottom of the chat. One from while the bot
+     * was away gets there the moment the turn is back.
+     */
+    tap: (label: string) => passTime(back.then(() => {
+      const button = messages.at(-1)!.buttons.find((b) => b.text === label);
+      const [, id, index] = button!.callback_data.split(':');
+      return resolvePendingQuestion(id, Number(index));
+    })),
     /** Take over the claude that kept running. */
     adopt: (tui = fake.tuis.at(-1)!) =>
       passTime(provider.adopt({ pty: new fake.Pty(tui), meta: tui.meta, screen: tui.screen() }, tui.meta as KeptSession, {} as Context, true)),
@@ -222,8 +295,10 @@ function finish(tui: InstanceType<typeof fake.Tui>, ...records: object[]): void 
 beforeEach(() => {
   vi.useFakeTimers();
   fake.tuis.length = 0;
+  fake.onStart = () => {};
   chat.session = { workingDirectory: os.tmpdir() };
   disk = '{}';
+  messages = [];
 });
 
 afterEach(() => { vi.useRealTimers(); });
@@ -406,5 +481,193 @@ describe('a bot that crashes while it gives claude the prompt', () => {
     expect(tui.prompts).toEqual(['do it']);
     expect(tui.typed).toEqual([]);
     expect(text).toBe('Done.');
+  });
+});
+
+/** The question at the bottom of the chat, once there is one. */
+const asked = () => until(() => (messages.at(-1)?.buttons.length ?? 0) > 0);
+
+/** A turn that waits for permission to run a command, which has been asked for in the chat. */
+async function asking() {
+  const { first, tui } = await working();
+  record(reply('I need to run something.'));
+  tui.ask('touch a');
+  await asked();
+  return { first, tui };
+}
+
+describe('a turn with dialogs in it', () => {
+  it('asks about each of them', async () => {
+    const { first, tui } = await asking();
+    await first.tap('1. Yes');
+    await until(() => tui.answers.length === 1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    // What came of one has no part in the next.
+    expect(Object.keys(JSON.parse(disk)).filter((name) => name.startsWith('dialog'))).toEqual([]);
+    const before = messages.length;
+    tui.ask('touch b');
+    await until(() => messages.length > before);
+    await first.tap('3. No');
+    await until(() => tui.answers.length === 2);
+
+    expect(tui.answers).toEqual(['touch a: Yes', 'touch b: No']);
+  });
+
+  it('asks nothing more once it is cancelled, however long claude takes to stop', async () => {
+    fake.onStart = () => {};
+    const first = await bot();
+    const cancelled = new AbortController();
+    const response = first.run(cancelled);
+    await until(() => 'confirmed' in JSON.parse(disk));
+    const tui = fake.tuis[0]!;
+    tui.ask('touch a');
+    await asked();
+    const before = messages.length;
+    tui.slow = 1_500;
+    tui.onTyped = (data) => { if (data === ESC) finish(tui, interrupted); };
+    cancelled.abort();
+    await passTime(response);
+
+    expect(tui.answers).toEqual(['touch a: Esc']);
+    expect(messages).toHaveLength(before);
+    expect(messages.at(-1)).toMatchObject({ text: expect.stringContaining('🚫'), buttons: [] });
+  });
+});
+
+describe('a turn with a dialog open in it when the bot restarts', () => {
+  it('goes on once that is answered to the next bot', async () => {
+    const { first, tui } = await asking();
+    await first.stop();
+    const before = messages.length;
+
+    const next = await bot();
+    await next.adopt();
+    const response = next.run();
+    expect(await next.tap('1. Yes')).toBe('resolved');
+    await until(() => tui.answers.length > 0);
+    finish(tui, reply('Done.'), over);
+
+    expect((await passTime(response)).text).toBe('Done.');
+    expect(tui.answers).toEqual(['touch a: Yes']);
+    expect(messages).toHaveLength(before);
+    expect(tui.prompts).toEqual(['do it']);
+  });
+
+  it('is not over when the bot went down just as the dialog closed', async () => {
+    const { first, tui } = await asking();
+    tui.onTyped = (data) => { if (data === '\r') first.crash(); };
+    await first.tap('1. Yes');
+    await until(() => tui.answers.length > 0);
+    // Claude hasn't drawn that it is at work again, nor written anything.
+    tui.working = false;
+    const before = messages.length;
+
+    const next = await bot();
+    await next.adopt();
+    const response = next.run();
+    const settled = vi.fn();
+    void response.then(settled);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(settled).not.toHaveBeenCalled();
+    finish(tui, reply('Done.'), over);
+
+    expect((await passTime(response)).text).toBe('Done.');
+    expect(tui.answers).toEqual(['touch a: Yes']);
+    expect(messages).toHaveLength(before);
+  });
+
+  it('closes both when it is cancelled then', async () => {
+    const { first, tui } = await asking();
+    await first.stop();
+
+    const next = await bot();
+    await next.adopt();
+    const cancelled = new AbortController();
+    const response = next.run(cancelled);
+    await vi.advanceTimersByTimeAsync(1_000);
+    tui.onTyped = (data) => { if (data === ESC) finish(tui, interrupted); };
+    cancelled.abort();
+    await passTime(response);
+
+    expect(tui.answers).toEqual(['touch a: Esc']);
+    expect(tui.ended).toBe(false);
+    expect(messages.at(-1)).toMatchObject({ text: expect.stringContaining('🚫'), buttons: [] });
+  });
+
+  it('closes both when it was cancelled just before', async () => {
+    const { first, tui } = await asking();
+    await first.stop();
+    const before = messages.length;
+
+    const next = await bot();
+    await next.adopt();
+    tui.onTyped = (data) => { if (data === ESC) finish(tui, interrupted); };
+    const cancelled = new AbortController();
+    cancelled.abort();
+    await passTime(next.run(cancelled));
+
+    expect(tui.answers).toEqual(['touch a: Esc']);
+    expect(tui.ended).toBe(false);
+    expect(messages).toHaveLength(before);
+  });
+});
+
+describe('a dialog that holds up a prompt when the bot restarts', () => {
+  it('is answered to the next bot, and then the prompt goes in', async () => {
+    fake.onStart = (tui) => tui.ask('trust this folder');
+    const first = await bot();
+    void first.run().catch(() => {});
+    await until(() => messages.length === 1);
+    const tui = fake.tuis[0]!;
+    await first.stop();
+
+    const next = await bot();
+    await next.adopt();
+    const response = next.run();
+    expect(await next.tap('1. Yes')).toBe('resolved');
+    await until(() => tui.prompts.length === 1);
+    finish(tui, reply('Done.'), over);
+
+    expect((await passTime(response)).text).toBe('Done.');
+    expect(tui.answers).toEqual(['trust this folder: Yes']);
+    expect(messages).toHaveLength(1);
+  });
+
+  it('is closed in the chat when its claude is gone, and the prompt goes to a new one', async () => {
+    fake.onStart = (tui) => tui.ask('trust this folder');
+    const first = await bot();
+    void first.run().catch(() => {});
+    await until(() => messages.length === 1);
+    await first.stop();
+    fake.tuis[0]!.exit();
+    fake.onStart = () => {};
+
+    const next = await bot();
+    const response = next.run();
+    await until(() => fake.tuis[1]?.prompts.length === 1);
+    finish(fake.tuis[1]!, reply('Done.'), over);
+
+    expect((await passTime(response)).text).toBe('Done.');
+    expect(messages).toEqual([{ text: expect.stringContaining('🚫'), buttons: [] }]);
+  });
+
+  it('is asked about again when a new claude has it too, whatever the one before was told', async () => {
+    fake.onStart = (tui) => tui.ask('trust this folder');
+    const first = await bot();
+    void first.run().catch(() => {});
+    await asked();
+    fake.tuis[0]!.onTyped = (data) => { if (data === '\r') first.crash(); };
+    await first.tap('1. Yes');
+    await until(() => fake.tuis[0]!.answers.length === 1);
+    fake.tuis[0]!.exit();
+
+    const next = await bot();
+    void next.run().catch(() => {});
+    await until(() => messages.length === 2);
+    const tui = fake.tuis[1]!;
+    expect(tui.answers).toEqual([]);
+    await next.tap('1. Yes');
+    await until(() => tui.prompts.length === 1);
+    expect(tui.answers).toEqual(['trust this folder: Yes']);
   });
 });

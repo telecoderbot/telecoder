@@ -3,8 +3,9 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { Context } from 'grammy';
-import { asksToApprovePlan, planFileOn, readPlan, showPlan, type PlanShown } from '../../src/claude/plan-text.js';
-import { relayModal, type ModalPty } from '../../src/claude/modal-relay.js';
+import { memoryJournal } from '../../src/claude/journal.js';
+import { asksToApprovePlan, planFileOn, readPlan, showPlan } from '../../src/claude/plan-text.js';
+import { relayModal, type Asker, type ModalPty, type RelayHooks } from '../../src/claude/modal-relay.js';
 import { parseModal } from '../../src/claude/tui-modal.js';
 import { resolvePendingQuestion } from '../../src/claude/ask-user.js';
 import { _resetTypedAnswersForTests, pickTaker } from '../../src/claude/typed-answer.js';
@@ -264,14 +265,13 @@ describe('with a project on disk', () => {
       const file = path.join(cwd, 'plans', 'p.md');
       fs.writeFileSync(file, 'First draft.');
       const { ctx, sent } = fakeCtx();
-      const shown: PlanShown = {};
 
-      await showPlan(ctx, '42', cwd, screen(), shown);
-      await showPlan(ctx, '42', cwd, screen(), shown);
+      const first = await showPlan(ctx, '42', cwd, screen());
+      expect(await showPlan(ctx, '42', cwd, screen(), first)).toBe(first);
       expect(sent).toHaveLength(1);
 
       fs.writeFileSync(file, 'Second draft.');
-      await showPlan(ctx, '42', cwd, screen(), shown);
+      expect(await showPlan(ctx, '42', cwd, screen(), first)).not.toBe(first);
       expect(sent.map((m) => m.text)).toEqual([
         expect.stringContaining('First draft.'), expect.stringContaining('Second draft.'),
       ]);
@@ -279,9 +279,8 @@ describe('with a project on disk', () => {
 
     it("says so when the plan can't be read, once", async () => {
       const { ctx, sent } = fakeCtx();
-      const shown: PlanShown = {};
 
-      await showPlan(ctx, '42', cwd, screen(), shown);
+      const shown = await showPlan(ctx, '42', cwd, screen());
       await showPlan(ctx, '42', cwd, screen(), shown);
 
       expect(sent).toHaveLength(1);
@@ -302,11 +301,10 @@ describe('with a project on disk', () => {
     it('does not throw when the plan fails to send, and tries again next time', async () => {
       fs.writeFileSync(path.join(cwd, 'plans', 'p.md'), 'The plan.');
       const { ctx, sent } = fakeCtx({ failFirst: true });
-      const shown: PlanShown = {};
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       vi.spyOn(console, 'error').mockImplementation(() => {});
 
-      await showPlan(ctx, '42', cwd, screen(), shown);
+      const shown = await showPlan(ctx, '42', cwd, screen());
       expect(sent).toHaveLength(0);
       await showPlan(ctx, '42', cwd, screen(), shown);
       expect(sent).toHaveLength(1);
@@ -315,6 +313,9 @@ describe('with a project on disk', () => {
 
   describe('the relay', () => {
     const pty = (text: string): ModalPty => ({ write: () => {}, screen: () => text });
+    const asker = (ctx: Context, hooks?: RelayHooks): Asker => ({
+      sessionKey: '42', ctx, cwd, stage: 'mid-turn', journal: memoryJournal(), hooks,
+    });
 
     /** Tap "Leave it alone" on the dialog once it is out, so the relay returns. */
     async function leaveAlone(sent: Sent[], n: number): Promise<void> {
@@ -328,7 +329,7 @@ describe('with a project on disk', () => {
       fs.writeFileSync(path.join(cwd, 'plans', 'p.md'), '1. Create hello.txt\n2. Check it.\n');
       const { ctx, sent } = fakeCtx();
 
-      const pending = relayModal(pty(screen()), '42', ctx, cwd, 'mid-turn');
+      const pending = relayModal(pty(screen()), asker(ctx));
       await leaveAlone(sent, 2);
       await pending;
 
@@ -343,9 +344,9 @@ describe('with a project on disk', () => {
       const { ctx, sent } = fakeCtx();
       const before: number[] = [];
 
-      const pending = relayModal(pty(screen()), '42', ctx, cwd, 'mid-turn', undefined, {
+      const pending = relayModal(pty(screen()), asker(ctx, {
         beforePost: async () => { before.push(sent.length); },
-      });
+      }));
       await leaveAlone(sent, 2);
       await pending;
 
@@ -360,7 +361,7 @@ describe('with a project on disk', () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       vi.spyOn(console, 'error').mockImplementation(() => {});
 
-      const pending = relayModal(pty(screen()), '42', ctx, cwd, 'mid-turn');
+      const pending = relayModal(pty(screen()), asker(ctx));
       await leaveAlone(sent, 1);
       await pending;
 
@@ -370,7 +371,7 @@ describe('with a project on disk', () => {
     it('posts nothing extra for a dialog that is not a plan', async () => {
       const { ctx, sent } = fakeCtx();
 
-      const pending = relayModal(pty(BASH_DIALOG), '42', ctx, cwd, 'mid-turn');
+      const pending = relayModal(pty(BASH_DIALOG), asker(ctx));
       await leaveAlone(sent, 1);
       await pending;
 
@@ -449,10 +450,10 @@ describe('with a project on disk', () => {
         const { ctx, sent } = fakeCtx();
         const hooks: string[] = [];
 
-        const pending = relayModal(plan, '42', ctx, cwd, 'mid-turn', undefined, {
+        const pending = relayModal(plan, asker(ctx, {
           posted: async () => { hooks.push(`posted:${sent.length}`); },
           settled: async () => { hooks.push(`settled:${sent.length}`); },
-        });
+        }));
         // The plan, the dialog, then the request for the note.
         await tap(sent, 2, NOTE_ROW);
         await vi.waitFor(() => expect(sent).toHaveLength(3), { timeout: 3000 });
@@ -475,7 +476,7 @@ describe('with a project on disk', () => {
         const plan = livePlan();
         const { ctx, sent } = fakeCtx();
 
-        const pending = relayModal(plan, '42', ctx, cwd, 'mid-turn');
+        const pending = relayModal(plan, asker(ctx));
         await tap(sent, 2, NOTE_ROW);
         await tap(sent, 3, '↩️ Send it back with no note');
 
@@ -489,7 +490,7 @@ describe('with a project on disk', () => {
         const plan = livePlan();
         const { ctx, sent } = fakeCtx();
 
-        const pending = relayModal(plan, '42', ctx, cwd, 'mid-turn');
+        const pending = relayModal(plan, asker(ctx));
         await tap(sent, 2, NOTE_ROW);
         await tap(sent, 3, '◀️ Back to the choices');
         await vi.waitFor(() => expect(sent).toHaveLength(4), { timeout: 3000 });
@@ -507,7 +508,7 @@ describe('with a project on disk', () => {
         const plan = livePlan();
         const { ctx, sent } = fakeCtx();
 
-        const pending = relayModal(plan, '42', ctx, cwd, 'mid-turn');
+        const pending = relayModal(plan, asker(ctx));
         await tap(sent, 2, NOTE_ROW);
         await vi.waitFor(() => expect(sent).toHaveLength(3), { timeout: 3000 });
         plan.close();
@@ -521,7 +522,7 @@ describe('with a project on disk', () => {
         const plan = livePlan();
         const { ctx, sent } = fakeCtx();
 
-        const pending = relayModal(plan, '42', ctx, cwd, 'mid-turn');
+        const pending = relayModal(plan, asker(ctx));
         await say(sent, 2, 'use a flag');
 
         expect(await pending).toMatchObject({ kind: 'answered', label: 'typed “use a flag”' });
