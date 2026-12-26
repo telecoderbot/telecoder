@@ -176,9 +176,10 @@ along with that tool's result, and the reply you get is the turn's own. The noti
 reads *📨 Passed to Claude, in the turn that was running.* and stays under your message. A
 turn that runs no further tool leaves the message queued, and it goes as the next prompt.
 
-A voice note, a file, a slash command and a `!` line wait for the turn's end, and so does
-everything behind one of them, so messages never overtake each other. On a bot with guests,
-only the person whose turn it is, and the admins, can add to a running turn.
+A voice note, a file, a slash command, a `!` line and a text of more than about 10,000
+characters wait for the turn's end, and so does everything behind one of them, so messages
+never overtake each other. On a bot with guests, only the person whose turn it is, and the
+admins, can add to a running turn.
 
 Until Claude has the message, the notice has these buttons:
 

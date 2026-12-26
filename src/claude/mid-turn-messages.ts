@@ -61,6 +61,17 @@ export function midTurnNote(messages: string[]): string {
 }
 
 /**
+ * What Claude Code lets a hook add. Of anything longer Claude is shown the start,
+ * and the name of a file with all of it, which it may or may not read.
+ */
+const NOTE_MAX_CHARS = 10_000;
+
+/** Whether Claude gets all of it when these go with the result of one tool call. */
+export function fitsNextStep(messages: string[]): boolean {
+  return midTurnNote(messages).length <= NOTE_MAX_CHARS;
+}
+
+/**
  * The PostToolUse hook's answer when messages are waiting, or null. The
  * property order matters: the hook's shell wrapper prints an answer that
  * opens with `{"hookSpecificOutput"` and nothing else (pty-spawn-config.ts).

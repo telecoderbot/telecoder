@@ -115,7 +115,7 @@ import { hasSelfStartedTurn, whenRepliesSent } from '../../claude/monitor-relay.
 import { cancelRequest, clearQueue, isProcessing } from '../../claude/request-queue.js';
 import { cancelSecretRequest } from '../../claude/secret-request.js';
 import { stopTypedAnswers } from '../../claude/typed-answer.js';
-import { setMidTurnSource, stepState, type ToolStep } from '../../claude/mid-turn-messages.js';
+import { fitsNextStep, setMidTurnSource, stepState, type ToolStep } from '../../claude/mid-turn-messages.js';
 import { turnWithClaude } from '../../claude/sent-turn.js';
 import { getPtyProvider } from '../../providers/claude-provider.js';
 import { hasGuestUsers, isAdmin } from '../../utils/admins.js';
@@ -899,7 +899,8 @@ function sendAndLog(item: InboxItem): void {
  * Plain text only. A voice note or a file has work ahead of it that the
  * handlers do, a slash command or a `!` line is something typed at Claude
  * Code and not said to Claude, and a reply to one of the bot's own prompts
- * is an answer to that prompt. Each of those goes when its turn comes.
+ * is an answer to that prompt. Each of those goes when its turn comes, and so
+ * does a text too long to get there whole.
  */
 function midTurnText(entry: QueuedMessage): string | null {
   if (!entry.forClaude || entry.takenBack || entry.parked || entry.diverting || entry.steering || entry.handedOver) return null;
@@ -910,7 +911,7 @@ function midTurnText(entry: QueuedMessage): string | null {
   if (!text || /^[/!]/.test(text)) return null;
   const replyTo = msg.reply_to_message;
   if (replyTo?.from?.is_bot && forceReplyFlow(entry.chatId, replyTo.message_id) !== undefined) return null;
-  return text;
+  return fitsNextStep([text]) ? text : null;
 }
 
 /**
@@ -918,7 +919,8 @@ function midTurnText(entry: QueuedMessage): string | null {
  * with the result of `step`, in the order they came. The line is not jumped: the
  * first message that has to wait for the turn's end keeps everything behind it
  * waiting too, a bot command included, since `/clear` then "now do X" means
- * something else with the order reversed.
+ * something else with the order reversed. What doesn't fit with those ahead of it
+ * goes with the next result.
  *
  * `startedBy` is whoever's turn is running. On a bot with guests the turn's
  * tool calls are judged as that person's (the permission gate, auto-approve),
@@ -929,7 +931,7 @@ function takeForNextStep(sessionKey: string, startedBy: number | undefined, step
   for (const entry of queued.values()) {
     if (entry.sessionKey !== sessionKey || entry.takenBack || entry.parked || reachedClaude(entry)) continue;
     const text = midTurnText(entry);
-    if (text === null) break;
+    if (text === null || !fitsNextStep([...going.map((one) => one.text), text])) break;
     if (hasGuestUsers() && entry.senderId !== startedBy && !isAdmin(entry.senderId)) break;
     going.push({ entry, text });
   }

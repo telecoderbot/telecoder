@@ -31,8 +31,7 @@ export default {
 
     const long = await send('Run this with the Bash tool in the foreground, with a timeout of 120000, and then reply with only FINISHED: ' +
       'python3 -c "import time; time.sleep(90)"');
-    await user.waitFor((m) => /Bash/.test(m.text), { after: long.id, what: 'the command to start', timeout: 60_000 });
-    await wait(3_000);
+    await user.waitFor((m) => /Running/.test(m.text), { after: long.id, what: 'the command to start', timeout: 60_000 });
     const steer = await send(`/steer ${say('BADGER')}`);
     await send(say('PLOVER'));
     await expectReplies(steer, 'BADGER', 'PLOVER');

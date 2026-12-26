@@ -92,6 +92,9 @@ reasoning — the commit bodies are the long form, this is the index.
   had set aside, or one that waited out a restart, went into the collection. The text
   of a `/steer` could be taken for the secret Claude had asked for, and so could
   what you sent right behind a `/cancel`.
+- **A very long message sent while Claude works arrives whole.** Of more than about
+  10,000 characters Claude was only shown the start, though the notice said that the
+  message was passed on. It now goes once the turn is over.
 - **`/steer` and `/refocus` keep their place.** A message sent right behind a `/steer`
   could go to Claude first, or be dropped along with what the `/steer` replaced. One
   sent while a `/refocus` or a `/spinoff` was compacting went ahead of its task.

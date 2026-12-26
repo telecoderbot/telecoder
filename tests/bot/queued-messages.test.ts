@@ -2421,6 +2421,34 @@ describe("a message Claude can read at its next step", () => {
     expect(midTurnNote(['one', 'two'])).toContain('The user sent new messages while you were working:\n\none\n\ntwo');
   });
 
+  it('waits for the end of the turn when Claude would only be shown the start of it', async () => {
+    send('first');
+    await advance();
+    const long = 'a line of a long paste\n'.repeat(450);
+    const id = send(long);
+    send('and what do you make of it?');
+    await advance();
+
+    expect(acksFor(id).map((c) => c.payload.text)).toEqual(['⏳ Queued behind the running turn.']);
+    expect(hook()).toBeNull();
+    turns.get('first')!.release();
+    await advance();
+    expect(started).toEqual(['first', long]);
+  });
+
+  it('goes with the next tool when it does not fit with the one ahead of it', async () => {
+    send('first');
+    await advance();
+    const [one, two] = ['a'.repeat(4_000), 'b'.repeat(7_000)];
+    send(one);
+    send(two);
+    await advance();
+
+    expect(handedOver(hook())).toBe(midTurnNote([one]));
+    expect(handedOver(hook())).toBe(midTurnNote([two]));
+    expect(hook()).toBeNull();
+  });
+
   it('is not handed to a subagent, whose tool calls are not the conversation', async () => {
     send('first');
     await advance();
