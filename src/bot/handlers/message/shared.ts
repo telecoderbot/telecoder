@@ -1,17 +1,12 @@
 /**
- * Helpers shared by every message-handling entry point.
- *
- * These sit below the domain modules rather than inside any one of them:
- * `handleMessage`, the ForceReply handlers and the turn runner all need
- * them, so putting them in a domain module would make the other two import
- * across domains for a two-line helper.
+ * Helpers shared by every message-handling entry point: `handleMessage`, the
+ * ForceReply handlers, and the voice, upload and button handlers.
  */
 
 import { Context } from 'grammy';
 import * as path from 'path';
 import { config } from '../../../config.js';
 import { sessionManager } from '../../../claude/session-manager.js';
-import { queueRequest } from '../../../claude/request-queue.js';
 import { summarizeTopicWithHaiku } from '../../../claude/auto-topic-haiku.js';
 import { recapTurns, requestRecap } from '../../../claude/prompt-recap.js';
 import { readLastAiTitle } from '../../../claude/session-jsonl.js';
@@ -20,11 +15,6 @@ import { userPreferences } from '../../../providers/user-preferences.js';
 import { parseSessionKey } from '../../../utils/session-key.js';
 import { getSessionTopic, setSessionTopic } from '../command.handler.js';
 import { getMsSinceTopicSet } from '../command/topic-store.js';
-import { turnErrorReply } from '../../../claude/claude-auth.js';
-import { unansweredDialogNotice } from '../../../claude/dialog-left-open.js';
-import { isUndelivered } from '../../../claude/undelivered.js';
-import { itemOf, noteOn } from '../../inbox.js';
-import { resendKeyboard, type Resendable } from '../resend.js';
 
 export { requireSession } from '../session-guard.js';
 
@@ -97,52 +87,5 @@ function fireRecap(sessionKey: string, userMessage: string): void {
     });
   } catch (err) {
     console.debug('[Recap] Could not start:', err instanceof Error ? err.message : err);
-  }
-}
-
-/**
- * Queue a turn and turn any failure into a user-facing error.
- *
- * "Queue cleared" is the normal signal that a newer message superseded this
- * one, so it exits quietly. Anything else is logged as well as reported —
- * three of the four call sites this replaces only replied to the chat, which
- * left failures in the suggestion-tap and throttle-retry paths
- * invisible from the server side.
- *
- * A failure that left the prompt undelivered (claude/undelivered.ts) gets
- * ↩️ Send it again under its reply, which sends `resend`: the message itself
- * unless the turn is an upload's.
- */
-export async function runQueuedTurn(
-  ctx: Context,
-  sessionKey: string,
-  message: string,
-  label: string,
-  run: () => Promise<void>,
-  resend: Resendable = { prompt: message },
-): Promise<void> {
-  const offer = (error: unknown) => isUndelivered(error)
-    ? { reply_markup: resendKeyboard(sessionKey, resend, ctx.from?.id) }
-    : undefined;
-  try {
-    await queueRequest(sessionKey, message, () => {
-      // From here the turn is what's left of it, and it no longer waits for one.
-      noteOn(itemOf(ctx.update), { started: true });
-      return run();
-    });
-  } catch (error) {
-    if ((error as Error).message === 'Queue cleared') return;
-    // A dialog nobody answered is a pause, and the dialog's own message says
-    // so. An `❌ Error` beside it read as if something had broken.
-    const unanswered = unansweredDialogNotice(error);
-    if (unanswered) {
-      console.warn(`[${label}] ${sessionKey}: stopped waiting on a dialog nobody answered`);
-      if (unanswered.reply) await ctx.reply(unanswered.reply, offer(error));
-      return;
-    }
-    console.error(`[${label}] Turn failed:`, error);
-    // An auth failure gets a reply saying how to sign in rather than the
-    // CLI's own "Please run /login", which nobody can do from a phone.
-    await ctx.reply(turnErrorReply(error), offer(error));
   }
 }

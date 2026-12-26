@@ -52,20 +52,6 @@ export interface AgentResponse {
   nextPromptSuggestion?: string;
 }
 
-export interface ImageAttachment {
-  /** Base64-encoded image data (no data URL prefix) */
-  data: string;
-  /** MIME type, e.g. "image/jpeg", "image/png" */
-  mediaType: string;
-  /**
-   * Where the caller already wrote this image, when it saved one before
-   * sending. The pty provider attaches an image by naming its path in the prompt, so a
-   * caller that supplies the path it already named saves the provider from
-   * staging a second copy — which claude would attach a second time.
-   */
-  path?: string;
-}
-
 export interface ToolResultEvent {
   toolUseId: string;
   /** Tool name (e.g. "Bash", "Read") if known from the matching tool_use block. */
@@ -123,8 +109,6 @@ export interface AgentOptions {
   model?: string;
   /** Telegram context passed through for MCP tools (Claude provider only) */
   telegramCtx?: unknown;
-  /** Optional image attachments to send as multimodal vision input */
-  images?: ImageAttachment[];
   /**
    * The executable the pty spawns in place of `claude`. The CCR provider
    * points it at a wrapper script that exports ANTHROPIC_BASE_URL /

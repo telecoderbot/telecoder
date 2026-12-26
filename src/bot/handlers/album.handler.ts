@@ -4,15 +4,14 @@ import { config } from '../../config.js';
 import { isDuplicate, markProcessed } from '../../telegram/deduplication.js';
 import { isStaleMessage } from '../middleware/stale-filter.js';
 import { albumParts } from '../middleware/album-collector.js';
+import { startTurn } from '../turns.js';
 import { sanitizeError } from '../../utils/sanitize.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
 import { ensureUploadsDir } from '../../utils/uploads-dir.js';
 import { requireSession } from './session-guard.js';
 import { exceedsDownloadLimit, TELEGRAM_DOWNLOAD_LIMIT_MB } from './media-fallback.js';
 import {
-  imageAttachment,
   pickLargestPhoto,
-  runUploadTurn,
   saveDocument,
   saveImageDocument,
   savePhoto,
@@ -140,9 +139,9 @@ export async function handleAlbum(ctx: Context): Promise<void> {
 
   // The collector moved the album's caption onto the message it handed on.
   const caption = message.caption?.trim() || undefined;
-  const images = files.filter(isSaved).filter((f) => f.kind === 'image').map((f) => imageAttachment(f.path));
+  const imagePaths = files.filter(isSaved).filter((f) => f.kind === 'image').map((f) => f.path);
   // The leading message's caption is the album's, so it isn't repeated per file.
   const listed = files.map((f) => (isSaved(f) && f.caption === caption ? { ...f, caption: undefined } : f));
 
-  await runUploadTurn(ctx, sessionKey, albumPrompt(listed, caption), images.length > 0 ? images : undefined);
+  await startTurn(ctx, sessionKey, { prompt: albumPrompt(listed, caption), label: 'Upload', imagePaths });
 }

@@ -3,11 +3,11 @@
  * surface of the message-handling domain.
  *
  * `handleMessage` decides what a message *is* — a reply to a ForceReply
- * prompt, a pending branch to offer, or a prompt for the agent — and hands off to the module that owns that flow. The domains
- * live in `./message/`:
+ * prompt, a pending branch to offer, or a prompt for the agent — and hands off
+ * to the module that owns that flow. A prompt goes to `../turns.ts`. The rest
+ * lives in `./message/`:
  *
- *   shared.ts      helpers every entry point needs (session, topic, queueing)
- *   turn-runner.ts running a prompt through a provider; all turn entry points
+ *   shared.ts      helpers every entry point needs (session, topic)
  *   turn-notify.ts what gets posted after a turn: catch-up relay + notices
  *   replies.ts     the ForceReply answer handlers
  *
@@ -22,14 +22,12 @@ import { isClaudeCommand, nativeCommandIn, stripCommandBotMention } from '../../
 import { offerPendingBranchIfAny } from './branch.handler.js';
 import { offerCommandFix } from './command-fallback.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
-import { fireAutoTopic, requireSession, runQueuedTurn } from './message/shared.js';
-import { runTurn } from './message/turn-runner.js';
+import { fireAutoTopic, requireSession } from './message/shared.js';
 import { handleDirReply } from './message/replies.js';
 import { repliedForceReplyFlow } from '../../telegram/force-reply-tracker.js';
+import { startTurn } from '../turns.js';
 
 export { closeTurn, relayCatchUpIfMissed } from './message/turn-notify.js';
-export { runQueuedTurn } from './message/shared.js';
-export { dispatchPromptFromCallback } from './message/turn-runner.js';
 
 export async function handleMessage(ctx: Context): Promise<void> {
   const rawText = ctx.message?.text;
@@ -132,9 +130,5 @@ async function deliver(ctx: Context, text: string, native: boolean): Promise<voi
   if (!await requireSession(ctx, sessionKey)) return;
 
   fireAutoTopic(ctx, sessionKey, text);
-
-  // Queue the request - process one at a time per session
-  await runQueuedTurn(ctx, sessionKey, text, 'Message', () =>
-    runTurn(ctx, sessionKey, text),
-  );
+  await startTurn(ctx, sessionKey, { prompt: text, label: 'Message' });
 }

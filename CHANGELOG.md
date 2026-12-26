@@ -46,6 +46,9 @@ reasoning — the commit bodies are the long form, this is the index.
 - **A permission prompt or a poll closes when Claude stops waiting for it**, as a
   question did already. It used to stay open after `/cancel`, with buttons that
   did nothing.
+- **A turn started by an upload looks like any other.** While Claude worked on a
+  photo, an album or a file, the live message didn't name the tool it was running,
+  and the reply came without a 💡 suggestion.
 
 ### Fixed
 

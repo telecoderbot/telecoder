@@ -289,7 +289,7 @@ export function buildMcpToolsSystemPromptNote(): string {
  * has no setting that drops them, and typing the prompt in rather than pasting
  * it is no way out either: the editor treats any single burst over 800
  * characters as a paste all the same, and only a paste turns an image path
- * into an attachment, which stage-images.ts relies on. So the model is told
+ * into an attachment, which is how an upload reaches it. So the model is told
  * what the tags mean here instead. Text fetched from the web or quoted from
  * someone else keeps the caution the tags exist to give it.
  */

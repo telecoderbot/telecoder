@@ -15,20 +15,17 @@ const ran = vi.hoisted(() => [] as string[]);
 let deleteFails = false;
 
 vi.mock('../../src/claude/memory-guard.js', () => ({ guardSpawn: vi.fn(async () => guard.outcome) }));
-vi.mock('../../src/bot/handlers/message/shared.js', () => ({
-  fireAutoTopic: vi.fn(),
-  requireSession: vi.fn(async () => true),
-  runQueuedTurn: vi.fn(async (_ctx: unknown, _key: string, _text: string, _label: string, run: () => Promise<void>) => run()),
+vi.mock('../../src/bot/handlers/session-guard.js', () => ({ requireSession: vi.fn(async () => true) }));
+vi.mock('../../src/providers/provider-router.js', () => ({
+  sendToAgent: vi.fn(async (_key: string, prompt: string) => { ran.push(prompt); return { text: 'Done.', toolsUsed: [] }; }),
 }));
-vi.mock('../../src/telegram/streaming-turn.js', () => ({
-  progressCallbacks: () => ({}),
-  toolCallbacks: () => ({}),
-  withStreamingTurn: vi.fn(async (_ctx: unknown, _key: string, text: string) => { ran.push(text); }),
+vi.mock('../../src/telegram/message-sender.js', () => ({
+  messageSender: { startStreaming: async () => {}, finishStreaming: async () => {}, cancelStreaming: async () => {}, sendCompletionNotification: async () => {} },
 }));
+vi.mock('../../src/bot/handlers/message/turn-notify.js', () => ({ relayCatchUpIfMissed: async () => {}, closeTurn: async () => {} }));
 vi.mock('../../src/utils/admins.js', () => ({ getAdminIds: () => [1] }));
 
-const { runTurn } = await import('../../src/bot/handlers/message/turn-runner.js');
-const { runUploadTurn, imageAttachment } = await import('../../src/bot/handlers/photo.handler.js');
+const { startTurn } = await import('../../src/bot/turns.js');
 const { handleResendCallback, resendKeyboard, clearKeptMessages, RESEND_LABEL } = await import('../../src/bot/handlers/resend.js');
 
 const CHAT = -100123;
@@ -46,6 +43,7 @@ interface Fake {
 function fake(fromId: number, data?: string, noticeText = '🧠 Dropped.'): Fake {
   const f: Fake = { replies: [], answers: [], edits: [], markupCleared: 0, deleted: 0 } as unknown as Fake;
   f.ctx = {
+    update: { update_id: 1 },
     chat: { id: CHAT, type: 'supergroup' },
     from: { id: fromId },
     ...(data ? { callbackQuery: { data, message: { message_id: 9, text: noticeText } } } : {}),
@@ -61,10 +59,10 @@ function fake(fromId: number, data?: string, noticeText = '🧠 Dropped.'): Fake
   return f;
 }
 
-/** Drop `text` for user `from` and return the button's callback data. */
-async function drop(text: string, from = 7): Promise<string> {
+/** Drop `prompt` for user `from` and return the button's callback data. */
+async function drop(prompt: string, from = 7, imagePaths?: string[]): Promise<string> {
   const f = fake(from);
-  await runTurn(f.ctx, KEY, text);
+  await startTurn(f.ctx, KEY, { prompt, label: 'Message', imagePaths });
   const button = f.replies[0].markup!.inline_keyboard[0][0];
   expect(button.text).toBe(RESEND_LABEL);
   return button.callback_data;
@@ -143,29 +141,22 @@ describe('resending a dropped message', () => {
     expect(tap.markupCleared).toBe(1);
   });
 
-  it('sends an upload again as its note, with its images read back from the uploads folder', async () => {
+  it('sends an upload again as its note, for as long as its images are in the uploads folder', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telecoder-resend-'));
     const png = path.join(dir, 'photo.png');
-    // A 1x1 PNG.
-    fs.writeFileSync(png, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64'));
+    fs.writeFileSync(png, 'an image');
+    const note = `User sent an image.\nSaved at: ${png}`;
     try {
-      const f = fake(7);
-      await runUploadTurn(f.ctx, KEY, 'User sent an image.', [imageAttachment(png)]);
-      const data = f.replies[0].markup!.inline_keyboard[0][0].callback_data;
-
+      const [first, second] = [await drop(note, 7, [png]), await drop(note, 7, [png])];
       guard.outcome = { proceed: true, message: '' };
-      await handleResendCallback(fake(7, data).ctx);
-      expect(ran).toEqual(['User sent an image.']);
+      await handleResendCallback(fake(7, first).ctx);
+      expect(ran).toEqual([note]);
 
       // Gone from the folder by the time of the tap: say so rather than send it without them.
-      guard.outcome = { proceed: false, message: '🧠 Dropped.' };
-      const g = fake(7);
-      await runUploadTurn(g.ctx, KEY, 'User sent an image.', [imageAttachment(png)]);
       fs.rmSync(png);
-      guard.outcome = { proceed: true, message: '' };
-      const tap = fake(7, g.replies[0].markup!.inline_keyboard[0][0].callback_data);
+      const tap = fake(7, second);
       await handleResendCallback(tap.ctx);
-      expect(ran).toEqual(['User sent an image.']);
+      expect(ran).toEqual([note]);
       expect(tap.replies[0].text).toContain('gone from the uploads folder');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

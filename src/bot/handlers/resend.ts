@@ -7,24 +7,24 @@
  * in (claude's input box didn't take it, never appeared, or an earlier turn
  * was still running; see claude/undelivered.ts). Retyping it from a phone is
  * the chore this button saves: what went to Claude is kept (kept-buttons.ts),
- * and a tap sends it down the path it came by. That includes the guard, so a
- * machine still short of memory asks again, now with someone there to answer.
+ * and a tap sends it again (turns.ts). That includes the guard, so a machine
+ * still short of memory asks again, now with someone there to answer.
  * The guard's notice is deleted on the tap, since it has nothing left to say; an
  * error stays, marked as sent again.
  *
- * An upload is kept as the note it became plus the paths of its images, which
- * stay in the project's uploads folder: a tap re-reads them rather than this
- * holding their bytes for a day.
+ * An upload is kept as the note it became, which names its files by their path
+ * in the project's uploads folder.
  *
  * Kept a day: a chat nobody answered for ten minutes may be back hours later.
  */
 
+import * as fs from 'fs';
 import type { Context } from 'grammy';
 import { z } from 'zod';
 import { getAdminIds } from '../../utils/admins.js';
 import { keptButtons } from '../../utils/kept-buttons.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
-import type { ImageAttachment } from '../../providers/types.js';
+import { requireSession } from './session-guard.js';
 
 const PREFIX = 'rsd:';
 export const RESEND_LABEL = '↩️ Send it again';
@@ -32,13 +32,11 @@ export const RESEND_LABEL = '↩️ Send it again';
 const resendableSchema = z.object({
   /** The text that goes to Claude: a typed message, a transcript, or the note an upload became. */
   prompt: z.string(),
-  /** An upload's turn: the note goes with its images, without the typed path's extras. */
-  upload: z.boolean().optional(),
-  /** Where an upload's images were saved, attached again on a resend. */
+  /** Where an upload's images were saved. A resend needs them there still. */
   imagePaths: z.array(z.string()).optional(),
 });
 
-/** What a resend sends, and down which path. */
+/** What a resend sends. */
 export type Resendable = z.infer<typeof resendableSchema>;
 
 const keptSchema = resendableSchema.extend({
@@ -92,31 +90,21 @@ export async function handleResendCallback(ctx: Context): Promise<void> {
     return;
   }
   kept.drop(id);
-  const { sessionKey, prompt } = entry;
+  const { sessionKey, prompt, imagePaths } = entry;
 
   await ctx.answerCallbackQuery({ text: 'Sending…' }).catch(() => {});
   // Either way the button goes with it, so the message can't go twice.
   const deleted = entry.deleteNotice === true && await ctx.deleteMessage().then(() => true, () => false);
   if (!deleted) await markSentAgain(ctx);
 
-  // Lazy: the turn runner and the upload path import this file.
-  const { requireSession, runQueuedTurn } = await import('./message/shared.js');
   if (!await requireSession(ctx, sessionKey)) return;
-
-  if (entry.upload) {
-    const { imageAttachment, runUploadTurn } = await import('./photo.handler.js');
-    let images: ImageAttachment[] | undefined;
-    try {
-      images = entry.imagePaths?.map(imageAttachment);
-    } catch {
-      await ctx.reply('❌ The files that message carried are gone from the uploads folder, so it can\'t be sent again. Send them again by hand.');
-      return;
-    }
-    await runUploadTurn(ctx, sessionKey, prompt, images?.length ? images : undefined);
+  if (imagePaths?.some((file) => !fs.existsSync(file))) {
+    await ctx.reply('❌ The files that message carried are gone from the uploads folder, so it can\'t be sent again. Send them again by hand.');
     return;
   }
-  const { runTurn } = await import('./message/turn-runner.js');
-  await runQueuedTurn(ctx, sessionKey, prompt, 'Resend', () => runTurn(ctx, sessionKey, prompt));
+  // Lazy: turns.ts puts this button under what it couldn't deliver.
+  const { startTurn } = await import('../turns.js');
+  await startTurn(ctx, sessionKey, { prompt, label: 'Resend', imagePaths });
 }
 
 async function markSentAgain(ctx: Context): Promise<void> {

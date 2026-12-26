@@ -2,24 +2,17 @@ import { Context } from 'grammy';
 import * as fs from 'fs';
 import * as path from 'path';
 import { config } from '../../config.js';
-import { sendToAgent } from '../../providers/provider-router.js';
 import { sessionManager } from '../../claude/session-manager.js';
-import { messageSender } from '../../telegram/message-sender.js';
-import { closeTurn, relayCatchUpIfMissed } from './message/turn-notify.js';
 import { isDuplicate, markProcessed } from '../../telegram/deduplication.js';
 import { isStaleMessage } from '../middleware/stale-filter.js';
-import { runQueuedTurn } from './message/shared.js';
-import { guardTurn } from './message/turn-runner.js';
-import type { Resendable } from './resend.js';
+import { startTurn } from '../turns.js';
 import { downloadFileSecure, getTelegramFileUrl } from '../../utils/download.js';
 import { telegramProxyUrl } from '../../telegram/client-options.js';
 import { sanitizeError } from '../../utils/sanitize.js';
 import { isValidImageFile, getFileType } from '../../utils/file-type.js';
 import { type Document, type PhotoSize } from 'grammy/types';
-import type { ImageAttachment } from '../../providers/types.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
 import { requireSession } from './session-guard.js';
-import { progressCallbacks, withStreamingTurn } from '../../telegram/streaming-turn.js';
 import { ensureUploadsDir } from '../../utils/uploads-dir.js';
 
 function sanitizeFileName(name: string): string {
@@ -46,18 +39,11 @@ async function downloadTelegramFile(ctx: Context, fileId: string, destPath: stri
   return file.file_path;
 }
 
-function getMediaType(filePath: string): string {
-  const ext = path.extname(filePath).toLowerCase();
-  const mimeTypes: Record<string, string> = {
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.png': 'image/png',
-    '.gif': 'image/gif',
-    '.webp': 'image/webp',
-  };
-  return mimeTypes[ext] || 'image/jpeg';
-}
-
+/**
+ * Send a saved image to Claude. Its path is all the prompt needs to carry:
+ * Claude Code attaches an image it finds the path of in a pasted prompt, once
+ * per file, so naming it is how the model gets to see it.
+ */
 async function handleSavedImage(
   ctx: Context,
   savedPath: string,
@@ -79,51 +65,7 @@ async function handleSavedImage(
     'If the caption includes a question or request, answer it. Otherwise, describe what you see and ask if they want any analysis or edits.',
   ];
 
-  const agentPrompt = noteLines.join('\n');
-  await runUploadTurn(ctx, sessionKey, agentPrompt, [imageAttachment(savedPath)]);
-}
-
-/** A saved image as vision input for the turn. */
-export function imageAttachment(savedPath: string): ImageAttachment {
-  // Read image as base64 for multimodal vision input
-  const data = fs.readFileSync(savedPath).toString('base64');
-  // savedPath is what the prompt names in "Saved at:", and naming it is
-  // what makes claude attach it — so hand the provider that same
-  // path rather than letting it stage a duplicate copy of the same picture.
-  return { data, mediaType: getMediaType(savedPath), path: savedPath };
-}
-
-/**
- * Send the note an upload became to Claude as a turn, behind any turn already
- * running. The memory guard and the error replies are the typed path's, so a
- * dropped or undelivered upload gets ↩️ Send it again with its images.
- */
-export async function runUploadTurn(
-  ctx: Context,
-  sessionKey: string,
-  agentPrompt: string,
-  images?: ImageAttachment[],
-): Promise<void> {
-  const imagePaths = images?.flatMap((image) => (image.path ? [image.path] : []));
-  const resend: Resendable = { prompt: agentPrompt, upload: true, ...(imagePaths?.length ? { imagePaths } : {}) };
-  await runQueuedTurn(ctx, sessionKey, agentPrompt, 'Upload', async () => {
-    if (!await guardTurn(ctx, sessionKey, resend)) return;
-    const startTime = Date.now();
-
-    await withStreamingTurn(ctx, sessionKey, agentPrompt, async (abortController) => {
-      const response = await sendToAgent(sessionKey, agentPrompt, {
-        ...progressCallbacks(ctx),
-        abortController,
-        images,
-        telegramCtx: ctx,
-      });
-
-      await messageSender.finishStreaming(ctx, response.text);
-      await relayCatchUpIfMissed(ctx, sessionKey, response);
-      await messageSender.sendCompletionNotification(ctx, Date.now() - startTime);
-      await closeTurn(ctx, sessionKey, response, agentPrompt);
-    });
-  }, resend);
+  await startTurn(ctx, sessionKey, { prompt: noteLines.join('\n'), label: 'Upload', imagePaths: [savedPath] });
 }
 
 /** Drop a download that turned out not to be an image, and say so. */
@@ -303,8 +245,7 @@ export async function handleTextDocument(ctx: Context): Promise<void> {
       'Use the Read tool to read its contents. For PDFs use Read with `pages` for large files.',
       'If the caption asks a question, answer it based on the file. Otherwise summarize the contents and ask if they want a specific analysis.',
     ];
-    const agentPrompt = noteLines.join('\n');
-    await runUploadTurn(ctx, sessionKey, agentPrompt);
+    await startTurn(ctx, sessionKey, { prompt: noteLines.join('\n'), label: 'Upload' });
   } catch (error) {
     const errorMessage = sanitizeError(error);
     console.error('[Doc] Error:', errorMessage);

@@ -76,7 +76,6 @@ import {
   screenSignature,
   tailLines,
 } from './tui-state.js';
-import { stageImagesForPty } from './stage-images.js';
 import {
   blockingModal, dialogLeftOpen, relayDialog, type ModalPty, type RelayStage,
 } from './modal-relay.js';
@@ -943,7 +942,7 @@ export class PtyProvider implements Provider {
   async sendToAgent(sessionKey: string, message: string, options?: AgentOptions): Promise<AgentResponse> {
     // A provider switch or a cross-backend /resume may have queued a recap of
     // the conversation this fresh session continues.
-    const { prompt: promptToSend, tempPaths } = stageImagesForPty(withPendingCarryOver(sessionKey, message), options?.images);
+    const promptToSend = withPendingCarryOver(sessionKey, message);
 
     // Timestamp of the newest compaction already on disk before this turn.
     // Any compaction with a later timestamp afterward was produced by this turn
@@ -966,14 +965,6 @@ export class PtyProvider implements Provider {
         return { text: '🛑 Cancelled.', toolsUsed: [] };
       }
       throw err;
-    } finally {
-      // Best-effort cleanup of staged image temp files. Claude has already
-      // attached them by the time the turn ends; leaving them around would
-      // just accumulate cruft in /tmp. Usually empty — an upload the caller
-      // saved itself is never staged.
-      for (const p of tempPaths) {
-        try { fs.unlinkSync(p); } catch { /* already gone */ }
-      }
     }
     // Prefer the JSONL session log over screen scraping. A single turn can
     // emit multiple `●` text blocks separated by tool calls (e.g. "let me

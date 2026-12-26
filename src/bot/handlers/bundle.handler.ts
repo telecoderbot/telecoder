@@ -12,13 +12,13 @@ import { config } from '../../config.js';
 import { isDuplicate, markProcessed } from '../../telegram/deduplication.js';
 import { isStaleMessage } from '../middleware/stale-filter.js';
 import { bundleParts } from '../middleware/forward-collector.js';
+import { startTurn } from '../turns.js';
 import { sanitizeError } from '../../utils/sanitize.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
 import { ensureUploadsDir } from '../../utils/uploads-dir.js';
 import { requireSession } from './session-guard.js';
 import { fireAutoTopic } from './message/shared.js';
 import { saveAlbumPart } from './album.handler.js';
-import { imageAttachment, runUploadTurn } from './photo.handler.js';
 import { transcribeVoice } from './voice.handler.js';
 
 /** One message of the lot, as Claude reads it. */
@@ -212,12 +212,12 @@ export async function handleBundle(ctx: Context): Promise<void> {
     if (empty) return;
   }
 
-  const images = described.flatMap((d) => (d.image ? [imageAttachment(d.image)] : []));
+  const imagePaths = described.flatMap((d) => (d.image ? [d.image] : []));
   const files = described.filter((d) => d.file).length;
-  const prompt = bundlePrompt(described.map((d) => d.item), images.length, files);
+  const prompt = bundlePrompt(described.map((d) => d.item), imagePaths.length, files);
 
   const ownWords = described.filter((d) => !d.item.origin).flatMap((d) => d.item.lines).join('\n');
   fireAutoTopic(ctx, sessionKey, ownWords || prompt);
 
-  await runUploadTurn(ctx, sessionKey, prompt, images.length > 0 ? images : undefined);
+  await startTurn(ctx, sessionKey, { prompt, label: 'Upload', imagePaths });
 }

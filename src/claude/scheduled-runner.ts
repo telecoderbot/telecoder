@@ -1,11 +1,8 @@
-import type { Bot, Context } from 'grammy';
-import { sendToAgent } from '../providers/provider-router.js';
+import type { Bot } from 'grammy';
+import { startTurn } from '../bot/turns.js';
 import { sessionManager } from './session-manager.js';
 import { sessionHistory } from './session-history.js';
-import { queueRequest } from './request-queue.js';
 import { messageSender } from '../telegram/message-sender.js';
-import { progressCallbacks, toolCallbacks, withStreamingTurn } from '../telegram/streaming-turn.js';
-import { closeTurn, relayCatchUpIfMissed } from '../bot/handlers/message.handler.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { buildSyntheticCtx } from './synthetic-ctx.js';
 import { scheduler, type Schedule } from './scheduler.js';
@@ -62,43 +59,8 @@ async function fireSchedule(bot: Bot, schedule: Schedule): Promise<void> {
   const labelText = label ?? prompt.slice(0, 60);
   await messageSender.postScheduledFire(ctx, labelText, prompt);
 
-  // Enqueue through the same FIFO the user's own messages flow through.
-  // If a user turn is already running, the scheduled fire waits behind it
-  // instead of racing — same ordering guarantees `/btw`-bypassing commands
-  // get when they bypass the queue.
-  try {
-    await queueRequest(sessionKey, `[scheduled] ${prompt}`, async () => {
-      await runScheduledTurn(ctx, sessionKey, prompt);
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    try {
-      await bot.api.sendMessage(
-        chatId,
-        `⚠️ Scheduled fire failed: ${msg}`,
-        threadOpts,
-      );
-    } catch { /* ignore */ }
-    throw err instanceof Error ? err : new Error(msg);
-  }
-}
-
-async function runScheduledTurn(ctx: Context, sessionKey: string, prompt: string): Promise<void> {
-  const startTime = Date.now();
-
-  await withStreamingTurn(ctx, sessionKey, prompt, async (abortController) => {
-    const response = await sendToAgent(sessionKey, prompt, {
-      ...progressCallbacks(ctx),
-      ...toolCallbacks(ctx, sessionKey),
-      abortController,
-      telegramCtx: ctx,
-    });
-
-    await messageSender.finishStreaming(ctx, response.text);
-    await relayCatchUpIfMissed(ctx, sessionKey, response);
-    await messageSender.sendCompletionNotification(ctx, Date.now() - startTime);
-    // The short form: a schedule can fire every minute, and the whole block
-    // under each fire would outweigh the result it closes.
-    await closeTurn(ctx, sessionKey, response, prompt, { brief: true });
-  });
+  // Behind a turn that's running, as a message would be.
+  const failure = await startTurn(ctx, sessionKey, { prompt, label: 'Scheduled', scheduled: true });
+  // The chat has been told. The scheduler counts it.
+  if (failure) throw failure;
 }

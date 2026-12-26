@@ -13,8 +13,7 @@ import { telegramProxyUrl } from '../../telegram/client-options.js';
 import { sanitizeError, sanitizePath } from '../../utils/sanitize.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
 import { requireSession } from './session-guard.js';
-import { runQueuedTurn } from './message/shared.js';
-import { runTurn } from './message/turn-runner.js';
+import { startTurn } from '../turns.js';
 import { replyFeatureDisabled, replyVoiceNotSetUp } from './command/shared.js';
 
 export async function handleVoice(ctx: Context): Promise<void> {
@@ -97,7 +96,7 @@ export async function handleVoice(ctx: Context): Promise<void> {
     // The transcript goes to Claude as a typed message would: the memory
     // guard, the turn and the error replies are the text path's, and a resend
     // sends the transcript without transcribing again.
-    await runQueuedTurn(ctx, sessionKey, transcript, 'Voice', () => runTurn(ctx, sessionKey, transcript));
+    await startTurn(ctx, sessionKey, { prompt: transcript, label: 'Voice' });
   } catch (error) {
     const errorMessage = sanitizeError(error);
     console.error('[Voice] Error:', errorMessage);

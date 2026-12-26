@@ -19,6 +19,8 @@ import { sessionManager } from '../../claude/session-manager.js';
 import { EntityText } from '../../telegram/entities.js';
 import { editCallbackMessage, replyFormatted } from '../../telegram/send.js';
 import { buildSuggestionCardText } from '../../telegram/prompt-suggestion.js';
+import { startTurn } from '../turns.js';
+import { fireAutoTopic } from './message/shared.js';
 
 export async function handleSuggestionTapCallback(ctx: Context): Promise<void> {
   const data = ctx.callbackQuery?.data;
@@ -73,10 +75,6 @@ export async function handleSuggestionTapCallback(ctx: Context): Promise<void> {
     }
   }
 
-  // Dispatch through the normal pipeline. Lazy import avoids a circular
-  // import between this file and message.handler.ts.
-  const { dispatchPromptFromCallback, runQueuedTurn } = await import('./message.handler.js');
-  await runQueuedTurn(ctx, sessionKey, entry.text, 'Suggestion', () =>
-    dispatchPromptFromCallback(ctx, sessionKey, entry.text),
-  );
+  fireAutoTopic(ctx, sessionKey, entry.text);
+  await startTurn(ctx, sessionKey, { prompt: entry.text, label: 'Suggestion' });
 }
