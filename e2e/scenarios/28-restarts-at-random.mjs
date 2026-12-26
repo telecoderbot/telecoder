@@ -1,6 +1,7 @@
 // Messages keep coming while the bot crashes and restarts at moments nobody
 // picked. Whatever those were, Claude gets each message once and in the order they
-// were sent, and the chat gets everything Claude said once.
+// were sent, and the chat gets everything Claude said once. Only what a bot was
+// sending as it crashed may be there twice (lib/crash-on-demand.mjs).
 //
 // One sent while a permission question is open is the answer to that question, so
 // it goes ahead of those in line, and the command it was about doesn't run. And a
@@ -128,13 +129,17 @@ export default {
     const got = received(claude);
     const refused = refusals(claude);
     const isAnswer = (m) => [...refused.values()].some((words) => words.includes(`Message ${m.i}:`));
-    const wasRefused = (m) => partsOf(claude, 'tool_use')
-      .some((call) => call.input?.command?.includes(`touch made-${m.i}`) && refused.has(call.id));
+    const callsFor = (m) => partsOf(claude, 'tool_use').filter((call) => new RegExp(`touch .*made-${m.i}\\b`).test(call.input?.command));
     let last = -1;
     for (const m of prompts) {
       const count = got.split(`Message ${m.i}:`).length - 1;
       if (count !== 1) problems.push(`Claude got message ${m.i} (${m.kind}) ${count} times`);
-      if (m.kind === 'asks' && !existsSync(path.join(sandbox, `made-${m.i}`)) && !wasRefused(m)) problems.push(`made-${m.i} isn't there, though it was allowed`);
+      if (m.kind === 'asks') {
+        // After a refusal or two Claude may not try the next one, which is up to Claude.
+        if (callsFor(m).length === 0) log(`⏺ Claude never tried the command of message ${m.i}`);
+        const allowed = callsFor(m).some((call) => !refused.has(call.id));
+        if (allowed && !existsSync(path.join(sandbox, `made-${m.i}`))) problems.push(`made-${m.i} isn't there, though it was allowed`);
+      }
       if (isAnswer(m)) {
         log(`⏺ message ${m.i} answered a permission question`);
         continue;
@@ -148,18 +153,38 @@ export default {
     const ids = user.messages().filter((m) => !m.out).map((m) => m.id);
     const now = [];
     for (let i = 0; i < ids.length; i += 100) now.push(...(await user.client.getMessages(user.peer, ids.slice(i, i + 100))).filter(Boolean));
-    const chat = now.map((m) => m.text).join('\n');
+    // For each message that a crash cut off as it was sent, one may be left that no bot knows of.
+    let cutOff = [...bot.logText().matchAll(/Crashed on demand while sending (\d+)/g)].reduce((sum, [, n]) => sum + Number(n), 0);
+    const leaveOut = (m) => {
+      if (!m || cutOff === 0) return false;
+      cutOff--;
+      now.splice(now.indexOf(m), 1);
+      log(`⏺ #${m.id} is left from a bot that crashed as it sent it`);
+      return true;
+    };
+    // A notice left behind has a later one next to it, which does say what happened.
+    const hasTwin = (m) => now.some((other) => other.id > m.id && /^📨/.test(other.text)
+      && m.replyToMessage && other.replyToMessage?.id === m.replyToMessage.id);
+    // "⏳ Other bots will not be affected" is /botrestart's.
+    for (const m of now.filter((one) => /(^|\n)⏳(?! Other)/.test(one.text))) {
+      if (/^⏳ Queued/.test(m.text) && !hasTwin(m) || !leaveOut(m)) problems.push(`Still in the chat: ${m.text.slice(0, 80)}`);
+    }
+
     const spoken = said(claude);
+    const inChat = (answer) => times(now.map((m) => m.text).join('\n'), answer);
+    const spareOf = (answer) => now.find((m) => times(m.text, answer) > 0 && now.some((other) => other.id > m.id && other.text === m.text));
+    // What a /btw is told before the first turn has begun.
+    let tooEarly = now.filter((m) => m.text.includes('No conversation to ask about yet')).length;
     for (const m of sent) {
-      const declined = m.kind === 'side' && chat.includes(`what is 5000 + ${m.answer - 5000}? Reply with only the number. · not asked`);
-      if (declined) log(`⏺ message ${m.i} couldn't be asked at a permission question`);
+      const declined = m.kind === 'side' && inChat(m.answer) === 0
+        && (now.some((one) => one.text.includes(`what is 5000 + ${m.answer - 5000}? Reply with only the number. · not asked`)) || tooEarly-- > 0);
+      if (declined) log(`⏺ message ${m.i} couldn't be asked: a permission question was open, or there was no conversation yet`);
       const expected = m.kind === 'side' ? (declined ? 0 : 1) : times(spoken, m.answer);
-      const count = times(chat, m.answer);
-      if (count !== expected) problems.push(`${m.answer}, the answer to message ${m.i} (${m.kind}), is in the chat ${count} times, and Claude gave it ${expected} times`);
+      while (inChat(m.answer) > expected && leaveOut(spareOf(m.answer)));
+      if (inChat(m.answer) !== expected) problems.push(`${m.answer}, the answer to message ${m.i} (${m.kind}), is in the chat ${inChat(m.answer)} times, and Claude gave it ${expected} times`);
       if (expected === 0 && !declined) log(`⏺ Claude never answered message ${m.i}`);
     }
     for (const m of now) {
-      if (/^⏳/.test(m.text)) problems.push(`Still in the chat: ${m.text.slice(0, 80)}`);
       if (/interrupted|❌|📨 Catch-up/i.test(m.text)) problems.push(`In the chat: ${m.text.slice(0, 80)}`);
     }
 
