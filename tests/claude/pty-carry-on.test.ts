@@ -5,8 +5,8 @@
  * again from its journal. That has to end in the one reply the turn has, with the
  * prompt typed once, wherever in the turn the restart or the crash came. The
  * provider is the real one here, at a stand-in for claude's terminal: an input
- * box that takes a paste, a clear and Enter, and a permission dialog that can
- * cover it, over a session log on disk.
+ * box that takes a paste, a clear and Enter, a permission dialog that can cover
+ * it, a /btw panel and a /tasks menu, over a session log on disk.
  */
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -44,6 +44,10 @@ const fake = vi.hoisted(() => {
     private cursor = 0;
     /** What the dialogs were answered. */
     answers: string[] = [];
+    /** What a /btw or /tasks has open, which takes every key until Esc closes it. */
+    open: 'btw' | 'tasks' | null = null;
+    /** The names it was given. */
+    names: string[] = [];
     meta: unknown;
     at: Pty | null = null;
     /** Called after something was typed, with the box and claude as that left them. */
@@ -65,10 +69,16 @@ const fake = vi.hoisted(() => {
     type(data: string): void {
       this.typed.push(data);
       const pasted = /^\x1b\[200~([^]*)\x1b\[201~$/.exec(data)?.[1];
+      const command = data === '\r' ? /^\/(btw|tasks|rename) ?(.*)/.exec(this.box) : null;
       if (this.asksFor !== null) this.pick(data);
+      else if (this.open) this.open = data === '\x1b' ? null : this.open;
       else if (pasted !== undefined) this.box += pasted;
       else if (data === '\x15') this.box = '';
-      else if (data === '\r' && this.box) {
+      else if (command) {
+        if (command[1] === 'rename') this.names.push(command[2]!);
+        else this.open = command[1] as 'btw' | 'tasks';
+        this.box = '';
+      } else if (data === '\r' && this.box) {
         this.prompts.push(this.box);
         this.working = true;
         this.onPrompt(this.box);
@@ -88,9 +98,12 @@ const fake = vi.hoisted(() => {
     }
 
     screen(): string {
-      const rows = this.asksFor === null
+      const rows = this.open === 'tasks'
+        ? ['● Earlier output', RULE, '  Background tasks', '  No tasks currently running', '', '  ↑/↓ to select · Enter to view · Esc to close']
+        : this.asksFor === null
         ? [
-          '● Earlier output', RULE, `❯ ${this.box}`, RULE,
+          '● Earlier output', ...(this.open === 'btw' ? ['', '  /btw which fruit?', '', '    ✻ Answering…', '', '  Esc to close', ''] : []),
+          RULE, `❯ ${this.box}`, RULE,
           `  ⏵⏵ auto mode on (shift+tab to cycle)${this.working ? ' · esc to interrupt' : ''}`,
         ]
         : [
@@ -609,6 +622,104 @@ describe('a turn with a dialog open in it when the bot restarts', () => {
     expect(tui.answers).toEqual(['touch a: Esc']);
     expect(tui.ended).toBe(false);
     expect(messages).toHaveLength(before);
+  });
+});
+
+describe("what the bot had open at claude's keyboard when it went down", () => {
+  /** A bot that has done a turn, with claude idle behind it. */
+  async function idle() {
+    const { first, tui } = await working();
+    finish(tui, reply('Done.'), over);
+    await vi.advanceTimersByTimeAsync(5_000);
+    disk = '{}';
+    tui.typed.length = 0;
+    return { first, tui };
+  }
+
+  /** The bot crashes right after `key` was typed. */
+  const crashOn = (tui: InstanceType<typeof fake.Tui>, first: Awaited<ReturnType<typeof bot>>, key: string) => {
+    tui.onTyped = (data) => { if (data === key) first.crash(); };
+  };
+
+  it('closes a /btw before the turn it was next to goes on, and asks nobody about it', async () => {
+    const { first, tui } = await working();
+    crashOn(tui, first, '\r');
+    void first.provider.askBtw(KEY, 'which fruit?');
+    await until(() => tui.open === 'btw');
+    tui.typed.length = 0;
+
+    const next = await bot();
+    await next.adopt();
+    expect(tui.open).toBeNull();
+    expect(tui.typed).toEqual([ESC]);
+    const response = next.run();
+    await vi.advanceTimersByTimeAsync(5_000);
+    finish(tui, reply('Done.'), over);
+
+    expect((await passTime(response)).text).toBe('Done.');
+    expect(messages).toEqual([]);
+    expect(tui.prompts).toEqual(['do it']);
+  });
+
+  it('closes a menu it had open, and goes on with the claude', async () => {
+    const { first, tui } = await idle();
+    crashOn(tui, first, '\r');
+    void first.provider.runOverlayCommand(KEY, '/tasks');
+    await until(() => tui.open === 'tasks');
+
+    const next = await bot();
+    await next.adopt();
+    expect(tui.open).toBeNull();
+    const response = next.run();
+    await until(() => tui.prompts.length === 2);
+    finish(tui, reply('Again.'), over);
+    expect((await passTime(response)).text).toBe('Again.');
+    expect(fake.tuis).toHaveLength(1);
+    expect(messages).toEqual([]);
+  });
+
+  it('takes a command it had only typed out of the box, ahead of the next prompt', async () => {
+    const { first, tui } = await idle();
+    crashOn(tui, first, pasteOf('/rename Fruit'));
+    void first.provider.renameSession(KEY, 'Fruit');
+    await until(() => tui.box !== '');
+
+    const next = await bot();
+    await next.adopt();
+    void next.run().catch(() => {});
+    await until(() => tui.prompts.length === 2);
+    expect(tui.prompts).toEqual(['do it', 'do it']);
+    expect(tui.names).toEqual([]);
+  });
+
+  it('lets a command that is under way end first when it is told to stop', async () => {
+    const { first, tui } = await idle();
+    const renamed = first.provider.renameSession(KEY, 'Fruit');
+    await vi.advanceTimersByTimeAsync(50);
+    await first.stop();
+    expect(await renamed).toBe('renamed');
+    expect(tui.names).toEqual(['Fruit']);
+    expect(tui.box).toBe('');
+  });
+
+  it('still gives claude the name the chat got during a turn', async () => {
+    const { first, tui } = await working();
+    expect(await first.provider.renameSession(KEY, 'Fruit')).toBe('held');
+    await first.stop();
+
+    const next = await bot();
+    await next.adopt();
+    const response = next.run();
+    finish(tui, reply('Done.'), over);
+    await passTime(response);
+    expect(tui.names).toEqual([]);
+
+    disk = '{}';
+    const last = await bot();
+    await last.adopt();
+    void last.run().catch(() => {});
+    await until(() => tui.prompts.length === 2);
+    expect(tui.names).toEqual(['Fruit']);
   });
 });
 

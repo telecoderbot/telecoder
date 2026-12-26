@@ -1,5 +1,5 @@
 import { claudesOutliveRestart, keepWithClaude, leaveClaudeHost, spawnPty, type Pty, type RunningClaude } from './pty-backend.js';
-import { KEPT_VERSION, launchFingerprint, type KeptSession } from './kept-session.js';
+import { KEPT_VERSION, launchFingerprint, type HeldRename, type KeptSession } from './kept-session.js';
 import headless from '@xterm/headless';
 import { watchData, watchRegister, watchUnregister } from './pty-watch.js';
 import * as fs from 'fs';
@@ -561,6 +561,8 @@ interface PtySession {
    * live prose doesn't read the screen and the end-of-turn check waits.
    */
   btwOpen: boolean;
+  /** A command of the bot's has its screen open over claude's, such as `/tasks`. */
+  overlayOpen: boolean;
 }
 
 interface RunningTurn {
@@ -605,6 +607,7 @@ function newSessionState() {
     appliedMode: null,
     typing: false,
     btwOpen: false,
+    overlayOpen: false,
   };
 }
 
@@ -635,7 +638,7 @@ export class PtyProvider implements Provider {
    * A `/rename` that `/topic` asked for while there was no input box free to
    * type it at, and the session it was meant for. See renameSession.
    */
-  private heldRenames = new Map<string, { command: string; claudeSessionId: string | undefined }>();
+  private heldRenames = new Map<string, HeldRename>();
   /**
    * Who has a chat's keyboard outside a turn: a `/btw` until its panel is
    * closed again, an overlay command (`/tasks`, `/cost`) or a rename until it
@@ -2522,13 +2525,14 @@ export class PtyProvider implements Provider {
    * prompt: the keyboard is the turn's while one runs, and a chat whose claude
    * was reaped for being idle has none to type at until a message starts one.
    * A name held for a session that has since been replaced (`/clear`, a
-   * resume) is dropped there, and so is one a restart of the bot came before.
+   * resume) is dropped there. A restart of the bot keeps it with the claude it
+   * is for, so one for a chat that has none is lost then.
    */
   async renameSession(sessionKey: string, name: string): Promise<'renamed' | 'held' | 'no-name'> {
     const command = renameCommand(name);
     if (!command) return 'no-name';
     const session = this.sessions.get(sessionKey);
-    const idle = session && !session.turn && !this.keyboardLocks.has(sessionKey)
+    const idle = session && !session.turn && !this.closing && !this.keyboardLocks.has(sessionKey)
       && this._hasInputBox(session) && !isGenerating(this._getScreenText(session));
     if (!session || !idle) {
       this.heldRenames.set(sessionKey, {
@@ -2539,9 +2543,8 @@ export class PtyProvider implements Provider {
     }
     this.heldRenames.delete(sessionKey);
     const release = this._takeKeyboard(sessionKey);
-    this._keep(sessionKey, session);
     try {
-      await this._typeRename(session, command);
+      await this._typeRename(session, sessionKey, command);
     } finally {
       release();
     }
@@ -2555,7 +2558,7 @@ export class PtyProvider implements Provider {
     this.heldRenames.delete(sessionKey);
     if (isRenameCommand(prompt)) return;
     if (held.claudeSessionId !== undefined && held.claudeSessionId !== session.claudeSessionId) return;
-    await this._typeRename(session, held.command);
+    await this._typeRename(session, sessionKey, held.command);
   }
 
   /**
@@ -2564,17 +2567,32 @@ export class PtyProvider implements Provider {
    * model's, and a session's name does not change how its input box is read
    * (tui-state.ts, isBoxTop).
    */
-  private async _typeRename(session: PtySession, command: string): Promise<void> {
+  private async _typeRename(session: PtySession, sessionKey: string, command: string): Promise<void> {
     try {
-      await this._clearAfterEsc(session);
-      session.term.write(`\x1b[200~${command}\x1b[201~`);
-      await new Promise((r) => setTimeout(r, OVERLAY_PASTE_SETTLE_MS));
-      session.term.write('\r');
+      await this._typeCommand(session, sessionKey, command);
       await new Promise((r) => setTimeout(r, OVERLAY_PASTE_SETTLE_MS));
       await this._waitQuiet(session, OVERLAY_IDLE_MS, OVERLAY_MAX_MS);
     } catch (err) {
       console.warn(`[PtyProvider] couldn't type "${command.split(' ')[0]}":`, sanitizeError(err));
     }
+  }
+
+  /**
+   * Type a command of the bot's own at an input box nothing else is using, and
+   * press Enter.
+   */
+  private async _typeCommand(session: PtySession, sessionKey: string, command: string): Promise<void> {
+    // Whatever Enter is about to run, a prompt left in the box would run too.
+    await this._clearAfterEsc(session);
+    // Kept with claude first: a bot that goes down here leaves it in the box.
+    session.boxMayHold = command;
+    this._keep(sessionKey, session);
+    // Same submission path as a prompt: bracketed paste so the TUI takes the
+    // text verbatim, then \r to run it.
+    session.term.write(`\x1b[200~${command}\x1b[201~`);
+    await new Promise((r) => setTimeout(r, OVERLAY_PASTE_SETTLE_MS));
+    session.term.write('\r');
+    session.boxMayHold = undefined;
   }
 
   /**
@@ -2597,6 +2615,7 @@ export class PtyProvider implements Provider {
     command: string,
     steer?: (screen: string) => string[] | undefined,
   ): Promise<OverlayResult> {
+    await unlessClosing();
     for (let lock = this.keyboardLocks.get(sessionKey); lock; lock = this.keyboardLocks.get(sessionKey)) await lock;
     const release = this._takeKeyboard(sessionKey);
     try {
@@ -2616,14 +2635,9 @@ export class PtyProvider implements Provider {
     if (session.endOfTurnResolver || session.typing) return { ok: false, reason: 'turn-active' };
     if (!this._hasInputBox(session)) return { ok: false, reason: 'not-ready' };
 
+    session.overlayOpen = true;
     try {
-      // Whatever Enter is about to run, a prompt left in the box would run too.
-      await this._clearAfterEsc(session);
-      // Same submission path as a prompt: bracketed paste so the TUI takes the
-      // text verbatim, then \r to run it.
-      session.term.write(`\x1b[200~${command}\x1b[201~`);
-      await new Promise((r) => setTimeout(r, OVERLAY_PASTE_SETTLE_MS));
-      session.term.write('\r');
+      await this._typeCommand(session, sessionKey, command);
       const settled = await this._waitQuiet(session, OVERLAY_IDLE_MS, OVERLAY_MAX_MS);
       if (!settled) {
         console.warn(`[PtyProvider] overlay "${command}" did not settle within ${OVERLAY_MAX_MS}ms; scraping anyway`);
@@ -2639,6 +2653,8 @@ export class PtyProvider implements Provider {
       // Unconditional: an overlay left open would swallow the next turn's
       // prompt, so this has to run even if the settle threw.
       try { session.term.write('\x1b'); } catch { /* pty already gone */ }
+      session.overlayOpen = false;
+      this._keep(sessionKey, session);
     }
   }
 
@@ -2659,6 +2675,7 @@ export class PtyProvider implements Provider {
    * lands too. Without the write, the answer is what the panel shows.
    */
   async askBtw(sessionKey: string, question: string, options?: AgentOptions): Promise<BtwResult> {
+    await unlessClosing();
     // No await between the last look and the take: two of these at once, or
     // this and a turn's same loop, must not both find the keyboard free.
     for (let lock = this.keyboardLocks.get(sessionKey); lock; lock = this.keyboardLocks.get(sessionKey)) await lock;
@@ -2720,11 +2737,7 @@ export class PtyProvider implements Provider {
     const command = btwCommand(question);
     session.btwOpen = true;
     try {
-      await this._clearAfterEsc(session);
-      session.term.write(`\x1b[200~${command}\x1b[201~`);
-      await new Promise((r) => setTimeout(r, OVERLAY_PASTE_SETTLE_MS));
-      session.term.write('\r');
-
+      await this._typeCommand(session, sessionKey, command);
       const startedAt = Date.now();
       let seen = false;
       let panel: ReturnType<typeof scrapeBtwPanel> = null;
@@ -3133,8 +3146,10 @@ export class PtyProvider implements Provider {
       startedAs: session.startedAs,
       aliases: sessionAliasesOf(session.startedAs),
       launch: session.launch,
-      busy: this._atKeyboard(sessionKey, session),
+      busy: session.turn !== null || session.btwOpen || this.keyboardLocks.has(sessionKey),
       inTurn: session.turn !== null,
+      overlayOpen: session.overlayOpen,
+      heldRename: this.heldRenames.get(sessionKey),
       idUnclaimed: session.idUnclaimed,
       awaitingResumeReplay: session.awaitingResumeReplay,
       updateBannerChecked: session.updateBannerChecked,
@@ -3148,11 +3163,6 @@ export class PtyProvider implements Provider {
       wakeups: wakeupsToKeep(sessionKey),
     };
     keepWithClaude(session.term, kept);
-  }
-
-  /** A turn, a `/btw` or a command of the bot's is under way in this claude. */
-  private _atKeyboard(sessionKey: string, session: PtySession): boolean {
-    return session.turn !== null || session.btwOpen || this.keyboardLocks.has(sessionKey);
   }
 
   /** Keep the host up to date from now on. See _keep. */
@@ -3197,27 +3207,35 @@ export class PtyProvider implements Provider {
     registerSessionChat(kept.startedAs, sessionKey, telegramCtx);
     if (kept.wakeups) restoreWakeups(sessionKey, kept.wakeups);
     if (kept.relay) restoreRelay(sessionKey, kept.relay, turnGoesOn);
+    if (kept.heldRename) this.heldRenames.set(sessionKey, kept.heldRename);
     this._wire(sessionKey, session);
     // Until xterm has parsed it, the screen reads as empty.
     await new Promise<void>((resolve) => { xterm.write('', resolve); });
+    // What the last bot had open there, nobody reads any more. A /btw is asked
+    // again (handlers/command/btw.ts).
+    await this._closeBtwPanel(session);
+    if (kept.overlayOpen && !this._hasInputBox(session)) pty.write('\x1b');
   }
 
   /**
    * The bot is on its way out. Claudes in the Claude host go on without it,
-   * for the next one to adopt, and so do the turns running in them. One in the
-   * middle of something else of this bot's, at its keyboard, ends here.
+   * for the next one to adopt, and so do the turns running in them. A command
+   * of the bot's own that is under way gets a moment to end. A /btw doesn't,
+   * since its answer can take minutes.
    */
   async shutdown(): Promise<void> {
     if (!claudesOutliveRestart()) return this.closeAll();
     this.closing = true;
-    for (const [sessionKey, session] of [...this.sessions]) {
-      if (this._atKeyboard(sessionKey, session) && !session.turn) this._cleanupSession(sessionKey);
-    }
     // A reply on its way out still goes; what comes after it is the next bot's.
     suspendRelays();
     const keepAll = () => { for (const [sessionKey, session] of this.sessions) this._keep(sessionKey, session); };
     keepAll(); // now as well: the wait below can outlast the time a shutdown gets
-    await Promise.all([whenRepliesSent(), whenStepsDone(STEPS_GET_MS)]);
+    const commands = [...this.keyboardLocks].filter(([sessionKey]) => !this.sessions.get(sessionKey)?.btwOpen).map(([, done]) => done);
+    await Promise.all([
+      whenRepliesSent(),
+      whenStepsDone(STEPS_GET_MS),
+      Promise.race([Promise.all(commands), new Promise((resolve) => setTimeout(resolve, STEPS_GET_MS))]),
+    ]);
     keepAll();
     await leaveClaudeHost();
   }

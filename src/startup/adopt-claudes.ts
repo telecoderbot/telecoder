@@ -26,7 +26,7 @@ import { allowedChatIds } from './shared.js';
 function whyNot(kept: KeptSession | null): string | null {
   if (!kept) return 'kept by a build this one can\'t read';
   const { sessionKey } = kept;
-  if (kept.busy && !kept.inTurn) return 'the bot was in the middle of something at its keyboard';
+  if (kept.busy && kept.inTurn === undefined) return 'the bot was in the middle of something at its keyboard';
   if (kept.inTurn && turnIn(sessionKey) === 'crashed') return 'the bot kept crashing on its turn';
   if (kept.idUnclaimed) return 'nothing was said in it yet';
   if (!allowedChatIds().has(parseSessionKey(sessionKey).chatId)) return 'its chat is no longer allowed';

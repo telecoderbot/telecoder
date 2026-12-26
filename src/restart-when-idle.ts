@@ -1,6 +1,6 @@
 /**
  * The worker's half of /botrebuild's "when idle" option: restart once there is
- * nothing left to finish, rather than cutting a turn off halfway.
+ * nothing left that a restart would cut off.
  *
  * The launcher starts it ('drain'), and from then on this worker watches its
  * own work and tells the launcher what is holding it up ('drain_busy') until
@@ -11,24 +11,25 @@
  * it may well have restarted first.
  *
  * "Nothing left" is several things, because no one of them sees everything:
- *  - updates still in the middleware chain: a voice note being transcribed,
- *    a message in the batcher, a turn that answers it — every handler awaits
- *    its turn, so the count only drops once the reply has gone out;
- *  - the request queue, for turns no update started (/loop runs);
- *  - a turn claude started itself on a background task's result, which
- *    nothing in either of those knows about;
- *  - unless the claudes outlive the restart (claude/pty-backend.ts), what would
- *    end with them: background tasks still running, whose results would start
- *    one of those; a shell command claude left running in the background, the
- *    same check the PTY idle reaper makes; and a wake-up still to fire (Claude
- *    Code's self-paced /loop);
+ *  - updates still in the middleware chain, such as a bot command that is under
+ *    way. When the claudes outlive the restart (claude/pty-backend.ts), what is
+ *    in the inbox (bot/inbox.ts) doesn't count: the next bot goes on with that,
+ *    be it a message in line, a voice note being transcribed or a turn;
  *  - the Haiku side-call naming a turn's topic, and a thread rename held for
  *    its cooldown or on its way to Telegram: fire-and-forget after the reply,
- *    so nothing above counts them, and a restart over one loses the name.
+ *    so nothing above counts them, and a restart over one loses the name;
+ *  - unless the claudes outlive the restart, what would end with them: every
+ *    turn, and the request queue knows of those no update started (/loop runs);
+ *    a turn claude started itself on a background task's result; background
+ *    tasks still running, whose results would start one of those; a shell
+ *    command claude left running in the background, the same check the PTY idle
+ *    reaper makes; and a wake-up still to fire (Claude Code's self-paced /loop).
  */
 
 import { isMainThread, parentPort } from 'worker_threads';
 import type { Api, MiddlewareFn } from 'grammy';
+import type { Update } from 'grammy/types';
+import { goesOnAfterRestart } from './bot/inbox.js';
 import { busySessionCount } from './claude/request-queue.js';
 import { claudesOutliveRestart } from './claude/pty-backend.js';
 import { hasSelfStartedTurn, whenRepliesSent } from './claude/monitor-relay.js';
@@ -41,19 +42,19 @@ import { renamesOutstanding } from './telegram/thread-titles.js';
 /** How often a draining worker looks again. */
 const CHECK_MS = 2000;
 
-let updatesInFlight = 0;
+const updatesInFlight = new Set<Update>();
 
 /**
- * Counts updates from the moment they arrive until their handler returns.
+ * Notes updates from the moment they arrive until their handler returns.
  * Registered first, so an update waiting on the batcher or behind another in
  * sequentialize counts as much as one being answered.
  */
-export const countUpdatesInFlight: MiddlewareFn = async (_ctx, next) => {
-  updatesInFlight++;
+export const noteUpdatesInFlight: MiddlewareFn = async ({ update }, next) => {
+  updatesInFlight.add(update);
   try {
     await next();
   } finally {
-    updatesInFlight--;
+    updatesInFlight.delete(update);
   }
 };
 
@@ -92,17 +93,21 @@ export function describeWork(work: WorkSnapshot): string | null {
   return parts.length > 0 ? parts.join(', ') : null;
 }
 
-function currentWork(): WorkSnapshot {
-  const goesOn = claudesOutliveRestart();
+/** What a restart would cut off now. */
+export function workCutOff(): WorkSnapshot {
+  const names = { topicCalls: topicCallsInFlight(), threadRenames: renamesOutstanding() };
+  if (claudesOutliveRestart()) {
+    const updates = [...updatesInFlight].filter((update) => !goesOnAfterRestart(update)).length;
+    return { ...names, updates, turns: 0, selfStartedTurn: false, backgroundTasks: 0, backgroundShells: 0, pendingWakeups: 0 };
+  }
   return {
-    updates: updatesInFlight,
+    ...names,
+    updates: updatesInFlight.size,
     turns: busySessionCount(),
     selfStartedTurn: hasSelfStartedTurn(),
-    backgroundTasks: goesOn ? 0 : taskTracker.getBackgroundedTotal(),
-    backgroundShells: goesOn ? 0 : sessionsWithBackgroundShell(),
-    pendingWakeups: goesOn ? 0 : sessionsWithPendingWakeup(),
-    topicCalls: topicCallsInFlight(),
-    threadRenames: renamesOutstanding(),
+    backgroundTasks: taskTracker.getBackgroundedTotal(),
+    backgroundShells: sessionsWithBackgroundShell(),
+    pendingWakeups: sessionsWithPendingWakeup(),
   };
 }
 
@@ -165,7 +170,7 @@ export function initRestartWhenIdle(api: Api): void {
 
   const check = async (): Promise<void> => {
     if (!timer || checking) return;
-    const busy = describeWork(currentWork());
+    const busy = describeWork(workCutOff());
     if (busy) {
       if (busy !== lastReported) pp.postMessage({ type: 'drain_busy', detail: busy });
       lastReported = busy;
@@ -179,7 +184,7 @@ export function initRestartWhenIdle(api: Api): void {
     } finally {
       checking = false;
     }
-    if (!timer || describeWork(currentWork())) return;
+    if (!timer || describeWork(workCutOff())) return;
     stop();
     console.log('[IdleRestart] Nothing left to finish — asking to be restarted');
     pp.postMessage({ type: 'drain_idle' });
@@ -191,7 +196,7 @@ export function initRestartWhenIdle(api: Api): void {
       // out blank, so say again what is holding this worker up.
       lastReported = null;
       if (timer) return;
-      console.log('[IdleRestart] Restart pending — waiting until nothing is left to finish');
+      console.log('[IdleRestart] Restart pending — waiting until it cuts nothing off');
       // Not checked straight away: the bot that ran the command is still in
       // that command's handler, and so are the others for a moment if this
       // arrived alongside a message.

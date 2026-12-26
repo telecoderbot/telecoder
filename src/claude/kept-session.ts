@@ -34,10 +34,15 @@ export interface KeptSession {
   /** The bot was in the middle of something at this claude's keyboard. */
   busy: boolean;
   /**
-   * That was a turn of the chat's, which the next bot goes on with: it is in the
-   * inbox (bot/inbox.ts). A build from before turns were kept doesn't have this.
+   * A turn of the chat's was running, which the next bot goes on with: it is in the
+   * inbox (bot/inbox.ts). A build from before turns were kept doesn't have this,
+   * nor noted what it left at the keyboard.
    */
   inTurn?: boolean;
+  /** A command of the bot's had its screen open over claude's, such as `/tasks`. */
+  overlayOpen?: boolean;
+  /** A name the chat was given, to be typed at claude with the next prompt. */
+  heldRename?: HeldRename;
   /** Claude has no conversation yet: it was started ahead of the chat's first message. */
   idUnclaimed: boolean;
   awaitingResumeReplay: boolean;
@@ -50,6 +55,12 @@ export interface KeptSession {
   pausedTurn: PausedTurn | null;
   relay?: KeptRelay;
   wakeups?: Pending;
+}
+
+/** A `/rename` that waits for a turn to type it at, and the session it is meant for. */
+export interface HeldRename {
+  command: string;
+  claudeSessionId: string | undefined;
 }
 
 /** `meta` as this build wrote it, or null for anything else. */

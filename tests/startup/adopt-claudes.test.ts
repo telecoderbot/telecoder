@@ -148,8 +148,7 @@ describe('a claude that kept running', () => {
   });
 
   it.each<[string, (kept: KeptSession) => void]>([
-    ['had something else than a turn done at its keyboard', (k) => { k.busy = true; k.inTurn = false; }],
-    ['was in the middle of a turn that ended with its bot', (k) => { k.busy = true; delete k.inTurn; }],
+    ['was in the middle of something that ended with its bot', (k) => { k.busy = true; delete k.inTurn; }],
     ['nothing was said to yet', (k) => { k.idUnclaimed = true; }],
     ['another build kept', (k) => { k.version = 999; }],
     ['is in another conversation than its chat', (k) => { k.claudeSessionId = 'other'; }],
@@ -203,12 +202,13 @@ describe('a bot shutting down', () => {
     expect(fake.calls).toEqual(['leave']);
   });
 
-  it('ends one it is doing something else at', async () => {
+  it('leaves one it is doing something else at running too', async () => {
     const { provider } = await bot();
     const session = provider._getOrCreateSession(KEY);
     session.btwOpen = true;
     await provider.shutdown();
-    expect(session.term.killed).toBe(true);
+    expect(session.term.killed).toBe(false);
+    expect(session.term.meta).toMatchObject({ busy: true, inTurn: false });
     expect(fake.calls).toEqual(['leave']);
   });
 

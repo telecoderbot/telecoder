@@ -74,8 +74,9 @@
  * on the side straight away, and "Ask in a branch" sends it to a new thread whose
  * conversation is this one as it stood before the running turn, so the two carry
  * on side by side. Either way it leaves the line, as a taken-back message does.
- * What does the asking lives with the handlers, which hand it in through
- * `setQueuedDiverters`, so this file doesn't pull in the agent.
+ * The first goes through the chain again as a /btw. What opens the thread lives
+ * with the handlers, which hand it in through `setBranchOpener`, so this file
+ * doesn't pull in the agent.
  *
  * And a message doesn't always wait for the turn's end. In a terminal one
  * typed while Claude works reaches it when the tool it is running finishes,
@@ -288,23 +289,18 @@ const inFlight = new Map<SessionKey, number>();
 /** Replays a message on Send, and posts the questions. */
 let botRef: Bot | undefined;
 
-/** Where "Ask as /btw" and "Ask in a branch" send a message. */
-export interface QueuedDiverters {
-  /** Answer it on the side, alongside the running turn. */
-  btw(ctx: Context, sessionKey: SessionKey, question: string): Promise<void>;
-  /**
-   * Open a thread with the conversation as it stood before the running turn,
-   * ready for the message, which is sent there once this resolves.
-   */
-  branch(ctx: Context, sessionKey: SessionKey, message: Message):
-    Promise<{ threadId: number; threadKey: string; name: string; link?: string } | { error: string }>;
-}
+/**
+ * For "Ask in a branch": opens a thread with the conversation as it stood before
+ * the running turn, ready for the message, which is sent there once this resolves.
+ */
+export type BranchOpener = (ctx: Context, sessionKey: SessionKey, message: Message) =>
+  Promise<{ threadId: number; threadKey: string; name: string; link?: string } | { error: string }>;
 
-let diverters: QueuedDiverters | undefined;
+let openBranch: BranchOpener | undefined;
 
 /** Called once at startup by whatever wires the handlers. */
-export function setQueuedDiverters(d: QueuedDiverters | undefined): void {
-  diverters = d;
+export function setBranchOpener(open: BranchOpener | undefined): void {
+  openBranch = open;
 }
 let reminderTimer: NodeJS.Timeout | null = null;
 let reminding = false;
@@ -352,10 +348,10 @@ function ackKeyboard(entry: QueuedMessage) {
   }
   // Four don't fit across a phone, so the ways around the wait get a row of their own.
   const second = [];
-  if (entry.canBtw && diverters) {
+  if (entry.canBtw) {
     second.push({ text: '💬 Ask as /btw', callback_data: `${CALLBACK_PREFIX}btw:${entry.messageId}` });
   }
-  if (entry.canBranch && diverters) {
+  if (entry.canBranch && openBranch) {
     second.push({ text: '🌱 Ask in a branch', callback_data: `${CALLBACK_PREFIX}branch:${entry.messageId}` });
   }
   // Last, as the one that stops something.
@@ -1136,17 +1132,22 @@ async function claimWaiting(ctx: Context, key: string): Promise<QueuedMessage | 
 async function handleBtwTap(ctx: Context, key: string): Promise<void> {
   const entry = await claimWaiting(ctx, key);
   const question = entry?.update.message.text?.trim();
-  if (!entry || !question || !diverters) return;
+  if (!entry || !question) return;
 
-  // Before anything that awaits, or the turn could end and let it through as well.
+  // As if it had been sent with /btw in front.
+  const update = structuredClone(entry.update);
+  update.message.text = `/btw ${question}`;
+  // grammY finds commands by their entity.
+  update.message.entities = [{ type: 'bot_command', offset: 0, length: '/btw'.length }];
+  // Not awaited: the answer can take minutes, and the tap is done with. In the
+  // inbox by the time it leaves the line, before anything that awaits, or the
+  // turn could end and let it through as well.
+  void sendThrough(update).catch((err: unknown) => {
+    console.error(`[Queued] /btw for message ${entry.messageId} failed:`, sanitizeError(err));
+  });
   takeBack(ctx.api, entry, ASKED_AS_BTW);
   console.log(`[Queued] Asked message ${entry.messageId} in ${entry.sessionKey} as /btw`);
   await ctx.answerCallbackQuery({ text: 'Asking on the side.' });
-  // Not awaited: the answer can take minutes, and the tap is done with.
-  const { btw } = diverters;
-  void btw(ctx, entry.sessionKey, question).catch((err: unknown) => {
-    console.error(`[Queued] /btw for message ${entry.messageId} failed:`, sanitizeError(err));
-  });
 }
 
 async function handleSteerTap(ctx: Context, key: string): Promise<void> {
@@ -1405,15 +1406,15 @@ export function askAboutLeftOver(item: InboxItem, leftOver: ParkedMessage['leftO
 
 async function handleBranchTap(ctx: Context, key: string): Promise<void> {
   const entry = await claimWaiting(ctx, key);
-  if (!entry || !diverters) return;
+  if (!entry || !openBranch) return;
 
   // Holds its place while the thread is opened, so it can go back in line if
   // that fails, and doesn't slip through to the running conversation meanwhile.
   entry.diverting = true;
   await ctx.answerCallbackQuery({ text: 'Opening a branch…' });
-  let opened: Awaited<ReturnType<QueuedDiverters['branch']>>;
+  let opened: Awaited<ReturnType<BranchOpener>>;
   try {
-    opened = await diverters.branch(ctx, entry.sessionKey, entry.update.message);
+    opened = await openBranch(ctx, entry.sessionKey, entry.update.message);
   } catch (err) {
     console.error(`[Queued] Branch for message ${entry.messageId} failed:`, sanitizeError(err));
     opened = { error: 'Could not open a branch.' };

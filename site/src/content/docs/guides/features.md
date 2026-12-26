@@ -177,11 +177,11 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
 - `/botrestart` and `/botupdate` from chat; the background service brings the bot back.
   With several bots, `/botrestart full` restarts [the launcher and Claude Code
   too](multiple-bots.md#restarting-everything), and says first what that ends
-- `/botrebuild idle` builds once and restarts each bot as soon as it has nothing left to
-  finish: no turn running, no reply still on its way, no thread name still to update.
-  Background tasks and shell commands keep running through the restart, so they don't hold
-  it up (with `CLAUDE_HOST=off` they do). One message keeps the tally, with buttons to
-  restart the rest now or call it off
+- `/botrebuild idle` builds once and restarts each bot as soon as a restart cuts nothing
+  off: no bot command halfway through, no reply still on its way, no thread name still to
+  update. Turns, waiting messages and background work go on through the restart, so they
+  don't hold it up (with `CLAUDE_HOST=off` they do). One message keeps the tally, with
+  buttons to restart the rest now or call it off
 - On an npm install, `/botupdate` upgrades TeleCoder itself, with a button to restart onto it,
   and `/botversion` checks for a newer release
 - On a checkout, `/botrebuild` offers to pull the branch it tracks first when that has newer

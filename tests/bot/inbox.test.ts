@@ -42,6 +42,8 @@ const fx = vi.hoisted(() => {
     secretAsked: false,
     /** Messages that don't land until `until` resolves. */
     held: undefined as { text: RegExp; until: Promise<void> } | undefined,
+    /** Claude Code's /btw, for the tests that ask it something: what was asked, and the answer it gives. */
+    btw: undefined as { asked: string[]; answer: Promise<string> } | undefined,
   };
 });
 
@@ -78,6 +80,22 @@ vi.mock('../../src/providers/provider-router.js', async (importOriginal) => {
       return over;
     },
   };
+});
+
+vi.mock('../../src/providers/claude-provider.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/providers/claude-provider.js')>();
+  const getPtyProvider = () => {
+    const pty = actual.getPtyProvider();
+    if (!fx.btw) return pty;
+    return Object.assign(pty, {
+      hasLiveSession: () => true,
+      askBtw: async (_key: string, question: string) => {
+        fx.btw!.asked.push(question);
+        return { ok: true, answer: await fx.btw!.answer, complete: true };
+      },
+    });
+  };
+  return { ...actual, getPtyProvider };
 });
 
 // A real side call to Haiku for the topic, on every message.
@@ -155,6 +173,7 @@ async function start(): Promise<Running> {
     return { ok: true, result: true } as never;
   });
   for (const chat of [CHAT, GROUP]) sessionManager.createSession(String(chat), HOME);
+  if (fx.btw) sessionManager.setClaudeSessionId(String(CHAT), 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
   now = { bot, queue, turns, closing, config };
   return now;
 }
@@ -292,6 +311,7 @@ beforeEach(async () => {
   fx.prompts.length = 0;
   fx.ends.clear();
   fx.held = undefined;
+  fx.btw = undefined;
   fx.secretAsked = false;
   fx.busy = undefined;
   fx.claudeGone = false;
@@ -671,6 +691,65 @@ describe('a bot command', () => {
     await restart();
 
     await vi.waitFor(() => expect(fx.prompts[0]).toMatch(/^\/compact /), WAIT);
+  });
+});
+
+describe('a side question', () => {
+  const ASKING = /asking on the side/;
+  const never = new Promise<string>(() => {});
+
+  /** A bot whose claude takes its time over a /btw. */
+  async function withBtw(): Promise<void> {
+    fx.btw = { asked: [], answer: never };
+    await start();
+  }
+
+  it('is asked again when a restart cut it off, under the notice it had, and answered once', async () => {
+    await withBtw();
+    send('/btw which fruit?');
+    await vi.waitFor(() => expect(fx.btw!.asked).toEqual(['which fruit?']), WAIT);
+    const notice = callsTo('sendMessage').find((c) => ASKING.test(String(c.payload.text)))!.sentId!;
+
+    fx.btw = { asked: [], answer: Promise.resolve('kiwi') };
+    await restart();
+    await vi.waitFor(() => expect(textsSent().some((t) => t.includes('kiwi'))).toBe(true), WAIT);
+    expect(fx.btw.asked).toEqual(['which fruit?']);
+    expect(textsSent().filter((t) => ASKING.test(t))).toEqual([]);
+    expect(shownIn(notice)).toMatch(/which fruit\? · \d+s/);
+    await vi.waitFor(() => expect(onDisk()).toEqual([]), WAIT);
+
+    await restart();
+    await pause(100);
+    expect(textsSent()).toEqual([]);
+  });
+
+  it('is not asked again when only its answer was still to be posted', async () => {
+    await withBtw();
+    fx.btw!.answer = Promise.resolve('kiwi');
+    fx.held = { text: /kiwi/, until: never.then(() => {}) };
+    send('/btw which fruit?');
+    await vi.waitFor(() => expect(textsSent().some((t) => t.includes('kiwi'))).toBe(true), WAIT);
+
+    fx.held = undefined;
+    fx.btw = { asked: [], answer: never };
+    await restart();
+    await vi.waitFor(() => expect(textsSent().filter((t) => t.includes('kiwi'))).toHaveLength(1), WAIT);
+    expect(fx.btw.asked).toEqual([]);
+  });
+
+  it('that was a message waiting in line is asked again as well, and never becomes a prompt', async () => {
+    await withBtw();
+    const [id] = await waitingBehindATurn('which fruit?');
+    await tap(`queued:btw:${id}`);
+    await vi.waitFor(() => expect(fx.btw!.asked).toEqual(['which fruit?']), WAIT);
+
+    fx.btw = { asked: [], answer: Promise.resolve('kiwi') };
+    await restart();
+    await vi.waitFor(() => expect(textsSent().some((t) => t.includes('kiwi'))).toBe(true), WAIT);
+    await answer('first');
+    await pause(100);
+    expect(fx.btw.asked).toEqual(['which fruit?']);
+    expect(fx.prompts).toEqual([]);
   });
 });
 

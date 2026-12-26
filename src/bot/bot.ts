@@ -20,7 +20,7 @@ import {
   handleLater,
   handleSteer,
   initParkedMessages,
-  setQueuedDiverters,
+  setBranchOpener,
 } from './middleware/queued-messages.js';
 import {
   handleStart,
@@ -76,7 +76,6 @@ import { handleMessage, handleNativeCommand } from './handlers/message.handler.j
 import { handleLoop, handleLoops, handleLoopsCallback } from './handlers/loop.handler.js';
 import { handleRefocus } from './handlers/refocus.handler.js';
 import { handleBranchCallback, handleBranchAcceptCommand, handleBranchDeclineCommand, handleBranchCommand, handleSpinoffCommand, branchPastRunningTurnIntoThread } from './handlers/branch.handler.js';
-import { askBtw } from './handlers/command/btw.js';
 import { handleNewBot, handleManagedBotCreated } from './handlers/newbot.handler.js';
 import { handleTreeCommand, handleTreeCallback } from './handlers/tree.handler.js';
 import { handlePromptsCommand, handlePromptsCallback } from './handlers/prompts.handler.js';
@@ -103,7 +102,7 @@ import { handleBundle } from './handlers/bundle.handler.js';
 import { collectMessages, handleCollect, handleCollectCallback, initCollections } from './handlers/collect.handler.js';
 import { albumParts, createAlbumMiddleware } from './middleware/album-collector.js';
 import { handleAlbum } from './handlers/album.handler.js';
-import { countUpdatesInFlight } from '../restart-when-idle.js';
+import { noteUpdatesInFlight } from '../restart-when-idle.js';
 import {
   cancelPendingQuestion,
   resolvePendingQuestion,
@@ -316,7 +315,7 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
 
   // Before everything else, so /botrebuild's "when idle" sees an update from
   // the moment it arrives until its reply has gone out.
-  bot.use(countUpdatesInFlight);
+  bot.use(noteUpdatesInFlight);
 
   // Resolve pending telecoder_poll_user MCP calls on first vote. Ahead of the
   // gates, which can't place a vote: this has a gate of its own.
@@ -390,7 +389,7 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   //
   // A command a restart cuts off isn't run again, as a message is: twice can do
   // harm, and /botrebuild would never stop. `carriesPrompt` is for one that only
-  // sends its text on to Claude, which would lose that text instead.
+  // sends its text on to Claude, or asks it, which would lose that text instead.
   const cmd = (
     name: string,
     handler: Parameters<typeof bot.command>[1],
@@ -416,7 +415,7 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   cmd('allow', adminOnly(handleAllow));
   cmd('deny', adminOnly(handleDeny));
   cmd('users', adminOnly(handleUsers));
-  cmd('btw', withRunningNote(handleBtw)); // Side question — must bypass queue to work mid-task
+  cmd('btw', withRunningNote(handleBtw), { carriesPrompt: true }); // Side question — must bypass queue to work mid-task
   cmd('spinoff', handleSpinoffCommand); // Splits a task off into a new thread — bypasses the queue so it works mid-task
   // Deletes the thread it's sent in, stopping its turn — bypasses the queue so a
   // busy thread can still be deleted. Admin-only: in a group it takes everyone's
@@ -551,7 +550,7 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // so it can't wait in line itself.
   bot.on('edited_message', handleEditedMessage);
   initParkedMessages(bot);
-  setQueuedDiverters({ btw: askBtw, branch: branchPastRunningTurnIntoThread });
+  setBranchOpener(branchPastRunningTurnIntoThread);
   // Menu buttons for /botrestart and /botrebuild must bypass sequentialize
   // for the same reason their parent commands do: users tap these precisely
   // when the bot is hung, so the callback can't be queued behind the stuck

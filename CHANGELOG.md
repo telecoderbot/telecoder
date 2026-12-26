@@ -11,16 +11,20 @@ reasoning — the commit bodies are the long form, this is the index.
   (`instances.json`), each `claude` now runs in a process beside the bots, the
   Claude host. A restarted bot goes on with the ones that are running:
   background tasks, shell commands and a self-paced `/loop` survive it, and
-  what Claude reports in between arrives once the bot is back. So
-  `/botrebuild idle` no longer waits for background work. It takes one restart of
-  the launcher to start using it. `CLAUDE_HOST=off` keeps each `claude` inside its
-  bot.
+  what Claude reports in between arrives once the bot is back. It takes one
+  restart of the launcher to start using it. `CLAUDE_HOST=off` keeps each `claude`
+  inside its bot.
 - **A running turn survives a restart**, where Claude Code does. The restarted
   bot goes on in the same live message, action log and task list, and the reply
   arrives as it would have, also when Claude finished while the bot was away. A
   crash in the middle of a long turn is now a short pause. A turn is only cut off
   when its Claude Code ended too, as after a reboot, and the chat then says so,
-  with the prompt it was on.
+  with the prompt it was on. So `/botrebuild idle` waits for neither turns nor
+  background work any more, and `/botrestart` and `/botrebuild` no longer offer to
+  restore the session.
+- **A `/btw` survives a restart**, where Claude Code does: one the restart cuts off
+  is asked again by itself. A `/topic` or a `/tasks` in the very moment of a
+  restart no longer ends the chat's Claude Code either.
 - **`/botrestart full` restarts everything from Telegram**, the launcher and the
   Claude host included, where that took `pm2 restart` or `systemctl` on the
   server. It ends every running `claude`, so it first says which bots have

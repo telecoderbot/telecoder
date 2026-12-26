@@ -17,7 +17,7 @@
  *    set aside (that store is its own), or handed to Claude mid-turn.
  *  - A bot command, when its handler starts. Running one twice can do harm, and
  *    /botrebuild would never stop, so a command cut off halfway stays cut off.
- *    The exceptions carry a prompt of the user's (`cmd` in bot.ts).
+ *    The exceptions carry a prompt or a question of the user's (`cmd` in bot.ts).
  *  - A button tap that has to wait its turn, the same way.
  *  - Anything else, when its handler returns.
  *
@@ -51,7 +51,7 @@ import type { Context, MiddlewareFn } from 'grammy';
 import type { Message, Update } from 'grammy/types';
 import { z } from 'zod';
 import { BOT_ID } from '../config.js';
-import { journalEntriesSchema, journalIn, type Journal } from '../claude/journal.js';
+import { journalEntriesSchema, journalIn, memoryJournal, type Journal } from '../claude/journal.js';
 import { mayBeSecret } from '../claude/secret-request.js';
 import { reopen } from '../utils/closing.js';
 import { ensureStateDir, getStateDir, readJsonFile, writeJsonFile } from '../utils/json-store.js';
@@ -104,6 +104,8 @@ const itemSchema = z.object({
   started: z.boolean().optional(),
   /** How many times a bot has started with it and crashed. */
   tries: z.number().optional(),
+  /** What the handler of a command has done of it so far, for one that is run again. */
+  done: journalEntriesSchema.optional(),
 });
 
 type StoredItem = z.infer<typeof itemSchema>;
@@ -228,6 +230,12 @@ export function itemOf(update: Update): InboxItem | undefined {
   return byUpdate.get(update);
 }
 
+/** Whether the next bot goes on with this update when this one stops now. */
+export function goesOnAfterRestart(update: Update): boolean {
+  const item = byUpdate.get(update);
+  return item !== undefined && !unwritten.has(item);
+}
+
 /** The items waiting or being handled in one conversation. */
 export function itemsIn(sessionKey: SessionKey): InboxItem[] {
   return [...items.values()].filter((item) => item.sessionKey === sessionKey);
@@ -277,6 +285,15 @@ function forgetTries(): void {
  */
 export function journalOfTurn(item: InboxItem, turn: StoredTurn, caughtUp?: () => void): Journal {
   return journalIn(turn.done, () => noteOn(item, {}), caughtUp);
+}
+
+/**
+ * The journal of whoever handles an update, for a command that is run again when a
+ * restart cuts it off. For an update that isn't in here it ends with the bot.
+ */
+export function journalOfUpdate(update: Update): Journal {
+  const item = byUpdate.get(update);
+  return item ? journalIn(item.done ??= {}, () => noteOn(item, {})) : memoryJournal();
 }
 
 /** The message was edited while it waited, and the edit is in the update the handlers hold. */

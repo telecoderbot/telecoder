@@ -63,7 +63,7 @@ const {
   initParkedMessages,
   forgetParkedMessages,
   armReminders,
-  setQueuedDiverters,
+  setBranchOpener,
 } = await import('../../src/bot/middleware/queued-messages.js');
 const { queueRequest, setAbortController, isProcessing } = await import('../../src/claude/request-queue.js');
 const { handleCancel } = await import('../../src/bot/handlers/command.handler.js');
@@ -94,6 +94,8 @@ let startedBy: (number | undefined)[];
 let arrivedIn: { text: string; thread: number | undefined }[];
 /** Bot commands that ran, in the order they did. */
 let commandsRun: string[];
+/** What was asked on the side. */
+let btwAsked: string[];
 /** The turn each prompt is running, for the test to finish. */
 let turns: Map<string, Turn>;
 let pending: Promise<void>[];
@@ -157,6 +159,7 @@ function makeBot(): Bot {
   b.command('later', handleLater);
   b.command('steer', handleSteer);
   b.command('refocus', handleRefocus);
+  b.command('btw', (ctx) => { btwAsked.push(ctx.match); });
   b.callbackQuery(/^queued:/, handleQueuedCallback);
   b.on('edited_message', handleEditedMessage);
   initParkedMessages(b);
@@ -265,6 +268,7 @@ beforeEach(() => {
   startedBy = [];
   arrivedIn = [];
   commandsRun = [];
+  btwAsked = [];
   turns = new Map();
   pending = [];
   nextUpdateId = 1;
@@ -274,7 +278,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  setQueuedDiverters(undefined);
+  setBranchOpener(undefined);
   await drain();
   forgetParkedMessages();
   fs.rmSync(PARKED_FILE, { force: true });
@@ -308,6 +312,7 @@ describe('a message sent during a turn', () => {
           { text: '🗑 Take back', callback_data: `queued:${second}` },
           { text: '🔔 Ask me after', callback_data: `queued:park:${second}` },
         ],
+        [{ text: '💬 Ask as /btw', callback_data: `queued:btw:${second}` }],
         [{ text: '⚡ Interrupt & send', callback_data: `queued:steer:${second}` }],
       ],
     });
@@ -2104,19 +2109,14 @@ describe('/later', () => {
 });
 
 describe('asking a waiting message some other way', () => {
-  let btwAsked: string[];
   let branchFor: string[];
   /** What the branch resolves to. Replace with a pending promise to hold it open. */
   let branchResult: Promise<{ threadId: number; name: string; link?: string } | { error: string }>;
 
   beforeEach(() => {
-    btwAsked = [];
     branchFor = [];
     branchResult = Promise.resolve({ threadId: 77, name: '🌱 topic', link: 'https://t.me/probe_bot/77' });
-    setQueuedDiverters({
-      btw: async (_ctx, _key, question) => { btwAsked.push(question); },
-      branch: (_ctx, _key, message) => { branchFor.push(message.text ?? ''); return branchResult; },
-    });
+    setBranchOpener((_ctx, _key, message) => { branchFor.push(message.text ?? ''); return branchResult; });
     (bot.botInfo as { has_topics_enabled?: boolean }).has_topics_enabled = true;
   });
 

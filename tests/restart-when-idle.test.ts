@@ -1,5 +1,15 @@
-import { describe, it, expect } from 'vitest';
-import { describeWork } from '../src/restart-when-idle.js';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import type { Context } from 'grammy';
+
+const host = vi.hoisted(() => ({ running: false }));
+vi.mock('../src/claude/pty-backend.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/claude/pty-backend.js')>(),
+  claudesOutliveRestart: () => host.running,
+}));
+
+const { describeWork, noteUpdatesInFlight, workCutOff } = await import('../src/restart-when-idle.js');
+const { queueRequest } = await import('../src/claude/request-queue.js');
+const { keep, settle } = await import('../src/bot/inbox.js');
 
 const IDLE = { updates: 0, turns: 0, selfStartedTurn: false, backgroundTasks: 0, backgroundShells: 0, pendingWakeups: 0, topicCalls: 0, threadRenames: 0 };
 
@@ -34,5 +44,45 @@ describe('describeWork', () => {
     expect(describeWork({ ...IDLE, topicCalls: 1, threadRenames: 1 })).toBe('naming the topic, renaming a thread');
     expect(describeWork({ ...IDLE, backgroundShells: 2, topicCalls: 2, threadRenames: 3 }))
       .toBe('2 background shell commands, naming 2 topics, renaming 3 threads');
+  });
+});
+
+describe('what a restart would cut off', () => {
+  afterEach(() => { host.running = false; });
+
+  /** A bot with a message in its inbox that Claude is working on, and a command under way that isn't in there. */
+  async function atWork() {
+    let done!: () => void;
+    const over = new Promise<void>((resolve) => { done = resolve; });
+    const updateOf = (text: string, id: number) => ({
+      update_id: id, message: { message_id: id, date: 0, chat: { id: 1, type: 'private', first_name: 'u' }, text },
+    }) as Context['update'];
+    const message = updateOf('do it', 1);
+    const item = keep('1', message);
+    const handled = [
+      noteUpdatesInFlight({ update: message } as Context, () => queueRequest('1', () => over)),
+      noteUpdatesInFlight({ update: updateOf('/start', 2) } as Context, () => over),
+    ];
+    await Promise.resolve();
+    return async () => {
+      done();
+      await Promise.all(handled);
+      settle(item);
+    };
+  }
+
+  it('is all of it when every claude ends with the bot', async () => {
+    const finish = await atWork();
+    expect(workCutOff()).toMatchObject({ turns: 1, updates: 2 });
+    await finish();
+    expect(describeWork(workCutOff())).toBeNull();
+  });
+
+  it('is only what the next bot has no way to go on with when they keep running', async () => {
+    host.running = true;
+    const finish = await atWork();
+    expect(describeWork(workCutOff())).toBe('1 message being handled');
+    await finish();
+    expect(describeWork(workCutOff())).toBeNull();
   });
 });

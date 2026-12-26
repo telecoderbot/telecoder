@@ -17,7 +17,8 @@ Claude often works for minutes at a time. You don't have to wait for it.
 interrupting it. It answers from the conversation so far, with no tools, so it reads no
 files and changes none, and the question and answer don't become part of the conversation.
 It works whenever the thread has a conversation, whether or not a turn is running. The
-answer arrives whole, in Markdown, however long it is.
+answer arrives whole, in Markdown, however long it is. One that a restart of the bot cuts
+off is asked again by itself.
 
 ## Correct the turn: `/steer`
 
