@@ -10,15 +10,19 @@
  *     place when it is already spelling the prompt out
  *   - remove the buttons so the same suggestion can't be replayed accidentally
  *   - push the prompt through the normal request queue and streaming path
+ *
+ * The tap is in the inbox until its turn is over, as a typed message is. One that
+ * a restart cuts off in here is handled again, from where it was.
  */
 
 import { Context } from 'grammy';
-import { consumeSuggestion } from '../../claude/pending-suggestions.js';
+import { dropSuggestion, getSuggestion, type Suggestion } from '../../claude/pending-suggestions.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
 import { sessionManager } from '../../claude/session-manager.js';
 import { EntityText } from '../../telegram/entities.js';
 import { editCallbackMessage, replyFormatted } from '../../telegram/send.js';
 import { buildSuggestionCardText } from '../../telegram/prompt-suggestion.js';
+import { journalOfUpdate } from '../inbox.js';
 import { startTurn } from '../turns.js';
 import { fireAutoTopic } from './message/shared.js';
 
@@ -34,7 +38,9 @@ export async function handleSuggestionTapCallback(ctx: Context): Promise<void> {
   }
   const { sessionKey } = keyInfo;
 
-  const entry = consumeSuggestion(id);
+  const journal = journalOfUpdate(ctx.update);
+  const entry = await journal.step('suggestion', () => getSuggestion(id));
+  dropSuggestion(id);
   if (!entry) {
     await ctx.answerCallbackQuery({ text: 'Suggestion expired or already used' });
     try { await ctx.editMessageReplyMarkup({ reply_markup: undefined }); } catch { /* ignore */ }
@@ -51,7 +57,14 @@ export async function handleSuggestionTapCallback(ctx: Context): Promise<void> {
   }
 
   await ctx.answerCallbackQuery({ text: 'Sending…' });
+  await journal.step('shown', () => showSent(ctx, entry));
 
+  fireAutoTopic(ctx, sessionKey, entry.text);
+  await startTurn(ctx, sessionKey, { prompt: entry.text, label: 'Suggestion' });
+}
+
+/** Say in the chat what was sent, and take the button away. */
+async function showSent(ctx: Context, entry: Suggestion): Promise<void> {
   if (entry.presentation === 'card') {
     // The card is the only place this prompt is written out, so it stays —
     // rewritten to say it was sent, which drops the keyboard in the same
@@ -74,7 +87,4 @@ export async function handleSuggestionTapCallback(ctx: Context): Promise<void> {
       console.debug('[Suggestion] echo failed:', err instanceof Error ? err.message : err);
     }
   }
-
-  fireAutoTopic(ctx, sessionKey, entry.text);
-  await startTurn(ctx, sessionKey, { prompt: entry.text, label: 'Suggestion' });
 }

@@ -18,7 +18,8 @@
  *  - A bot command, when its handler starts. Running one twice can do harm, and
  *    /botrebuild would never stop, so a command cut off halfway stays cut off.
  *    The exceptions carry a prompt or a question of the user's (`cmd` in bot.ts).
- *  - A button tap that has to wait its turn, the same way.
+ *  - A button tap that has to wait its turn, the same way. One that sends Claude
+ *    something stays until that turn is over, like the prompt it is.
  *  - Anything else, when its handler returns.
  *
  * What's written is a copy, not the update the handlers are holding, because the
@@ -33,7 +34,7 @@
  *
  * What starts a turn has the turn in here with it (bot/turns.ts): its prompt, and
  * a journal of what it has done so far (claude/journal.ts). So a turn that is
- * running when the bot goes down is gone on with where it was. A turn a tap or a
+ * running when the bot goes down is gone on with where it was. A turn that a
  * schedule started comes in here when it is made.
  *
  * A message sent at an open request for a secret is never written down, nor the

@@ -44,6 +44,7 @@ const PROJECT = path.join(home, 'project');
 fs.mkdirSync(PROJECT);
 
 const { handleSpinoffCommand, spinoffCompactFocus } = await import('../../src/bot/handlers/branch.handler.js');
+const { keep } = await import('../../src/bot/inbox.js');
 const { sessionManager } = await import('../../src/claude/session-manager.js');
 const { sessionJsonlPath } = await import('../../src/claude/session-jsonl.js');
 const { messageOffsets } = await import('../../src/claude/message-offsets.js');
@@ -149,6 +150,31 @@ describe('/spinoff', () => {
       entities: [{ type: 'bold', offset: 0, length: 1 }],
       message_id: 600,
     });
+  });
+
+  it('is gone on with where it was when a restart cut it off', async () => {
+    const chatId = 706;
+    sourceChat(chatId);
+    replayIntoThread.mockClear();
+    const ctx = command(chatId, '/spinoff Z now');
+    keep(String(chatId), ctx.update as never);
+    // The thread is open and has its banner, and then the bot goes down.
+    const posted: string[] = [];
+    ctx.api.sendMessage.mockImplementation((async (_chat: number, text: string) => {
+      posted.push(text);
+      return text.includes('You: Z now') ? new Promise(() => {}) : { message_id: 600 };
+    }) as never);
+    void handleSpinoffCommand(asCtx(ctx));
+    await vi.waitFor(() => expect(posted.at(-1)).toContain('You: Z now'));
+
+    const next = { ...command(chatId, '/spinoff Z now'), update: ctx.update };
+    await handleSpinoffCommand(asCtx(next));
+
+    expect(next.api.createForumTopic).not.toHaveBeenCalled();
+    expect(next.reply).toHaveBeenCalledTimes(1);
+    expect(replayIntoThread).toHaveBeenCalledTimes(1);
+    expect(replayIntoThread.mock.calls[0]![1]).toBe(21);
+    expect(replayIntoThread.mock.calls[0]![3]).toMatchObject({ text: 'Z now', message_id: 600 });
   });
 
   it('tells the summary to keep the question a short reply answers', () => {

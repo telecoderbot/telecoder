@@ -11,6 +11,7 @@
 
 import type { Context } from 'grammy';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
+import { journalOfUpdate } from '../inbox.js';
 import { replayInPlace } from '../middleware/queued-messages.js';
 import { requireSession } from './session-guard.js';
 import { sanitizeError } from '../../utils/sanitize.js';
@@ -65,11 +66,13 @@ export async function handleRefocus(ctx: Context): Promise<void> {
   }
   if (!await requireSession(ctx, keyInfo.sessionKey)) return;
 
+  // A step, since one that a restart cuts off in here is run again (bot.ts).
   let noticeId: number;
   try {
-    noticeId = (await ctx.reply('🎯 Compacting this conversation around the task, then starting on it.', {
-      reply_parameters: { message_id: message.message_id },
-    })).message_id;
+    noticeId = await journalOfUpdate(ctx.update).step('notice', async () =>
+      (await ctx.reply('🎯 Compacting this conversation around the task, then starting on it.', {
+        reply_parameters: { message_id: message.message_id },
+      })).message_id);
   } catch (err) {
     console.error('[Refocus] Could not post the notice:', sanitizeError(err));
     return;

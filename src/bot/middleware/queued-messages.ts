@@ -120,7 +120,6 @@ import {
   closeInbox,
   countTry,
   downForMs,
-  itemOf,
   itemsIn,
   joinedLine,
   journalOfTurn,
@@ -1011,8 +1010,6 @@ export const holdQueuedMessage: MiddlewareFn<Context> = async (ctx, next) => {
   const entry = found?.sessionKey === getSessionKeyFromCtx(ctx)?.sessionKey ? found : undefined;
   if (!entry) {
     await unlessClosing();
-    // Like a command: a tap handled twice can do harm, so not even after a crash.
-    if (ctx.callbackQuery) settle(itemOf(ctx.update));
     return next();
   }
 

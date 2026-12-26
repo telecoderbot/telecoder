@@ -51,7 +51,7 @@ const cutOff = new Map<SessionKey, Promise<void>>();
  */
 export async function startTurn(ctx: Context, sessionKey: SessionKey, spec: TurnSpec): Promise<Error | undefined> {
   const turn: StoredTurn = { ...spec, done: {} };
-  // A tap has left the inbox by now, and a schedule never was in it.
+  // A schedule's turn comes of no update that was in the inbox.
   const waiting = itemOf(ctx.update);
   if (waiting) noteOn(waiting, { turn });
   const item = waiting ?? keep(sessionKey, ctx.update, { turn });

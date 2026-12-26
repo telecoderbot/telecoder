@@ -70,6 +70,7 @@ import { adoptThread, threadName } from '../../telegram/thread-titles.js';
 import { isHomeProject } from '../../utils/home-project.js';
 import { userPreferences } from '../../providers/user-preferences.js';
 import { buildSyntheticCtx } from '../../claude/synthetic-ctx.js';
+import { journalOfUpdate } from '../inbox.js';
 import { replayIntoThread } from '../middleware/queued-messages.js';
 import { sanitizeError } from '../../utils/sanitize.js';
 import { summarizeTopicWithHaiku } from '../../claude/auto-topic-haiku.js';
@@ -963,6 +964,9 @@ export function spinoffCompactFocus(task: string): string {
  * thread's name is its topic's general half, which the topic summarizer keeps
  * from one message to the next, so the source's topic would name the thread
  * for good. Asked with no previous topic, it names the task's own area.
+ *
+ * One that a restart cuts off in here is run again (bot.ts), so what it does in
+ * the chat is in steps.
  */
 export async function handleSpinoffCommand(ctx: Context): Promise<void> {
   const keyInfo = getSessionKeyFromCtx(ctx);
@@ -1001,14 +1005,16 @@ export async function handleSpinoffCommand(ctx: Context): Promise<void> {
     return;
   }
   const { branch } = cut;
+  const journal = journalOfUpdate(ctx.update);
   if (config.AUTO_TOPIC_HAIKU) {
-    branch.topic = await summarizeTopicWithHaiku(task, undefined, path.basename(branch.projectPath)) ?? branch.topic;
+    branch.topic = await journal.wait('topic', () =>
+      summarizeTopicWithHaiku(task, undefined, path.basename(branch.projectPath))) ?? branch.topic;
   }
 
-  const opened = await openBranchThread(ctx, keyInfo.sessionKey, branch, {
+  const opened = await journal.step('opened', () => openBranchThread(ctx, keyInfo.sessionKey, branch, {
     above: 'The conversation it was spun off from carries on in its own thread. '
       + 'This one is compacted around the task below first, then starts on it.',
-  });
+  }));
   if ('error' in opened) {
     await ctx.reply(opened.error);
     return;
@@ -1016,9 +1022,10 @@ export async function handleSpinoffCommand(ctx: Context): Promise<void> {
 
   let taskLineId: number | undefined;
   try {
-    taskLineId = (await sendFormatted(ctx.api, message.chat.id, youLine(task, MARKER_PROMPT_LEN), {
-      message_thread_id: opened.threadId,
-    })).message_id;
+    taskLineId = await journal.step('task-line', async () =>
+      (await sendFormatted(ctx.api, message.chat.id, youLine(task, MARKER_PROMPT_LEN), {
+        message_thread_id: opened.threadId,
+      })).message_id);
   } catch (err) {
     console.warn('[Spinoff] Could not post the You line:', sanitizeError(err));
   }
@@ -1028,16 +1035,18 @@ export async function handleSpinoffCommand(ctx: Context): Promise<void> {
   else b.bold(opened.name);
   b.newline(2).italic('It compacts this conversation around the task, then starts on it. This thread carries on unchanged.');
   try {
-    const sent = await replyFormatted(ctx, b.build(), {
-      reply_parameters: { message_id: message.message_id },
-      ...(opened.link ? { reply_markup: openKeyboard([], opened.name, opened.link) } : {}),
-    });
-    recordBranchLink({
-      chatId: message.chat.id,
-      messageId: sent.message_id,
-      originKey: keyInfo.sessionKey,
-      threadKey: opened.threadKey,
-      keep: [],
+    await journal.step('confirmed', async () => {
+      const sent = await replyFormatted(ctx, b.build(), {
+        reply_parameters: { message_id: message.message_id },
+        ...(opened.link ? { reply_markup: openKeyboard([], opened.name, opened.link) } : {}),
+      });
+      recordBranchLink({
+        chatId: message.chat.id,
+        messageId: sent.message_id,
+        originKey: keyInfo.sessionKey,
+        threadKey: opened.threadKey,
+        keep: [],
+      });
     });
   } catch (err) {
     console.warn('[Spinoff] Could not confirm:', sanitizeError(err));

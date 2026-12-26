@@ -13,7 +13,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, onTestFinished, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Api, type Bot } from 'grammy';
+import { Api, type Bot, type Context } from 'grammy';
 import type { Journal } from '../../src/claude/journal.js';
 import { claudeLog } from '../helpers/claude-log.js';
 
@@ -57,7 +57,9 @@ vi.mock('../../src/providers/provider-router.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/providers/provider-router.js')>();
   return {
     ...actual,
-    sendToAgent: async (_key: string, message: string, { journal, abortController }: SendOptions) => {
+    sendToAgent: async (_key: string, message: string, { journal, abortController, telegramCtx }: SendOptions) => {
+      // The timers of a dead bot go on in here, and it would send Claude what it held.
+      await telegramCtx.api.getMe();
       if (journal.get('sent') && fx.claudeGone) {
         const { TurnCutOffError } = await import('../../src/claude/turn-cut-off.js');
         throw new TurnCutOffError();
@@ -115,7 +117,7 @@ vi.mock('../../src/claude/secret-request.js', async (importOriginal) => {
   return { ...actual, mayBeSecret: (key: string, message: { date: number }) => fx.secretAsked || actual.mayBeSecret(key, message) };
 });
 
-interface SendOptions { journal: Journal; abortController: AbortController }
+interface SendOptions { journal: Journal; abortController: AbortController; telegramCtx: Context }
 
 const CHAT = 1; // In the suite's ALLOWED_USER_IDS.
 const GROUP = -1009990001; // In the suite's ALLOWED_GROUP_IDS.
@@ -126,6 +128,8 @@ const FORWARDED = { forward_origin: { type: 'hidden_user', date: 0, sender_user_
 const LEFT_OVER = '🔔 This was waiting for Claude when I went down';
 const CUT_OFF = '⚠️ I was interrupted while running a task. The last action may not have completed.';
 const HOUR = 60 * 60_000;
+/** For what a bot waits for until it goes down. In here its timers go on after that. */
+const NOT_BEFORE_THE_END = HOUR;
 
 interface Running {
   bot: Bot;
@@ -143,6 +147,8 @@ let commentWaitMs = 0;
 
 /** Start a bot with nothing in memory. The last one, if any, is as good as dead: nothing gives it time to do anything. */
 async function start(): Promise<Running> {
+  // Or that one would go on saying in the file that it's alive.
+  (await import('../../src/bot/inbox.js')).forgetInbox();
   vi.resetModules();
   const { createBot } = await import('../../src/bot/bot.js');
   const queue = await import('../../src/bot/middleware/queued-messages.js');
@@ -166,10 +172,11 @@ async function start(): Promise<Running> {
   bot.api.config.use(async (_prev, method, payload) => {
     // A dead process sends nothing.
     if (now.bot !== bot) await new Promise<never>(() => {});
+    if (method === 'getMe') return { ok: true, result: bot.botInfo } as never;
     const call: (typeof fx.calls)[number] = { method, payload: payload as Record<string, unknown> };
     fx.calls.push(call);
+    if (fx.held?.text.test(String(call.payload.text))) await fx.held.until;
     if (method === 'sendMessage') {
-      if (fx.held?.text.test(String(call.payload.text))) await fx.held.until;
       call.sentId = fx.nextId++;
       return { ok: true, result: { message_id: call.sentId, date: 0, chat: { id: CHAT, type: 'private' } } } as never;
     }
@@ -444,7 +451,7 @@ describe('a message waiting behind a turn when the bot goes down', () => {
     send('first');
     await promptsAre('first');
     send('/refocus the task');
-    await vi.waitFor(() => expect(textsSent().filter((t) => t.startsWith('⏳'))).toHaveLength(1), WAIT);
+    await vi.waitFor(() => expect(textsSent().some((t) => t.startsWith('⏳ Queued'))).toBe(true), WAIT);
 
     await restart();
     await answer('first');
@@ -652,7 +659,7 @@ describe('a bot that stops on request', () => {
 
 describe('messages still being gathered when the bot goes down', () => {
   it('are gathered by the next one', async () => {
-    now.config.FORWARD_COMMENT_WAIT_MS = 10_000;
+    now.config.FORWARD_COMMENT_WAIT_MS = NOT_BEFORE_THE_END;
     commentWaitMs = 200;
     send('which of these is right?');
     send('it is 4', CHAT, FORWARDED);
@@ -718,7 +725,7 @@ describe('what is said in a group', () => {
   });
 
   it('is kept whole when one of the messages in it mentions the bot', async () => {
-    now.config.FORWARD_COMMENT_WAIT_MS = 10_000;
+    now.config.FORWARD_COMMENT_WAIT_MS = NOT_BEFORE_THE_END;
     commentWaitMs = 200;
     send('@probe_bot which of these is right?', GROUP);
     send('it is 4', GROUP, FORWARDED);
@@ -734,7 +741,7 @@ describe('what is said in a group', () => {
     send('@probe_bot first', GROUP);
     await promptsAre('first');
     // Long enough to go down before it gets past the gate.
-    now.config.FORWARD_COMMENT_WAIT_MS = 10_000;
+    now.config.FORWARD_COMMENT_WAIT_MS = NOT_BEFORE_THE_END;
     send('/steer second', GROUP);
     await vi.waitFor(() => expect(onDisk()).toContain('second'), WAIT);
 
@@ -878,6 +885,59 @@ describe('a button tapped during a turn', () => {
 
     await vi.waitFor(() => expect(callsTo('editMessageText').some((c) => /low/i.test(String(c.payload.text)))).toBe(true), WAIT);
     expect(onDisk()).toEqual([]);
+  });
+
+  it("isn't handled a second time when the bot went down with it in its hands", async () => {
+    const saysLow = () => fx.calls.some((c) => /low/i.test(String(c.payload.text)));
+    fx.held = { text: /low/i, until: new Promise(() => {}) };
+    void tap('effort:low');
+    await vi.waitFor(() => expect(saysLow()).toBe(true), WAIT);
+
+    fx.held = undefined;
+    await restart();
+    await pause(300);
+
+    expect(saysLow()).toBe(false);
+  });
+});
+
+describe('a button that sends Claude something', () => {
+  const taps: [string, () => Promise<{ data: string; prompt: string }>, RegExp][] = [
+    ['a suggestion', async () => {
+      const { storeSuggestion } = await import('../../src/claude/pending-suggestions.js');
+      return { data: `sgt:${storeSuggestion(String(CHAT), 'run the tests')}`, prompt: 'run the tests' };
+    }, /^💡/],
+    ['a dropped message', async () => {
+      const { resendKeyboard } = await import('../../src/bot/handlers/resend.js');
+      return { data: resendKeyboard(String(CHAT), { prompt: 'try again' }, CHAT).inline_keyboard[0]![0]!.callback_data, prompt: 'try again' };
+    }, /Sent again\.$/],
+  ];
+
+  it.each(taps)('sends it when the bot went down with the tap in its hands: %s', async (_what, offer, shown) => {
+    const { data, prompt } = await offer();
+    // Telegram takes its time to show that it was sent.
+    fx.held = { text: shown, until: new Promise(() => {}) };
+    void tap(data);
+    await vi.waitFor(() => expect(fx.calls.some((c) => shown.test(String(c.payload.text)))).toBe(true), WAIT);
+    expect(fx.prompts).toEqual([]);
+
+    fx.held = undefined;
+    await restart();
+
+    await promptsAre(prompt);
+  });
+
+  it.each(taps)('shows and sends it once, whenever the bot goes down: %s', async (_what, offer, shown) => {
+    const { data, prompt } = await offer();
+    void tap(data);
+    await promptsAre(prompt);
+
+    await restart();
+    await answer(prompt);
+
+    await vi.waitFor(() => expect(onDisk()).toEqual([]), WAIT);
+    expect(fx.prompts).toEqual([]);
+    expect(fx.calls.filter((c) => shown.test(String(c.payload.text)))).toEqual([]);
   });
 });
 

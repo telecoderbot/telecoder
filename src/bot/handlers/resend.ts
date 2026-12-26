@@ -24,6 +24,7 @@ import { z } from 'zod';
 import { getAdminIds } from '../../utils/admins.js';
 import { keptButtons } from '../../utils/kept-buttons.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
+import { journalOfUpdate } from '../inbox.js';
 import { requireSession } from './session-guard.js';
 
 const PREFIX = 'rsd:';
@@ -67,16 +68,15 @@ export function clearKeptMessages(): void {
   kept.clear();
 }
 
-export function isResendCallback(data: string): boolean {
-  return data.startsWith(PREFIX);
-}
-
 export async function handleResendCallback(ctx: Context): Promise<void> {
   const data = ctx.callbackQuery?.data;
   if (!data?.startsWith(PREFIX)) return;
   const id = data.slice(PREFIX.length);
 
-  const entry = kept.get(id);
+  // The tap is in the inbox until its turn is over. One that a restart cuts off in
+  // here is handled again, from where it was.
+  const journal = journalOfUpdate(ctx.update);
+  const entry = await journal.step('kept', () => kept.get(id));
   const keyInfo = getSessionKeyFromCtx(ctx);
   if (!entry || keyInfo?.sessionKey !== entry.sessionKey) {
     kept.drop(id);
@@ -94,8 +94,10 @@ export async function handleResendCallback(ctx: Context): Promise<void> {
 
   await ctx.answerCallbackQuery({ text: 'Sending…' }).catch(() => {});
   // Either way the button goes with it, so the message can't go twice.
-  const deleted = entry.deleteNotice === true && await ctx.deleteMessage().then(() => true, () => false);
-  if (!deleted) await markSentAgain(ctx);
+  await journal.step('shown', async () => {
+    const deleted = entry.deleteNotice === true && await ctx.deleteMessage().then(() => true, () => false);
+    if (!deleted) await markSentAgain(ctx);
+  });
 
   if (!await requireSession(ctx, sessionKey)) return;
   if (imagePaths?.some((file) => !fs.existsSync(file))) {

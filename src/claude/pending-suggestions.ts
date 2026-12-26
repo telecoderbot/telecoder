@@ -8,7 +8,7 @@
  *
  * Suggestions expire so stale buttons from yesterday's conversation can't
  * accidentally resurrect old prompts long after the context has moved on, and a
- * suggestion works once: consuming it drops it.
+ * suggestion works once: whoever sends it drops it.
  */
 
 import { z } from 'zod';
@@ -28,7 +28,7 @@ const suggestionSchema = z.object({
   presentation: z.enum(['button', 'card']),
 });
 
-type Suggestion = z.infer<typeof suggestionSchema>;
+export type Suggestion = z.infer<typeof suggestionSchema>;
 export type SuggestionPresentation = Suggestion['presentation'];
 
 const suggestions = keptButtons('suggestions', suggestionSchema, { ttlMs: 30 * 60 * 1000, max: 256 });
@@ -41,8 +41,6 @@ export function storeSuggestion(
   return suggestions.keep({ text, sessionKey, presentation });
 }
 
-export function consumeSuggestion(id: string): Suggestion | null {
-  const suggestion = suggestions.get(id);
-  suggestions.drop(id);
-  return suggestion ?? null;
-}
+export const getSuggestion = (id: string): Suggestion | undefined => suggestions.get(id);
+
+export const dropSuggestion = (id: string): void => suggestions.drop(id);

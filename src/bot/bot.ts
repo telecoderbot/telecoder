@@ -88,7 +88,7 @@ import {
 } from './handlers/command/access.js';
 import { handleAutoApprove } from './handlers/command/auto-approve.js';
 import { handleSuggestionTapCallback } from './handlers/suggestion.handler.js';
-import { handleResendCallback, isResendCallback } from './handlers/resend.js';
+import { handleResendCallback } from './handlers/resend.js';
 import { handleVoice } from './handlers/voice.handler.js';
 import { handlePhoto, handleImageDocument, handleTextDocument } from './handlers/photo.handler.js';
 import {
@@ -139,7 +139,7 @@ import { withRunningNote } from './handlers/running-note.js';
 /** The toast under a button no handler knows, which is one from before an update. */
 export const STALE_BUTTON_NOTE = 'This button is from before an update and no longer works. Send the command again.';
 
-/** Ahead of a command that mustn't run twice: from here on a restart doesn't send it again. */
+/** Ahead of a command or a tap that mustn't be handled twice: from here on a restart doesn't send it again. */
 const takenOn: MiddlewareFn<Context> = (ctx, next) => {
   settle(itemOf(ctx.update));
   return next();
@@ -416,7 +416,8 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   cmd('deny', adminOnly(handleDeny));
   cmd('users', adminOnly(handleUsers));
   cmd('btw', withRunningNote(handleBtw), { carriesPrompt: true }); // Side question — must bypass queue to work mid-task
-  cmd('spinoff', handleSpinoffCommand); // Splits a task off into a new thread — bypasses the queue so it works mid-task
+  // Splits a task off into a new thread — bypasses the queue so it works mid-task
+  cmd('spinoff', handleSpinoffCommand, { carriesPrompt: true });
   // Deletes the thread it's sent in, stopping its turn — bypasses the queue so a
   // busy thread can still be deleted. Admin-only: in a group it takes everyone's
   // messages with it.
@@ -639,8 +640,12 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   cmd('terminal', adminOnly(handleTerminal));
 
 
+  // The taps that send Claude something. They're in the inbox until the turn is over, as a message is.
+  bot.callbackQuery(/^sgt:/, handleSuggestionTapCallback);
+  bot.callbackQuery(/^rsd:/, handleResendCallback);
+
   // Callback query handler for inline keyboards
-  bot.on('callback_query:data', async (ctx) => {
+  bot.on('callback_query:data', takenOn, async (ctx) => {
     const data = ctx.callbackQuery.data;
 
     if (data.startsWith('resume:')) {
@@ -661,10 +666,6 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
       await adminOnly(handleBotUpdateCallback)(ctx);
     } else if (data.startsWith('effort:')) {
       await handleEffortCallback(ctx);
-    } else if (data.startsWith('sgt:')) {
-      await handleSuggestionTapCallback(ctx);
-    } else if (isResendCallback(data)) {
-      await handleResendCallback(ctx);
     } else {
       // Nothing answers to this button: it is on a message from a build that
       // named its buttons differently. Say so rather than leave the tap spinning.
