@@ -101,6 +101,8 @@ const itemSchema = z.object({
   ackId: z.number().optional(),
   /** Going in place of the turn, which is being stopped for it. */
   steering: z.boolean().optional(),
+  /** Going in a branch of the conversation, for which a thread is being opened. */
+  branching: z.boolean().optional(),
   /** The bot sent it through itself. The group gates had let the message by before, and took its mention out. */
   sentOn: z.boolean().optional(),
   /** It was handed to Claude with the result of this tool call, and the log has yet to show that it got there. */

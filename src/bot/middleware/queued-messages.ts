@@ -105,6 +105,7 @@ import type { Message, Update } from 'grammy/types';
 import { z } from 'zod';
 import { BOT_ID, config } from '../../config.js';
 import { getBotCommandNames } from '../../claude/command-parser.js';
+import { finish } from '../../claude/journal.js';
 import { hasSelfStartedTurn, whenRepliesSent } from '../../claude/monitor-relay.js';
 import { cancelRequest, clearQueue, isProcessing } from '../../claude/request-queue.js';
 import { cancelSecretRequest } from '../../claude/secret-request.js';
@@ -123,6 +124,7 @@ import {
   itemsIn,
   joinedLine,
   journalOfTurn,
+  journalOfUpdate,
   keep,
   noteEdited,
   noteOn,
@@ -418,7 +420,7 @@ function noteArrival(ctx: Context, item: InboxItem | undefined): QueuedMessage |
     parked: false,
     canBtw: forClaude && msg.text !== undefined && msg.text.trim() !== '' && !command,
     canBranch: forClaude && !command && ctx.chat?.type === 'private' && ctx.me?.has_topics_enabled === true,
-    diverting: false,
+    diverting: item?.branching === true,
     steering: item?.steering === true,
     handedOver: item?.handedOver,
     passedOn: false,
@@ -436,6 +438,7 @@ function noteArrival(ctx: Context, item: InboxItem | undefined): QueuedMessage |
   queued.set(key, entry);
   inFlight.set(entry.sessionKey, (inFlight.get(entry.sessionKey) ?? 0) + 1);
   if (entry.handedOver) void followHandOver(entry);
+  if (entry.diverting) void askInBranch(ctx, entry);
   return entry;
 }
 
@@ -445,16 +448,31 @@ function noteHandled(sessionKey: SessionKey): void {
   else inFlight.delete(sessionKey);
 }
 
+/**
+ * Edit the ack or take it down, once it's in the chat, if it ever got there. A bot
+ * on its way out still gets to it, since the next one may know nothing of it.
+ */
+async function changeAck(entry: QueuedMessage, change: (ackId: number) => Promise<unknown>): Promise<void> {
+  try {
+    await finish(async () => {
+      const ackId = await entry.ack;
+      if (typeof ackId === 'number') await change(ackId);
+    });
+  } catch (err) {
+    console.warn('[Queued] Could not update the ack:', sanitizeError(err));
+  }
+}
+
 /** The wait is over and the message is going through, so the ack has served. */
 function release(api: Api, entry: QueuedMessage): void {
   const key = entryKey(entry.chatId, entry.messageId);
   if (queued.get(key) !== entry) return;
   queued.delete(key);
   stopAckTimer(entry);
-  void entry.ack
-    ?.then((ackId) => (ackId === undefined ? undefined : api.deleteMessage(entry.chatId, ackId)))
-    .then(() => noteOn(entry.item, { ackId: undefined }))
-    .catch((err: unknown) => console.warn('[Queued] Could not remove the ack:', sanitizeError(err)));
+  void changeAck(entry, async (ackId) => {
+    await api.deleteMessage(entry.chatId, ackId);
+    if (entry.item?.ackId === ackId) noteOn(entry.item, { ackId: undefined });
+  });
 }
 
 /**
@@ -466,11 +484,7 @@ function takeBack(api: Api, entry: QueuedMessage, notice: string): void {
   entry.takenBack = true;
   settle(entry.item);
   stopAckTimer(entry);
-  void entry.ack
-    ?.then((ackId) => (ackId === undefined
-      ? undefined
-      : api.editMessageText(entry.chatId, ackId, notice, { reply_markup: { inline_keyboard: [] } })))
-    .catch((err: unknown) => console.warn('[Queued] Could not update the ack:', sanitizeError(err)));
+  void changeAck(entry, (ackId) => api.editMessageText(entry.chatId, ackId, notice, { reply_markup: { inline_keyboard: [] } }));
 }
 
 /**
@@ -950,13 +964,7 @@ async function notePassedOn(entry: QueuedMessage): Promise<void> {
     await entry.ack;
     return;
   }
-  const ackId = await entry.ack;
-  if (ackId === undefined || ackId === null) return;
-  try {
-    await api.editMessageText(entry.chatId, ackId, PASSED_ON, { reply_markup: { inline_keyboard: [] } });
-  } catch (err) {
-    console.warn('[Queued] Could not update the ack:', sanitizeError(err));
-  }
+  await changeAck(entry, (ackId) => api.editMessageText(entry.chatId, ackId, PASSED_ON, { reply_markup: { inline_keyboard: [] } }));
 }
 
 /** Until nothing stands between this message and Claude, or it left the line. */
@@ -1448,54 +1456,58 @@ export function askAboutLeftOver(item: InboxItem, leftOver: ParkedMessage['leftO
 async function handleBranchTap(ctx: Context, key: string): Promise<void> {
   const entry = await claimWaiting(ctx, key);
   if (!entry || !openBranch) return;
-
-  // Holds its place while the thread is opened, so it can go back in line if
-  // that fails, and doesn't slip through to the running conversation meanwhile.
   entry.diverting = true;
+  noteOn(entry.item, { branching: true });
   await ctx.answerCallbackQuery({ text: 'Opening a branch…' });
-  let opened: Awaited<ReturnType<BranchOpener>>;
-  try {
-    opened = await openBranch(ctx, entry.sessionKey, entry.update.message);
-  } catch (err) {
-    console.error(`[Queued] Branch for message ${entry.messageId} failed:`, sanitizeError(err));
-    opened = { error: 'Could not open a branch.' };
-  }
+  await askInBranch(ctx, entry);
+}
+
+/**
+ * Ask a waiting message in a branch, for which a thread has to be opened first. It
+ * holds its place meanwhile, so it can go back in line if that fails, and doesn't
+ * slip through to the running conversation. After a restart this runs again, from
+ * the message's own `ctx`.
+ */
+async function askInBranch(ctx: Context, entry: QueuedMessage): Promise<void> {
+  const journal = journalOfUpdate(entry.update);
+  const opened = await journal.step('branch', async (): ReturnType<BranchOpener> => {
+    try {
+      if (openBranch) return await openBranch(ctx, entry.sessionKey, entry.update.message);
+    } catch (err) {
+      console.error(`[Queued] Branch for message ${entry.messageId} failed:`, sanitizeError(err));
+    }
+    return { error: 'Could not open a branch.' };
+  });
+  entry.diverting = false;
 
   if ('error' in opened) {
-    entry.diverting = false;
     // Cancelled meanwhile, so there's no place in line to give back.
     if (entry.takenBack) return;
-    try {
-      await ctx.editMessageText(`${ackText(entry)}\n🌱 ${opened.error}`, { reply_markup: ackKeyboard(entry) });
-    } catch (err) {
-      console.warn('[Queued] Could not update the ack:', sanitizeError(err));
-    }
+    journal.forget('branch');
+    noteOn(entry.item, { branching: undefined });
+    await changeAck(entry, (ackId) => ctx.api.editMessageText(entry.chatId, ackId, `${ackText(entry)}\n🌱 ${opened.error}`, {
+      reply_markup: ackKeyboard(entry),
+    }));
     return;
   }
 
-  entry.diverting = false;
   entry.takenBack = true;
   stopAckTimer(entry);
   console.log(`[Queued] Asked message ${entry.messageId} in ${entry.sessionKey} in a branch, thread ${opened.threadId}`);
   sendIntoThread(entry.update, opened.threadId);
   settle(entry.item);
-  try {
-    await ctx.editMessageText(`${ASKED_IN_BRANCH} ${opened.name}`, {
+  await changeAck(entry, async (ackId) => {
+    await ctx.api.editMessageText(entry.chatId, ackId, `${ASKED_IN_BRANCH} ${opened.name}`, {
       reply_markup: opened.link ? openKeyboard([], opened.name, opened.link) : { inline_keyboard: [] },
     });
-    const ack = ctx.callbackQuery?.message;
-    if (ack) {
-      recordBranchLink({
-        chatId: ack.chat.id,
-        messageId: ack.message_id,
-        originKey: entry.sessionKey,
-        threadKey: opened.threadKey,
-        keep: [],
-      });
-    }
-  } catch (err) {
-    console.warn('[Queued] Could not update the ack:', sanitizeError(err));
-  }
+    recordBranchLink({
+      chatId: entry.chatId,
+      messageId: ackId,
+      originKey: entry.sessionKey,
+      threadKey: opened.threadKey,
+      keep: [],
+    });
+  });
 }
 
 async function handleReminderTap(ctx: Context, key: string, action: 'send' | 'drop'): Promise<void> {

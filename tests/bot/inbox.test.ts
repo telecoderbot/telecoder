@@ -14,6 +14,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, onTes
 import * as fs from 'fs';
 import * as path from 'path';
 import { Api, type Bot, type Context } from 'grammy';
+import type { BranchOpener } from '../../src/bot/middleware/queued-messages.js';
 import type { Journal } from '../../src/claude/journal.js';
 import { claudeLog } from '../helpers/claude-log.js';
 
@@ -43,6 +44,8 @@ const fx = vi.hoisted(() => {
     secretAsked: false,
     /** Messages that don't land until `until` resolves. */
     held: undefined as { text: RegExp; until: Promise<void> } | undefined,
+    /** What opens a branch, in place of the real thing. */
+    openBranch: undefined as BranchOpener | undefined,
     /** Claude Code's /btw, for the tests that ask it something: what was asked, and the answer it gives. */
     btw: undefined as { asked: string[]; answer: Promise<string> } | undefined,
   };
@@ -157,6 +160,7 @@ async function start(): Promise<Running> {
   const { config } = await import('../../src/config.js');
   const { sessionManager } = await import('../../src/claude/session-manager.js');
   const bot = await createBot();
+  if (fx.openBranch) queue.setBranchOpener(fx.openBranch);
   config.FORWARD_COMMENT_WAIT_MS = commentWaitMs;
   bot.botInfo = {
     id: 123456789,
@@ -322,6 +326,7 @@ beforeEach(async () => {
   fx.ends.clear();
   fx.held = undefined;
   fx.btw = undefined;
+  fx.openBranch = undefined;
   fx.secretAsked = false;
   fx.busy = undefined;
   fx.claudeGone = false;
@@ -434,6 +439,32 @@ describe('a message waiting behind a turn when the bot goes down', () => {
       await answer('first');
       await promptsAre('second');
     });
+  });
+
+  it('goes in a branch when that was being opened for it, and not in the running conversation', async () => {
+    fx.openBranch = () => new Promise(() => {});
+    await start();
+    const [second] = await waitingBehindATurn('second');
+    const notice = await waitingNotice(second!);
+    void tap(`queued:branch:${second}`, notice);
+    await vi.waitFor(() => expect(callsTo('answerCallbackQuery')).toHaveLength(1), WAIT);
+
+    const askedFor: (string | undefined)[] = [];
+    fx.openBranch = async (_ctx, _key, message) => {
+      askedFor.push(message.text);
+      (await import('../../src/claude/session-manager.js')).sessionManager.createSession(`${CHAT}:77`, HOME);
+      return { threadId: 77, threadKey: `${CHAT}:77`, name: '🌱 topic' };
+    };
+    await restart();
+
+    // With the turn in the conversation it came from still going on.
+    await promptsAre('second');
+    expect(askedFor).toEqual(['second']);
+    await vi.waitFor(() => expect(shownIn(notice)).toBe('🌱 Asked in a branch instead: 🌱 topic'), WAIT);
+    await answer('second');
+    await answer('first');
+    await vi.waitFor(() => expect(onDisk()).toEqual([]), WAIT);
+    expect(fx.prompts).toEqual(['second']);
   });
 
   it('gets past the group gate again, which took its mention out the first time', async () => {
