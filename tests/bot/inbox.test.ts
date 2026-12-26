@@ -72,7 +72,7 @@ vi.mock('../../src/providers/provider-router.js', async (importOriginal) => {
       });
       const over = new Promise((resolve) => {
         fx.ends.set(message, { answer: () => resolve({ text: `answer to ${message}`, toolsUsed: [] }) });
-        const stop = () => { if (!fx.slowToStop) resolve({ text: '🛑 Cancelled.', toolsUsed: [] }); };
+        const stop = () => { if (!fx.slowToStop) resolve({ text: '', toolsUsed: [] }); };
         if (abortController.signal.aborted) stop();
         else abortController.signal.addEventListener('abort', stop);
       });
@@ -489,7 +489,7 @@ describe('a turn under way when the bot goes down', () => {
     await restart();
 
     await vi.waitFor(() => expect(onDisk()).toEqual([]), WAIT);
-    expect(shownIn(live)).toBe('🛑 Cancelled.');
+    expect(shownIn(live)).toBe('🛑 Cancelled');
   });
 
   it('is said to be cut off when its claude is gone, with the prompt, and what waited behind it goes', async () => {

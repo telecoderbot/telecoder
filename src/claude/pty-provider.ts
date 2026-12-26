@@ -876,15 +876,12 @@ export class PtyProvider implements Provider {
     } catch (err) {
       // The next bot goes on with the turn.
       await unlessClosing();
-      // If the user cancelled (/cancel), the pty kill in the abort
-      // path was deliberate. Return a graceful "cancelled" response instead
-      // of bubbling the error up to handleMessage — handleCancel already
-      // showed the user a "🛑 Cancelled" banner; we just need this promise
-      // to settle cleanly so subsequent queued messages can proceed.
+      // Killing claude over a /cancel it didn't listen to was deliberate, and
+      // the turn it takes along is a stopped one, not a failed one.
       if (!isCancelled(sessionKey)) throw err;
     }
-    // Nor is there anything to say about one cancelled before its prompt went in.
-    if (!ran) return { text: '🛑 Cancelled.', toolsUsed: [] };
+    // Stopped, with nothing in it to read: it may not even have begun.
+    if (!ran) return { text: '', toolsUsed: [] };
     const { sent, screenText: finalScreenText } = ran;
     // As far as this turn goes. What comes after its end is claude's own.
     const log = readTurnInLog(sent.cwd, sent.claudeSessionId, sent.logSize);

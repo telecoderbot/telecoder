@@ -45,7 +45,7 @@ vi.mock('../../src/providers/provider-router.js', async (importOriginal) => {
         fx.prompts.push(message);
         fx.finish.set(message, () => resolve({ text: `answer to ${message}`, toolsUsed: [] }));
         options?.abortController?.signal.addEventListener('abort', () => {
-          resolve({ text: '🛑 Cancelled.', toolsUsed: [] });
+          resolve({ text: '', toolsUsed: [] });
         });
       }),
   };
