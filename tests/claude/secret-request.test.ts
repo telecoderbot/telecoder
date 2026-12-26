@@ -22,6 +22,7 @@ import {
   type SetupTokenLike,
 } from '../../src/claude/secret-request.js';
 import type { CodeOutcome } from '../../src/claude/setup-token.js';
+import { journalIn, type JournalEntries } from '../../src/claude/journal.js';
 import { hasPendingQuestionForSession } from '../../src/claude/ask-user.js';
 
 // ALLOWED_USER_IDS is 1,2,3 in vitest.config.ts, and with no ADMIN_USER_IDS
@@ -516,5 +517,90 @@ describe('requestSecret with claude setup-token', () => {
     await posted(api);
     cancelSecretRequest(String(ADMIN));
     await result;
+  });
+});
+
+describe('requestSecret over a restart of the bot', () => {
+  const LINK1 = 'https://claude.com/cai/oauth/authorize?state=one';
+  const LINK2 = 'https://claude.com/cai/oauth/authorize?state=two';
+
+  /** What is on disk of a request, and its journal as each bot in turn reads it. */
+  function disk() {
+    let file = '{}';
+    return {
+      text: () => file,
+      open: () => {
+        const entries = JSON.parse(file) as JournalEntries;
+        return journalIn(entries, () => { file = JSON.stringify(entries); });
+      },
+    };
+  }
+
+  /** The bot is gone: nothing takes messages for the request any more, and what it had is on disk. */
+  function goneWith(file: string): ReturnType<typeof disk> {
+    cancelSecretRequest(String(ADMIN));
+    const entries = JSON.parse(file) as JournalEntries;
+    return { text: () => JSON.stringify(entries), open: () => journalIn(entries, () => {}) };
+  }
+
+  const linkSetup = (link: string, token?: string): SetupTokenLike => ({
+    waitForLink: async () => link,
+    submitCode: async () => (token ? { kind: 'token', token } : { kind: 'failed', reason: 'no' }),
+    kill: () => {},
+  });
+
+  it('makes a new sign-in link, in the message that is there', async () => {
+    const { api, calls } = fakeApi();
+    const store = disk();
+    const req = baseRequest({ source: 'claude-setup-token' });
+    void requestSecret(chatCtx(api), String(ADMIN), req, undefined, { journal: store.open(), startSetupToken: () => linkSetup(LINK1) });
+    await vi.waitFor(() => expect(store.text()).toContain('"question"'));
+
+    const after = goneWith(store.text());
+    await vi.waitFor(() => expect(hasPendingSecret(String(ADMIN))).toBe(false));
+    calls.length = 0;
+    const runCommand = vi.fn(async () => okRun());
+    const result = requestSecret(chatCtx(api), String(ADMIN), req, undefined, {
+      journal: after.open(), runCommand, startSetupToken: () => linkSetup(LINK2, TOKEN),
+    });
+    await vi.waitFor(() => expect(JSON.stringify(calls.at(-1)?.other)).toContain(LINK2));
+    expect(calls.map((c) => c.method)).toEqual(['editMessageText', 'editMessageText']);
+    expect(calls[0].text).toContain('that sign-in link no longer works');
+
+    await userSends(api, 'code#state');
+    expect((await result).success).toBe(true);
+    expect(runCommand).toHaveBeenCalledWith(expect.any(String), expect.any(String), TOKEN);
+    expect(after.text()).not.toContain(TOKEN);
+  });
+
+  it('gives the same answer again without running the command again', async () => {
+    const { api } = fakeApi();
+    const store = disk();
+    const runCommand = vi.fn(async () => okRun(`stored ${REDACTED}`));
+    const first = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { journal: store.open(), runCommand });
+    await posted(api);
+    await userSends(api, SECRET);
+    const answer = await first;
+    expect(store.text()).not.toContain(SECRET);
+
+    expect(await requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { journal: store.open(), runCommand })).toEqual(answer);
+    expect(runCommand).toHaveBeenCalledOnce();
+    expect(api.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it('takes a message out of the chat from the moment it goes on, while the new link is being made', async () => {
+    const { api } = fakeApi();
+    const store = disk();
+    const req = baseRequest({ source: 'claude-setup-token' });
+    void requestSecret(chatCtx(api), String(ADMIN), req, undefined, { journal: store.open(), startSetupToken: () => linkSetup(LINK1) });
+    await vi.waitFor(() => expect(store.text()).toContain('"question"'));
+    const after = goneWith(store.text());
+    await vi.waitFor(() => expect(hasPendingSecret(String(ADMIN))).toBe(false));
+
+    void requestSecret(chatCtx(api), String(ADMIN), req, undefined, {
+      journal: after.open(), startSetupToken: () => ({ ...linkSetup(LINK2), waitForLink: () => new Promise(() => {}) }),
+    });
+    expect(await userSends(api, TOKEN)).toBe(false);
+    expect(api.deleteMessage).toHaveBeenCalled();
   });
 });

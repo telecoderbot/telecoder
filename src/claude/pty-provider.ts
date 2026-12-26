@@ -39,6 +39,7 @@ import {
 // MCP subprocess back to bot-side state (Telegram API, session topic, …).
 import './mcp-bridge.js';
 import { noteSessionCrons, forgetWakeups, restoreWakeups, wakeupsToKeep } from './session-wakeups.js';
+import { whenStepsDone } from './journal.js';
 import { onAsyncToolArmed, watchForWakeup, markTurnStart, markTurnEnd, markSelfTurnInterrupted, teardown as teardownMonitorRelay, keepRelay, restoreRelay, suspendRelays, whenRepliesSent, relayPushNotification, classifyAsyncTool, movedToBackground, noteClaudeTaskId, onTaskStopped, onAsyncToolReturned, onSubagentGone, subagentOutcome, type AsyncToolKind } from './monitor-relay.js';
 import { isSubagentTool } from './subagent-tools.js';
 import { relayUpdateBanner, scrapeUpdateBanner } from './update-banner-relay.js';
@@ -147,6 +148,8 @@ const MAX_RESTORED_PROMPT_ROWS = 16;
 const IDLE_MS = 1200;
 /** How often what the Claude host keeps of each claude is brought up to date. See _keep. */
 const KEEP_EVERY_MS = 2_000;
+/** How long a shutdown waits for what the bot is halfway through, such as posting a question (journal.ts). */
+const STEPS_GET_MS = 3_000;
 
 /**
  * Short window we wait *after* the Stop hook fires before extracting the
@@ -3329,7 +3332,7 @@ export class PtyProvider implements Provider {
     suspendRelays();
     const keepAll = () => { for (const [sessionKey, session] of this.sessions) this._keep(sessionKey, session); };
     keepAll(); // now as well: the wait below can outlast the time a shutdown gets
-    await whenRepliesSent();
+    await Promise.all([whenRepliesSent(), whenStepsDone(STEPS_GET_MS)]);
     keepAll();
     await leaveClaudeHost();
   }
@@ -3591,7 +3594,7 @@ export function preToolUseWithoutChat(): string {
   return `${DENY_MARKER_START}TeleCoder permission gate is on but has no Telegram chat on record for this session, so nobody can approve tools. Denied.${DENY_MARKER_END}`;
 }
 
-registerIpcHandler('/hook/preToolUse', async (turn, body) => {
+registerIpcHandler('/hook/preToolUse', async (turn, body, signal, journal) => {
   const toolName = String(body.tool_name ?? 'unknown');
   const toolInput = (body.tool_input ?? {}) as Record<string, unknown>;
 
@@ -3638,6 +3641,8 @@ registerIpcHandler('/hook/preToolUse', async (turn, body) => {
       toolName,
       toolInput,
       telegramCtx: ctx,
+      signal,
+      journal,
     });
     if (decision.block) {
       // Bump the inflight counter back down — the tool isn't actually going

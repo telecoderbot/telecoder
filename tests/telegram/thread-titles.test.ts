@@ -309,7 +309,7 @@ describe('thread status marks', () => {
     expect(t.editForumTopic).toHaveBeenLastCalledWith(CHAT, THREAD, { name: '❓ Topic' });
   });
 
-  it('takes a mark Telegram has off when the bot starts again', async () => {
+  it('knows a mark from before a restart, and renames only when it changes', async () => {
     const t = await load();
     t.adoptThread(KEY, 'Topic');
     t.setThreadStatus(KEY, '❓ ');
@@ -317,6 +317,11 @@ describe('thread status marks', () => {
     await vi.waitFor(() => expect(t.renamesOutstanding()).toBe(0));
 
     const reloaded = await load();
+    expect(reloaded.threadsWithStatus()).toEqual([KEY]);
+    reloaded.setThreadStatus(KEY, '❓ ');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(reloaded.editForumTopic).not.toHaveBeenCalled();
+    reloaded.setThreadStatus(KEY, '');
     await vi.waitFor(() => expect(reloaded.editForumTopic).toHaveBeenCalledWith(CHAT, THREAD, { name: 'Topic' }));
   });
 

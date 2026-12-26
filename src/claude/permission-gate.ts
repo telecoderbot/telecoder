@@ -1,7 +1,8 @@
 import type { Context } from 'grammy';
-import type { Message, MessageEntity } from 'grammy/types';
 import { config } from '../config.js';
-import { closeExpiredQuestion, createPendingQuestion } from './ask-user.js';
+import { ask, type PostedQuestion } from './ask.js';
+import type { AskUserAnswer } from './ask-user.js';
+import { memoryJournal, type Journal } from './journal.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { legacyEnv } from '../utils/legacy-env.js';
 import { getPromptResponderIds, hasGuestUsers } from '../utils/admins.js';
@@ -114,6 +115,10 @@ export interface GateRequest {
    * reads it: a command someone typed is checked as Bash, and wasn't Claude's.
    */
   toolLabel?: string;
+  /** Aborts when the call isn't waiting for the decision any more. */
+  signal?: AbortSignal;
+  /** What was asked already, before the bot restarted (journal.ts). */
+  journal?: Journal;
 }
 
 /**
@@ -166,10 +171,12 @@ export async function evaluateToolCall(req: GateRequest): Promise<GateDecision> 
 
   const { chatId, threadId } = parseSessionKey(req.sessionKey);
 
+  const { journal = memoryJournal() } = req;
   // An open auto-approve window answers the prompt instead of posting it. The
   // line it posts in its place is the point: the window buys back the button
-  // tap, not the record of what was allowed.
-  const window = consumeAutoApproval(chatId, pattern.reason);
+  // tap, not the record of what was allowed. A prompt that is up already, from
+  // before a restart, keeps waiting for its tap.
+  const window = journal.get('question') ? null : consumeAutoApproval(chatId, pattern.reason);
   if (window) {
     await announceAutoApproval(ctx, chatId, threadId, pattern.reason, req.toolInput, window);
     return { block: false, reason: '' };
@@ -180,78 +187,58 @@ export async function evaluateToolCall(req: GateRequest): Promise<GateDecision> 
   // resolved to a display name. A prompt nobody can answer is safer than one
   // the requester can answer, and the timeout still ends it either way.
   const responderIds = getPromptResponderIds(ctx.from?.id);
-  const responders = await resolveApproversInChat(ctx.api, chatId, responderIds);
-
   const optionLabels = ['✅ Allow once', '❌ Deny'];
   const timeoutMs = promptTimeoutMs();
-  const { id, promise } = createPendingQuestion(
-    optionLabels,
-    timeoutMs,
-    req.sessionKey,
-    responderIds,
-    { waitKind: 'permission' },
-  );
+  const minutes = Math.round(timeoutMs / 60000);
 
-  const keyboard = optionLabels.map((label, idx) => [{
-    text: label,
-    callback_data: `q:${id}:${idx}`,
-  }]);
+  const post = async (id: string): Promise<PostedQuestion> => {
+    const responders = await resolveApproversInChat(ctx.api, chatId, responderIds);
+    const { text, entities } = buildPromptMessage({
+      reason: pattern.reason,
+      toolName: req.toolLabel ?? req.toolName,
+      toolInput: req.toolInput,
+      requester: describeRequester(ctx),
+      responders,
+      timeoutMinutes: minutes,
+    });
+    const options = {
+      reply_markup: { inline_keyboard: optionLabels.map((label, idx) => [{ text: label, callback_data: `q:${id}:${idx}` }]) },
+      ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+    };
+    try {
+      const sent = await ctx.api.sendMessage(chatId, text, { entities, ...options });
+      return { chatId, messageId: sent.message_id, text, entities };
+    } catch (err) {
+      // The text itself can't be malformed — it is sent verbatim with no parse
+      // mode. What can fail is a text_mention for someone Telegram won't let us
+      // name here, so retry once with the formatting dropped rather than losing
+      // the prompt entirely.
+      console.error('[PermissionGate] entity send failed, retrying plain:', err instanceof Error ? err.message : err);
+      const sent = await ctx.api.sendMessage(chatId, text, options);
+      return { chatId, messageId: sent.message_id, text };
+    }
+  };
 
-  const { text, entities } = buildPromptMessage({
-    reason: pattern.reason,
-    toolName: req.toolLabel ?? req.toolName,
-    toolInput: req.toolInput,
-    requester: describeRequester(ctx),
-    responders,
-    timeoutMinutes: Math.round(timeoutMs / 60000),
-  });
-
-  const threadOpts = threadId !== undefined ? { message_thread_id: threadId } : {};
-
-  // Kept for closing the prompt if nobody answers it, with whichever entities
-  // it actually went out with.
-  let sent: Message.TextMessage;
-  let sentEntities: MessageEntity[] | undefined = entities;
+  let answer: AskUserAnswer | null | 'hung-up';
   try {
-    sent = await ctx.api.sendMessage(chatId, text, {
-      entities,
-      reply_markup: { inline_keyboard: keyboard },
-      ...threadOpts,
+    answer = await ask(ctx.api, journal, {
+      sessionKey: req.sessionKey,
+      labels: optionLabels,
+      timeoutMs,
+      responderIds,
+      waitKind: 'permission',
+      expiredNote: `No answer within ${minutes} min, so it was denied.`,
+      signal: req.signal,
+      post,
     });
   } catch (err) {
-    // The text itself can't be malformed — it is sent verbatim with no parse
-    // mode. What can fail is a text_mention for someone Telegram won't let us
-    // name here, so retry once with the formatting dropped rather than losing
-    // the prompt entirely.
-    console.error('[PermissionGate] entity send failed, retrying plain:', err instanceof Error ? err.message : err);
-    try {
-      sent = await ctx.api.sendMessage(chatId, text, {
-        reply_markup: { inline_keyboard: keyboard },
-        ...threadOpts,
-      });
-      sentEntities = undefined;
-    } catch (err2) {
-      console.error('[PermissionGate] failed to send prompt:', err2 instanceof Error ? err2.message : err2);
-      return { block: true, reason: `Failed to send approval prompt to user. Denied: ${pattern.reason}` };
-    }
+    console.error('[PermissionGate] failed to send prompt:', err instanceof Error ? err.message : err);
+    return { block: true, reason: `Failed to send approval prompt to user. Denied: ${pattern.reason}` };
   }
 
-  const answer = await promise;
-  if (answer === null) {
-    await closeExpiredQuestion(
-      ctx.api, sent, text,
-      `No answer within ${Math.round(timeoutMs / 60000)} min, so it was denied.`,
-      sentEntities,
-    );
-  }
-  if (!answer || answer.index === 1) {
-    return {
-      block: true,
-      reason: answer === null
-        ? `Nobody approved within ${Math.round(timeoutMs / 60000)} minutes. Denied: ${pattern.reason}`
-        : `An approver denied: ${pattern.reason}`,
-    };
-  }
+  if (answer === 'hung-up') return { block: true, reason: `Nobody was waiting for the approval any more. Denied: ${pattern.reason}` };
+  if (!answer) return { block: true, reason: `Nobody approved within ${minutes} minutes. Denied: ${pattern.reason}` };
+  if (answer.index === 1) return { block: true, reason: `An approver denied: ${pattern.reason}` };
   return { block: false, reason: '', approvedByPerson: true };
 }
 

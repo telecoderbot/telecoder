@@ -35,10 +35,10 @@ Telegram ⇄ grammY bot ⇄ provider router ─┬─ claude: the CLI in a pty �
 | `src/config.ts` | Zod-validated environment config |
 | `src/bot/` | Bot setup, command and message handlers, middleware, group access. `inbox.ts` keeps every message on disk until it has been dealt with |
 | `src/providers/` | Provider router, the Claude and CCR providers, switching, per-user preferences |
-| `src/claude/` | PTY provider and TUI parsing, session state and history, permission gate, scope guard, charter judge, scheduler, MCP tools |
+| `src/claude/` | PTY provider and TUI parsing, session state and history, permission gate, scope guard, charter judge, scheduler, MCP tools. `journal.ts` is how work that waits on the user, such as a question, goes on after a restart |
 | `src/bin/` | The MCP server process |
 | `src/telegram/` | Streaming, markdown to entities, splitting, task cards |
-| `src/startup/` | Restoring chats, and taking running `claude`s over, after a restart |
+| `src/startup/` | Restoring chats, taking running `claude`s over and settling open questions, after a restart |
 | `src/audio/` | Voice-note transcription |
 | `src/utils/` | Shared helpers, including download, path and error sanitizing |
 | `tests/` | Vitest suite, mirroring `src/`; `tests/claude/fixtures/tui/` holds screens recorded from a real Claude Code |

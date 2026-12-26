@@ -14,9 +14,10 @@
  */
 
 import type { Context } from 'grammy';
-import type { Message } from 'grammy/types';
 import { config } from '../config.js';
-import { closeExpiredQuestion, createPendingQuestion } from './ask-user.js';
+import { ask } from './ask.js';
+import type { AskUserAnswer } from './ask-user.js';
+import { memoryJournal, type Journal } from './journal.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { getPromptResponderIds, isAdmin } from '../utils/admins.js';
 import { EntityText, clip } from '../telegram/entities.js';
@@ -54,16 +55,18 @@ export async function screenPrompt(
   ctx: Context | undefined,
   sessionKey: string,
   message: string,
+  journal: Journal = memoryJournal(),
 ): Promise<HoldOutcome> {
   if (!isCharterJudgeEnabled()) return PROCEED;
   if (!ctx?.chat?.id) return PROCEED;
   if (isAdmin(ctx.from?.id)) return PROCEED;
 
-  const verdict = await judgeMessage(message);
+  // Judged once: asked again after a restart, Haiku can think differently.
+  const verdict = await journal.wait('verdict', () => judgeMessage(message));
   if (!verdict.hold) return PROCEED;
 
   console.log(`[PromptHold] held session:${sessionKey} user:${ctx.from?.id ?? '?'} — ${verdict.reason}`);
-  return askApprovers(ctx, sessionKey, message, verdict.reason);
+  return askApprovers(ctx, sessionKey, message, verdict.reason, journal);
 }
 
 /**
@@ -75,34 +78,38 @@ async function askApprovers(
   sessionKey: string,
   message: string,
   reason: string,
+  journal: Journal,
 ): Promise<HoldOutcome> {
   const { chatId, threadId } = parseSessionKey(sessionKey);
   // Admins, plus any approver who is not the person who sent the held message.
   const responderIds = getPromptResponderIds(ctx.from?.id);
-  const responders = await resolveApproversInChat(ctx.api, chatId, responderIds);
   const timeoutMs = holdTimeoutMs();
+  const minutes = Math.round(timeoutMs / 60000);
+  const labels = ['✅ Let it run', '❌ Block'];
 
-  const optionLabels = ['✅ Let it run', '❌ Block'];
-  const { id, promise } = createPendingQuestion(optionLabels, timeoutMs, sessionKey, responderIds);
-
-  const requester = describeRequester(ctx);
-  const { text, entities } = buildHoldMessage({
-    reason,
-    requester,
-    message,
-    responders,
-    timeoutMinutes: Math.round(timeoutMs / 60000),
-  });
-
-  const threadOpts = threadId !== undefined ? { message_thread_id: threadId } : {};
-  const keyboard = optionLabels.map((label, idx) => [{ text: label, callback_data: `q:${id}:${idx}` }]);
-
-  let sent: Message.TextMessage;
+  let answer: AskUserAnswer | null | 'hung-up';
   try {
-    sent = await ctx.api.sendMessage(chatId, text, {
-      entities,
-      reply_markup: { inline_keyboard: keyboard },
-      ...threadOpts,
+    answer = await ask(ctx.api, journal, {
+      sessionKey,
+      labels,
+      timeoutMs,
+      responderIds,
+      expiredNote: `No answer within ${minutes} min, so nothing ran.`,
+      post: async (id) => {
+        const { text, entities } = buildHoldMessage({
+          reason,
+          requester: describeRequester(ctx),
+          message,
+          responders: await resolveApproversInChat(ctx.api, chatId, responderIds),
+          timeoutMinutes: minutes,
+        });
+        const sent = await ctx.api.sendMessage(chatId, text, {
+          entities,
+          reply_markup: { inline_keyboard: labels.map((label, idx) => [{ text: label, callback_data: `q:${id}:${idx}` }]) },
+          ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+        });
+        return { chatId, messageId: sent.message_id, text, entities };
+      },
     });
   } catch (err) {
     console.error('[PromptHold] failed to post hold prompt:', err instanceof Error ? err.message : err);
@@ -114,23 +121,10 @@ async function askApprovers(
     };
   }
 
-  const answer = await promise;
-  if (answer === null) {
-    await closeExpiredQuestion(
-      ctx.api, sent, text,
-      `No answer within ${Math.round(timeoutMs / 60000)} min, so nothing ran.`,
-      entities,
-    );
+  if (!answer || answer === 'hung-up') {
+    return { proceed: false, message: `🚧 Held for approval — ${reason}. Nobody answered in ${minutes} min, so nothing ran.` };
   }
-  if (!answer || answer.index === 1) {
-    return {
-      proceed: false,
-      message: answer === null
-        ? `🚧 Held for approval — ${reason}. Nobody answered in ${Math.round(timeoutMs / 60000)} min, so nothing ran.`
-        : `🚧 Blocked — ${reason}. Nothing ran.`,
-    };
-  }
-  return PROCEED;
+  return answer.index === 1 ? { proceed: false, message: `🚧 Blocked — ${reason}. Nothing ran.` } : PROCEED;
 }
 
 interface HoldParts {

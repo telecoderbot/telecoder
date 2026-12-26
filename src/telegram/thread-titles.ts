@@ -185,8 +185,9 @@ function baseOf(title: ThreadTitle | undefined): string {
 function wantedOf(sessionKey: string): Wanted {
   let w = wanted.get(sessionKey);
   if (!w) {
-    const base = baseOf(state()[sessionKey]);
-    w = { ...(base ? { base } : {}), status: '' };
+    const title = state()[sessionKey];
+    const base = baseOf(title);
+    w = { ...(base ? { base } : {}), status: title?.status ?? '' };
     wanted.set(sessionKey, w);
   }
   return w;
@@ -348,6 +349,11 @@ export function threadDisplayName(sessionKey: string): string | undefined {
   return title.status && title.name.startsWith(title.status) ? title.name.slice(title.status.length) : title.name;
 }
 
+/** The threads whose name carries a status mark, some of them since before the bot started. */
+export function threadsWithStatus(): string[] {
+  return Object.entries(state()).filter(([, title]) => title.status && title.owner !== 'user').map(([key]) => key);
+}
+
 /** Whether the thread still has the name Telegram gave it on creation from the "All" view. */
 export function hasImplicitName(sessionKey: string): boolean {
   return state()[sessionKey]?.owner === 'implicit';
@@ -367,11 +373,6 @@ export function forgetThreadTitle(sessionKey: string): void {
 /** Start naming threads on `bot`. Call once, after auth, before the handlers. */
 export function initThreadTitles(bot: Bot): void {
   api = bot.api;
-  // A status mark is only true while the bot runs: whatever waited on its
-  // user stopped waiting when it went down.
-  for (const [sessionKey, title] of Object.entries(state())) {
-    if (title.status && title.owner !== 'user') void flush(sessionKey);
-  }
   bot.use((ctx: Context, next: NextFunction) => {
     try {
       observe(ctx);

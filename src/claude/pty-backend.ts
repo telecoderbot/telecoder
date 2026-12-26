@@ -21,7 +21,9 @@ import {
   type HostMessage,
   type SpawnOptions,
 } from '../host/protocol.js';
+import { isClosing } from '../utils/closing.js';
 import { handleIpcRequest, setIpcAddress, startIpcServer } from './ipc-server.js';
+import { abandonRequest, forgetRequest, journalOf } from './open-requests.js';
 
 interface Disposable { dispose(): void }
 
@@ -54,8 +56,11 @@ const hosted = new Map<string, HostPty>();
 /** Requests from claudes that are being answered, to abort when the caller hangs up. */
 const answering = new Map<string, AbortController>();
 
-function post(message: BotMessage): void {
-  if (connection) sendLine(connection, message);
+/** False when there is no host to tell. */
+function post(message: BotMessage): boolean {
+  if (!connection) return false;
+  sendLine(connection, message);
+  return true;
 }
 
 class HostPty implements Pty {
@@ -122,12 +127,17 @@ function onHostMessage(message: HostMessage): void {
       hosted.get(message.id)?.emitExit({ exitCode: message.exitCode, signal: message.signal });
       break;
     case 'request': {
+      // The host keeps what isn't answered, for the next bot.
+      if (isClosing()) break;
       const { request, path, headers, body } = message;
       const hangUp = new AbortController();
       answering.set(request, hangUp);
-      void handleIpcRequest(path, headers, body, hangUp.signal).then((reply) => {
+      void handleIpcRequest(path, headers, body, hangUp.signal, journalOf(request, path)).then((reply) => {
         answering.delete(request);
-        post({ type: 'response', request, status: reply.status, body: JSON.stringify(reply.body) });
+        const answered = post({ type: 'response', request, status: reply.status, body: JSON.stringify(reply.body) });
+        if (reply.unclaimed) abandonRequest(request);
+        // The next bot gets it again when the answer didn't reach the host.
+        else if (answered || hangUp.signal.aborted) forgetRequest(request);
       });
       break;
     }

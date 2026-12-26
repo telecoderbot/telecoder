@@ -31,6 +31,13 @@
  *   - one request per chat, waiting at most QUESTION_TIMEOUT_MINUTES
  *   - nothing kept: the value lives in this process until the command has
  *     run, and is never logged
+ *
+ * A request outlives a restart of the bot like any question (ask.ts), which is
+ * also what keeps the user's next message out of the conversation when they
+ * were just about to send the secret. Its journal has that a secret came, never
+ * the secret: one that came in as the bot went down is asked for again. A sign-in
+ * link is good for one run of claude setup-token, which ends with the bot, so
+ * the next one makes a new link.
  */
 
 import * as crypto from 'crypto';
@@ -38,15 +45,17 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { spawn, spawnSync } from 'child_process';
-import type { Context, MiddlewareFn } from 'grammy';
-import type { InlineKeyboardButton } from 'grammy/types';
+import type { Api, Context, MiddlewareFn } from 'grammy';
+import type { InlineKeyboardButton, Message } from 'grammy/types';
 import { EntityText, clip, type EntityMessage } from '../telegram/entities.js';
 import { envWithoutParentSession } from '../utils/claude-env.js';
 import { isAdmin } from '../utils/admins.js';
 import { sanitizeError } from '../utils/sanitize.js';
 import { getSessionKeyFromCtx, parseSessionKey } from '../utils/session-key.js';
 import { hasBeenInLine } from '../bot/middleware/second-pass.js';
-import { noteAwaitingUser, questionTimeoutMs } from './ask-user.js';
+import { messageOf, timeLeft, type OpenQuestion } from './ask.js';
+import { closeWithdrawnQuestion, noteAwaitingUser, questionTimeoutMs } from './ask-user.js';
+import { memoryJournal, type Journal } from './journal.js';
 import { sessionManager } from './session-manager.js';
 import { SetupTokenRun, looksLikeOAuthToken, type CodeOutcome } from './setup-token.js';
 
@@ -104,6 +113,10 @@ export interface SetupTokenLike {
 }
 
 export interface SecretFlowDeps {
+  /** What has been done for this request already, before the bot restarted. */
+  journal?: Journal;
+  /** Ahead of the request going out. */
+  beforePost?: () => Promise<void>;
   /** A question is up: the status bubble should say the turn is waiting. */
   onPosted?: () => Promise<void>;
   /** The request is over, however it ended. */
@@ -320,8 +333,38 @@ interface PendingSecret {
 /** Open requests, by session key. */
 const pending = new Map<string, PendingSecret>();
 
+/** A request that was open when the bot went down, and that nobody waits on any more. */
+interface LeftOpen {
+  userId: number;
+  name: string;
+  /** When its message was closed, in Unix seconds. Until then the user can be answering it. */
+  closedAt: number;
+  told: boolean;
+}
+
+/** Those, by session key, until a message comes in that was sent after it closed. */
+const leftOpen = new Map<string, LeftOpen>();
+
 export function hasPendingSecret(sessionKey: string): boolean {
   return pending.has(sessionKey);
+}
+
+/** Whether a message can be the answer to a request for a secret, and so mustn't be kept anywhere. */
+export function mayBeSecret(sessionKey: string, message: Pick<Message, 'date'>): boolean {
+  return pending.has(sessionKey) || message.date <= (leftOpen.get(sessionKey)?.closedAt ?? -1);
+}
+
+/**
+ * Close a request from before the bot restarted that claude no longer waits on.
+ * Someone may have sent the secret while the bot was away. That message is still
+ * to come in, and takes no part in the conversation.
+ */
+export async function closeLeftOpenSecret(api: Api, question: OpenQuestion): Promise<void> {
+  const left: LeftOpen = { userId: question.chatId, name: question.name ?? 'a secret', closedAt: Infinity, told: false };
+  leftOpen.set(question.sessionKey, left);
+  await closeWithdrawnQuestion(api, messageOf(question), question.text, question.entities);
+  // Telegram's clock, not ours.
+  left.closedAt = Math.floor(Date.now() / 1000) + 5;
 }
 
 /** Stop waiting on a secret in this chat, as /cancel does. False when there was none. */
@@ -350,9 +393,15 @@ export const captureSecretMessages: MiddlewareFn<Context> = async (ctx, next) =>
   // Nor is one that was waiting in line before the bot restarted.
   if ((message as { bundle?: unknown }).bundle || hasBeenInLine(ctx.update)) return next();
 
-  const keyInfo = getSessionKeyFromCtx(ctx);
-  const entry = keyInfo ? pending.get(keyInfo.sessionKey) : undefined;
-  if (!entry || !entry.capturing || ctx.from?.id !== entry.userId) return next();
+  const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
+  if (!sessionKey) return next();
+  const entry = pending.get(sessionKey);
+  const left = entry ? undefined : leftOpen.get(sessionKey);
+  if (left && message.date > left.closedAt) {
+    leftOpen.delete(sessionKey);
+    return next();
+  }
+  if (!(entry?.capturing || left) || ctx.from?.id !== (entry ?? left)?.userId) return next();
 
   let deleted = true;
   try {
@@ -361,7 +410,15 @@ export const captureSecretMessages: MiddlewareFn<Context> = async (ctx, next) =>
     deleted = false;
     console.warn('[Secret] Could not delete a captured message:', sanitizeError(err));
   }
-  entry.receive(text, deleted);
+  if (entry) entry.receive(text, deleted);
+  else if (left && !left.told) {
+    left.told = true;
+    await ctx.reply(
+      `🔐 I took what you sent while I was restarting out of the chat without passing it on, because it could be ${clip(left.name, NAME_MAX)}. `
+      + "Claude isn't waiting for that any more. If it was a message for Claude, send it again."
+      + (deleted ? '' : `\n${UNDELETED_WARNING}`),
+    ).catch(() => {});
+  }
 };
 
 /** The Cancel button under a request. Registered ahead of sequentialize too. */
@@ -392,6 +449,16 @@ function race<T>(work: Promise<T>, ended: Promise<Ending>): Promise<Raced<T>> {
 
 const refuse = (message: string): SecretResult => ({ success: false, message });
 
+const UNDELETED_WARNING = "⚠️ I couldn't delete your message, so please delete it yourself.";
+
+/** That a secret is in hand: about it, not it. */
+interface Received {
+  chars: number;
+  /** Made here by claude setup-token. */
+  madeHere: boolean;
+  undeleted: boolean;
+}
+
 /**
  * Ask the user for a secret, and run the request's command with it. Resolves
  * once the command has run or the request has ended without a secret, with
@@ -419,6 +486,8 @@ export async function requestSecret(
       + 'permission gate. Ask the owner of the bot to do this step.',
     );
   }
+  const { journal = memoryJournal() } = deps;
+  const asked = journal.get<OpenQuestion>('question');
   if (pending.has(sessionKey)) {
     return refuse('Error: a secret request is already open in this chat. Wait for it to finish first.');
   }
@@ -440,9 +509,10 @@ export async function requestSecret(
   const chatId = chat.id;
   const threadId = parseSessionKey(sessionKey).threadId;
   const thread = threadId !== undefined ? { message_thread_id: threadId } : {};
-  const id = crypto.randomBytes(4).toString('hex');
-  const waitMs = deps.waitMs ?? questionTimeoutMs();
-  const minutes = Math.max(1, Math.round(waitMs / 60_000));
+  const id = asked?.id ?? crypto.randomBytes(4).toString('hex');
+  const askedAt = asked?.askedAt ?? Date.now();
+  const waitMs = asked ? timeLeft(asked) : deps.waitMs ?? questionTimeoutMs();
+  const minutes = Math.max(1, Math.round(((asked?.until ?? askedAt + waitMs) - askedAt) / 60_000));
   const inMinutes = `${minutes} minute${minutes === 1 ? '' : 's'}`;
   const runCommand = deps.runCommand ?? runWithSecret;
 
@@ -471,8 +541,8 @@ export async function requestSecret(
   let undeleted = false;
   let toldBusy = false;
 
-  let prompt: EntityMessage = { text: '', entities: [] };
-  let messageId: number | undefined;
+  let prompt: EntityMessage = { text: asked?.text ?? '', entities: asked?.entities ?? [] };
+  let messageId = asked?.messageId;
 
   const entry: PendingSecret = {
     id,
@@ -513,14 +583,12 @@ export async function requestSecret(
     }
   };
 
-  const undeletedWarning = "⚠️ I couldn't delete your message, so please delete it yourself.";
-
   const stopped = async (why: Ending): Promise<SecretResult> => {
     accepting = false;
     console.log(`[Secret] ${sessionKey}: the request for ${req.name} ended (${why})`);
     // A message that was taken but not used can still be one the user meant
     // as the secret.
-    const warning = undeleted ? `\n${undeletedWarning}` : '';
+    const warning = undeleted ? `\n${UNDELETED_WARNING}` : '';
     if (why === 'timeout') {
       await show(`⏱️ Nothing came within ${minutes} min, so Claude carried on without it.${warning}`);
       return {
@@ -541,7 +609,8 @@ export async function requestSecret(
   };
 
   pending.set(sessionKey, entry);
-  const stopAwaiting = noteAwaitingUser(sessionKey, 'secret');
+  const stopAwaiting = noteAwaitingUser(sessionKey, 'secret', askedAt);
+  journal.waiting();
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
@@ -553,129 +622,160 @@ export async function requestSecret(
   let setup: SetupTokenLike | undefined;
   console.log(`[Secret] ${sessionKey}: asking for ${req.name} (${req.source})`);
 
-  try {
-    let link: string | undefined;
-    let setupProblem: string | undefined;
-    if (req.source === 'claude-setup-token') {
-      try {
-        setup = (deps.startSetupToken ?? (() => new SetupTokenRun()))();
-        const got = await race(setup.waitForLink(LINK_TIMEOUT_MS), ended);
-        if (!got.ok) return await stopped(got.why);
-        link = got.value;
-      } catch (err) {
-        setupProblem = err instanceof Error ? err.message : String(err);
-        console.warn(`[Secret] ${sessionKey}: claude setup-token didn't start: ${sanitizeError(err)}`);
-        setup?.kill();
-        setup = undefined;
-      }
-    }
-
+  /** Put it in the chat, or bring the message from before a restart up to date. */
+  const post = async (link: string | undefined, setupProblem: string | undefined): Promise<void> => {
     prompt = buildSecretPrompt(req, cwd, { link, setupProblem });
-    let sent;
-    try {
-      sent = await ctx.api.sendMessage(chatId, prompt.text, {
-        entities: prompt.entities,
-        reply_markup: { inline_keyboard: secretKeyboard(id, link) },
-        ...thread,
-      });
-    } catch (err) {
-      if (!link) throw err;
-      // Should Telegram refuse the link as a button, the one in the text
-      // still works.
-      console.warn(`[Secret] ${sessionKey}: sending with the sign-in button failed: ${sanitizeError(err)}`);
-      sent = await ctx.api.sendMessage(chatId, prompt.text, {
-        entities: prompt.entities,
-        reply_markup: { inline_keyboard: secretKeyboard(id) },
-        ...thread,
-      });
+    const message = { chatId, text: prompt.text, entities: prompt.entities };
+    if (asked) {
+      journal.set('question', { ...asked, ...message });
+      const lost = journal.get('received') !== undefined;
+      await show(lost ? '⚠️ I restarted just as your message came in, so I lost it. Please send it again.' : undefined, secretKeyboard(id, link));
+      return;
     }
-    // Both at once: the request is on screen, so a message can be an answer
-    // to it from now on, and one that came in before the next line ran would
-    // be taken for a second paste and dropped.
-    messageId = sent.message_id;
-    accepting = true;
+    await journal.step<OpenQuestion>('question', async () => {
+      await deps.beforePost?.();
+      const send = (keyboard: InlineKeyboardButton[][]) => ctx.api.sendMessage(chatId, prompt.text, {
+        entities: prompt.entities,
+        reply_markup: { inline_keyboard: keyboard },
+        ...thread,
+      });
+      const sent = await send(secretKeyboard(id, link)).catch((err) => {
+        if (!link) throw err;
+        // Should Telegram refuse the link as a button, the one in the text
+        // still works.
+        console.warn(`[Secret] ${sessionKey}: sending with the sign-in button failed: ${sanitizeError(err)}`);
+        return send(secretKeyboard(id));
+      });
+      // Both at once: the request is on screen, so a message can be an answer
+      // to it from now on, and one that came in before the next line ran would
+      // be taken for a second paste and dropped.
+      messageId = sent.message_id;
+      accepting = true;
+      return { kind: 'secret', id, sessionKey, ...message, messageId, askedAt, until: askedAt + waitMs, name: req.name };
+    });
     await deps.onPosted?.();
+  };
 
-    let secret: string | undefined;
-    let madeHere = false;
-    let codes = 0;
-    while (secret === undefined) {
-      const got = await race(nextText(), ended);
-      if (!got.ok) return await stopped(got.why);
-      const text = got.value.trim();
-      if (!text) continue;
+  try {
+    let ran = journal.get<CommandRun>('ran');
+    let received = journal.get<Received>('received');
+    if (!ran && journal.get('running')) {
+      console.log(`[Secret] ${sessionKey}: the bot restarted while the command for ${req.name} ran`);
+      await show("⚠️ I restarted while the command ran, so I can't tell whether it finished.");
+      return refuse(
+        `The user sent ${req.name} and your command was started with it, but TeleCoder restarted while it ran. `
+        + "Whether it finished is unknown, and its output is lost. Check what it did before you ask for the secret again.",
+      );
+    }
 
-      if (!setup || looksLikeOAuthToken(text)) {
-        if (pattern && !pattern.test(text)) {
+    if (!ran || !received) {
+      let link: string | undefined;
+      let setupProblem: string | undefined;
+      if (req.source === 'claude-setup-token') {
+        if (asked) await show('⏳ I restarted, so that sign-in link no longer works. Making a new one…');
+        try {
+          setup = (deps.startSetupToken ?? (() => new SetupTokenRun()))();
+          const got = await race(setup.waitForLink(LINK_TIMEOUT_MS), ended);
+          if (!got.ok) return await stopped(got.why);
+          link = got.value;
+        } catch (err) {
+          setupProblem = err instanceof Error ? err.message : String(err);
+          console.warn(`[Secret] ${sessionKey}: claude setup-token didn't start: ${sanitizeError(err)}`);
+          setup?.kill();
+          setup = undefined;
+        }
+      }
+      if (asked) accepting = true;
+      await post(link, setupProblem);
+
+      let secret: string | undefined;
+      let madeHere = false;
+      let codes = 0;
+      while (secret === undefined) {
+        const got = await race(nextText(), ended);
+        if (!got.ok) return await stopped(got.why);
+        const text = got.value.trim();
+        if (!text) continue;
+
+        if (!setup || looksLikeOAuthToken(text)) {
+          if (pattern && !pattern.test(text)) {
+            await show(
+              `❌ That doesn't look like ${req.name}, so I deleted it without using it. Send it again, or tap Cancel.`,
+              secretKeyboard(id, link),
+            );
+            continue;
+          }
+          secret = text;
+          break;
+        }
+
+        // Anything else, while claude setup-token waits, is the sign-in code.
+        accepting = false;
+        codes++;
+        await show('⏳ Checking the code…');
+        const checked = await race(setup.submitCode(text, CODE_CHECK_TIMEOUT_MS), ended);
+        if (!checked.ok) return await stopped(checked.why);
+        const outcome = checked.value;
+        if (outcome.kind === 'token') {
+          secret = outcome.token;
+          madeHere = true;
+          break;
+        }
+        if (outcome.kind === 'rejected' && outcome.link && codes < MAX_CODE_ATTEMPTS) {
+          link = outcome.link;
+          prompt = buildSecretPrompt(req, cwd, { link });
           await show(
-            `❌ That doesn't look like ${req.name}, so I deleted it without using it. Send it again, or tap Cancel.`,
+            `❌ That code wasn't accepted: ${clip(outcome.reason, 300)}\n\nOpen the sign-in page again for a new code, and send me that.`,
             secretKeyboard(id, link),
           );
+          accepting = true;
           continue;
         }
-        secret = text;
-        break;
+        console.log(`[Secret] ${sessionKey}: claude setup-token gave no token for ${req.name}`);
+        await show(`❌ No token: ${clip(outcome.reason, 300)}`);
+        return {
+          success: false,
+          message: `The user tried to make ${req.name} with claude setup-token, but it gave no token: ${outcome.reason}\n\n`
+            + 'Nothing was run. Call telecoder_request_secret again to give them another go.',
+        };
       }
 
-      // Anything else, while claude setup-token waits, is the sign-in code.
+      // The secret is in hand: from here on, nothing the user sends is one.
       accepting = false;
-      codes++;
-      await show('⏳ Checking the code…');
-      const checked = await race(setup.submitCode(text, CODE_CHECK_TIMEOUT_MS), ended);
-      if (!checked.ok) return await stopped(checked.why);
-      const outcome = checked.value;
-      if (outcome.kind === 'token') {
-        secret = outcome.token;
-        madeHere = true;
-        break;
-      }
-      if (outcome.kind === 'rejected' && outcome.link && codes < MAX_CODE_ATTEMPTS) {
-        link = outcome.link;
-        prompt = buildSecretPrompt(req, cwd, { link });
-        await show(
-          `❌ That code wasn't accepted: ${clip(outcome.reason, 300)}\n\nOpen the sign-in page again for a new code, and send me that.`,
-          secretKeyboard(id, link),
-        );
-        accepting = true;
-        continue;
-      }
-      console.log(`[Secret] ${sessionKey}: claude setup-token gave no token for ${req.name}`);
-      await show(`❌ No token: ${clip(outcome.reason, 300)}`);
-      return {
-        success: false,
-        message: `The user tried to make ${req.name} with claude setup-token, but it gave no token: ${outcome.reason}\n\n`
-          + 'Nothing was run. Call telecoder_request_secret again to give them another go.',
-      };
+      clearTimeout(timer);
+      setup?.kill();
+      setup = undefined;
+      received = { chars: secret.length, madeHere, undeleted };
+      journal.set('received', received);
+      await show(madeHere
+        ? '⏳ Token made. Running the command…'
+        : `⏳ Got it, ${undeleted ? 'though I could not delete your message' : 'and deleted your message'}. Running the command…`);
+
+      const value = secret;
+      secret = undefined;
+      ran = await journal.step('ran', async () => {
+        journal.set('running', true);
+        const run = await runCommand(req.command, cwd, value);
+        return { ...run, output: tailOf(run.output, OUTPUT_FOR_AGENT) };
+      });
     }
-
-    // The secret is in hand: from here on, nothing the user sends is one.
-    accepting = false;
-    clearTimeout(timer);
-    setup?.kill();
-    setup = undefined;
-    const secretLength = secret.length;
-    await show(madeHere
-      ? '⏳ Token made. Running the command…'
-      : `⏳ Got it, ${undeleted ? 'though I could not delete your message' : 'and deleted your message'}. Running the command…`);
-
-    const run = await runCommand(req.command, cwd, secret);
-    secret = undefined;
-    const exit = describeExit(run);
-    const ok = !run.timedOut && run.exitCode === 0;
+    ({ undeleted } = received);
+    const exit = describeExit(ran);
+    const ok = !ran.timedOut && ran.exitCode === 0;
     console.log(`[Secret] ${sessionKey}: ran the command for ${req.name}: ${exit}`);
 
     await show(statusWithOutput(
       ok ? '✅ Done: the command finished OK.' : `❌ The command failed (${exit}), and the secret wasn't kept.`,
-      run.output,
-      undeleted ? undeletedWarning : undefined,
+      ran.output,
+      undeleted ? UNDELETED_WARNING : undefined,
     ));
 
-    const got = madeHere
+    const got = received.madeHere
       ? `The user made ${req.name} with claude setup-token on this machine`
-      : `The user sent ${req.name} (${secretLength} characters)`;
+      : `The user sent ${req.name} (${received.chars} characters)`;
     const lines = [`${got}, and your command ran with it: ${exit}.`];
-    lines.push(run.output
-      ? `Output, with the secret shown as ${REDACTED}:\n${tailOf(run.output, OUTPUT_FOR_AGENT)}`
+    lines.push(ran.output
+      ? `Output, with the secret shown as ${REDACTED}:\n${ran.output}`
       : 'It printed nothing.');
     if (!ok) {
       lines.push('The secret was not kept. To try again, fix the command and call telecoder_request_secret again.');

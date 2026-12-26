@@ -106,6 +106,7 @@ import { stopTypedAnswers } from '../../claude/typed-answer.js';
 import { setMidTurnSource } from '../../claude/mid-turn-messages.js';
 import { getPtyProvider } from '../../providers/claude-provider.js';
 import { hasGuestUsers, isAdmin } from '../../utils/admins.js';
+import { unlessClosing } from '../../utils/closing.js';
 import { ensureStateDir, getStateDir, readJsonFile, writeJsonFile } from '../../utils/json-store.js';
 import { openKeyboard, recordBranchLink } from '../branch-links.js';
 import {
@@ -119,7 +120,6 @@ import {
   noteOn,
   putBack,
   settle,
-  unlessClosing,
   waitingItems,
   whenInLine,
   type InboxItem,

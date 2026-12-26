@@ -1,7 +1,9 @@
 import * as http from 'http';
-import { randomBytes, timingSafeEqual } from 'crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import type { AgentOptions } from '../providers/types.js';
 import { legacyEnv } from '../utils/legacy-env.js';
+import { memoryJournal, type Journal } from './journal.js';
+import { forgetRequest, journalOf } from './open-requests.js';
 
 /**
  * Loopback HTTP server used by:
@@ -149,11 +151,15 @@ const NO_CHAT_MESSAGE =
  * subprocess drops a tool call claude has cancelled, and dies with its pty.
  * A handler that holds something open for the call, like a request the user
  * hasn't answered yet, can stop waiting on it then.
+ *
+ * `journal` is the call's own. A call not answered yet when the bot restarts
+ * comes in again, and its handler runs again from the top (journal.ts).
  */
 export type IpcHandler = (
   turn: ActiveTurn,
   body: Record<string, unknown>,
   signal: AbortSignal,
+  journal: Journal,
 ) => Promise<unknown> | unknown;
 
 export interface IpcHandlerOptions {
@@ -257,14 +263,17 @@ function extractSessionId(
 
 /**
  * Answer one call of a hook or an MCP tool. `headers` are the request's, names
- * in lower case; its token has been checked by whoever took the call.
+ * in lower case; its token has been checked by whoever took the call. The answer
+ * is `unclaimed` when there was no chat to run it in, though there may have been
+ * before a restart, with something open in it.
  */
 export async function handleIpcRequest(
   path: string,
   headers: http.IncomingHttpHeaders,
   body: string,
   signal: AbortSignal,
-): Promise<{ status: number; body: unknown }> {
+  journal: Journal = memoryJournal(),
+): Promise<{ status: number; body: unknown; unclaimed?: true }> {
   let payload: Record<string, unknown>;
   try {
     payload = body ? JSON.parse(body) : {};
@@ -299,11 +308,11 @@ export async function handleIpcRequest(
     const reply = registered.noTurn
       ? registered.noTurn(payload)
       : isTool ? { success: false, message: NO_CHAT_MESSAGE } : { ok: true, ignored: true };
-    return { status: 200, body: reply };
+    return { status: 200, body: reply, unclaimed: true };
   }
 
   try {
-    return { status: 200, body: (await registered.fn(turn, payload, signal)) ?? { ok: true } };
+    return { status: 200, body: (await registered.fn(turn, payload, signal, journal)) ?? { ok: true } };
   } catch (err) {
     console.error(`[IPC] Handler ${path} threw:`, err);
     return { status: 500, body: { error: err instanceof Error ? err.message : String(err) } };
@@ -335,9 +344,14 @@ export async function startIpcServer(): Promise<{ port: number }> {
       res.on('close', () => {
         if (!res.writableFinished) hangUp.abort();
       });
-      const reply = await handleIpcRequest((req.url || '/').split('?')[0], req.headers, body, hangUp.signal);
+      const path = (req.url || '/').split('?')[0];
+      // This one can't come in again: claude ends with the bot. The journal is
+      // for closing what it asked, should that happen (startup/open-questions.ts).
+      const id = randomUUID();
+      const reply = await handleIpcRequest(path, req.headers, body, hangUp.signal, journalOf(id, path));
       res.writeHead(reply.status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(reply.body));
+      forgetRequest(id);
     });
   });
 

@@ -83,6 +83,12 @@ next message is a new prompt. Messages already waiting behind the turn still go 
 afterwards, unlike with `/cancel`, which drops them. Claude Code's own question dialog
 gets an **Esc — cancel** button that does the same.
 
+Claude can also ask while no message of yours is being worked on, for instance when a
+background command has ended. Such a question stays open while the bot restarts, if
+[Claude Code keeps running through that](multiple-bots.md): its buttons still work, and an
+answer you give in the meantime counts. The same goes for a poll, a permission prompt and a
+request for a secret.
+
 ## Answering Claude Code's dialogs
 
 Claude Code's own dialogs arrive as buttons too: a permission prompt, a menu like `/mcp`

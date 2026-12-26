@@ -10,8 +10,8 @@
  * that moment). Users can change votes afterward but we've already returned.
  */
 
-import { questionTimeoutMs } from './ask-user.js';
-import { startWaiting, type EndWait } from './waiting-on-user.js';
+import { noteAwaitingUser, questionTimeoutMs } from './ask-user.js';
+import type { EndWait } from './waiting-on-user.js';
 
 interface PendingPollEntry {
   resolve: (answer: PollAnswer | null) => void;
@@ -44,7 +44,8 @@ function clearPending(pollId: string, timedOut = false): PendingPollEntry | unde
 /**
  * Register a pending poll keyed by Telegram's poll_id (returned from
  * bot.api.sendPoll). The poll_id is unique per poll instance and what
- * arrives back on poll_answer updates.
+ * arrives back on poll_answer updates. `since` is for one that was open
+ * before the bot restarted.
  */
 export function createPendingPoll(
   pollId: string,
@@ -52,6 +53,7 @@ export function createPendingPoll(
   allowsMultiple: boolean,
   sessionKey?: string,
   timeoutMs: number = questionTimeoutMs(),
+  since?: number,
 ): Promise<PollAnswer | null> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
@@ -60,9 +62,19 @@ export function createPendingPoll(
     }, timeoutMs);
     pending.set(pollId, {
       resolve, timer, optionLabels, allowsMultiple, sessionKey,
-      endWait: sessionKey ? startWaiting(sessionKey, 'poll') : () => {},
+      endWait: sessionKey ? noteAwaitingUser(sessionKey, 'poll', since) : () => {},
     });
   });
+}
+
+/** The session a poll was asked in, while its vote is waited on. */
+export function getPollSession(pollId: string): string | undefined {
+  return pending.get(pollId)?.sessionKey;
+}
+
+/** Stop waiting for a vote: its promise never settles. */
+export function withdrawPendingPoll(pollId: string): void {
+  clearPending(pollId);
 }
 
 /**

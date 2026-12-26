@@ -1,7 +1,7 @@
 /**
- * Pending-question registry for telecoder_ask_user MCP tool.
+ * The questions the bot is waiting on an answer to, and how one looks.
  *
- * When Claude calls telecoder_ask_user, the MCP tool body:
+ * Whoever asks (ask.ts):
  *   1. Calls createPendingQuestion() → gets { id, promise }
  *   2. Sends a Telegram message with an inline keyboard whose buttons have
  *      callback_data = `q:<id>:<optionIndex>`
@@ -16,9 +16,8 @@
  * and the caller closes the message (closeExpiredQuestion) so its keyboard
  * doesn't outlive the wait.
  *
- * In-memory only — a restart forgets every open question without touching its
- * message. The first tap on one of those gets the expired answer, and the tap
- * handler takes the dead keyboard down then.
+ * What's in here ends with the bot. After a restart whoever asked opens the
+ * question again, under the id it had.
  */
 
 import * as crypto from 'crypto';
@@ -253,8 +252,9 @@ export async function closeWithdrawnQuestion(
   api: Pick<Api, 'editMessageText' | 'editMessageReplyMarkup'>,
   message: { chat: { id: number }; message_id: number },
   text: string,
+  entities?: MessageEntity[],
 ): Promise<void> {
-  await closeQuestion(api, message, appendFooter(text, '🚫 Claude stopped waiting for an answer.'));
+  await closeQuestion(api, message, appendFooter(text, '🚫 Claude stopped waiting for an answer.'), entities);
 }
 
 async function closeQuestion(
@@ -268,7 +268,9 @@ async function closeQuestion(
     try {
       await api.editMessageText(chatId, message.message_id, closed, entities ? { entities } : undefined);
       return true;
-    } catch {
+    } catch (err) {
+      // It was closed just before the bot restarted.
+      if (err instanceof Error && err.message.includes('message is not modified')) return true;
       // Losing the note is cosmetic; a live keyboard on a closed question is
       // not — fall through and take the keyboard down on its own.
     }
@@ -361,15 +363,17 @@ function clearPending(id: string, timedOut = false): PendingEntry | undefined {
 /**
  * Register a new pending question. Returns a short id (hex) and a promise
  * that resolves with the user's selected option, or `null` on timeout.
+ *
+ * With `id` and `since` it's one that was open before the bot restarted.
  */
 export function createPendingQuestion(
   optionLabels: string[],
   timeoutMs: number = questionTimeoutMs(),
   sessionKey?: string,
   allowedResponderIds?: number[],
-  opts?: { ownerCloses?: boolean; cancellable?: boolean; waitKind?: WaitKind },
+  opts?: { ownerCloses?: boolean; cancellable?: boolean; waitKind?: WaitKind; id?: string; since?: number },
 ): { id: string; promise: Promise<AskUserAnswer | null> } {
-  const id = crypto.randomBytes(4).toString('hex');
+  const id = opts?.id ?? crypto.randomBytes(4).toString('hex');
   let resolveFn!: (answer: AskUserAnswer | null) => void;
   const promise = new Promise<AskUserAnswer | null>((resolve) => {
     resolveFn = resolve;
@@ -388,7 +392,7 @@ export function createPendingQuestion(
     ...(allowedResponderIds && allowedResponderIds.length > 0 ? { allowedResponderIds } : {}),
     ...(opts?.ownerCloses ? { ownerCloses: true } : {}),
     ...(opts?.cancellable ? { cancellable: true } : {}),
-    endWait: sessionKey ? startWaiting(sessionKey, opts?.waitKind ?? 'question') : () => {},
+    endWait: sessionKey ? startWaiting(sessionKey, opts?.waitKind ?? 'question', opts?.since) : () => {},
   });
   if (sessionKey) {
     pendingBySession.set(sessionKey, (pendingBySession.get(sessionKey) ?? 0) + 1);
@@ -400,7 +404,7 @@ export function createPendingQuestion(
  * Take a question back without answering it: its promise never settles, and a
  * later tap gets the expired toast. For an asker that stopped needing the
  * answer — the memory guard whose wait found room before anyone tapped, or
- * an ask_user call claude cancelled.
+ * an ask_user call claude cancelled. Nothing happens to one that is settled.
  */
 export function withdrawPendingQuestion(id: string): void {
   clearPending(id);
@@ -507,9 +511,9 @@ export function getQuestionResponders(id: string): number[] | undefined {
  * request, as one: the status bubble says the turn is waiting on them.
  * Returns the call that ends the wait, which is safe to make more than once.
  */
-export function noteAwaitingUser(sessionKey: string, kind: WaitKind = 'question'): EndWait {
+export function noteAwaitingUser(sessionKey: string, kind: WaitKind = 'question', since?: number): EndWait {
   pendingBySession.set(sessionKey, (pendingBySession.get(sessionKey) ?? 0) + 1);
-  const endWait = startWaiting(sessionKey, kind);
+  const endWait = startWaiting(sessionKey, kind, since);
   let ended = false;
   return (timedOut = false) => {
     if (ended) return;

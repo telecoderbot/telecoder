@@ -7,7 +7,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const setThreadStatus = vi.fn();
-vi.mock('../../src/telegram/thread-titles.js', () => ({ setThreadStatus }));
+const threadsWithStatus = vi.fn((): string[] => []);
+vi.mock('../../src/telegram/thread-titles.js', () => ({ setThreadStatus, threadsWithStatus }));
 
 const { startWaiting, resetWaitingForTest } = await import('../../src/claude/waiting-on-user.js');
 import type { Context } from 'grammy';
@@ -65,6 +66,25 @@ describe('waiting mark', () => {
     startWaiting(KEY, 'dialog');
     await vi.advanceTimersByTimeAsync(mark.END_GRACE_MS * 2);
     expect(setThreadStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts how long a question waited before a restart', async () => {
+    startWaiting(KEY, 'question', Date.now() - 50_000);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(setThreadStatus).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(setThreadStatus).toHaveBeenLastCalledWith(KEY, mark.WAITING_MARK);
+  });
+
+  it('after a restart, leaves the mark on a thread that still waits and takes it off the others', async () => {
+    threadsWithStatus.mockReturnValueOnce([KEY, '42:8']);
+    const end = startWaiting(KEY, 'question', Date.now() - 5 * 60_000);
+    mark.settleWaitingMarks();
+    expect(setThreadStatus.mock.calls).toEqual([['42:8', '']]);
+
+    end();
+    await vi.advanceTimersByTimeAsync(mark.END_GRACE_MS);
+    expect(setThreadStatus).toHaveBeenLastCalledWith(KEY, '');
   });
 
   it('keeps the mark on a question that timed out until the user is back in the thread', async () => {

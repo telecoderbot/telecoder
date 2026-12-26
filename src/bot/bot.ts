@@ -10,6 +10,7 @@ import { redactSecrets } from '../utils/sanitize.js';
 import { BOT_ID, config } from '../config.js';
 import { buildSessionKey } from '../utils/session-key.js';
 import { initInbox, itemOf, keepUntilHandled, settle } from './inbox.js';
+import { initOpenRequests } from '../claude/open-requests.js';
 import { authMiddleware } from './middleware/auth.middleware.js';
 import { adminOnly, adminOrApproverOnly } from './middleware/admin-only.js';
 import {
@@ -129,7 +130,7 @@ import { handleThreadCleanup, handleThreadCleanupCallback } from './handlers/com
 import { handleThreads, handleThreadsCallback } from './handlers/command/threads.js';
 import { handleCtrlB } from './handlers/command/background.js';
 import { initThreadsSetup } from '../telegram/threads-setup.js';
-import { resolvePendingPoll } from '../claude/poll-user.js';
+import { handlePollVote } from './handlers/poll-vote.js';
 import { captureSecretMessages, handleSecretCallback } from '../claude/secret-request.js';
 import { captureTypedAnswers } from '../claude/typed-answer.js';
 import { registerBotCommandName } from '../claude/command-parser.js';
@@ -169,11 +170,10 @@ async function handleAskUserCallback(ctx: Context): Promise<void> {
   const outcome = cancel ? cancelPendingQuestion(id, ctx.from?.id) : resolvePendingQuestion(id, idx, ctx.from?.id);
   if (outcome === 'expired') {
     await ctx.answerCallbackQuery({ text: 'This question already expired.' });
-    // A question that timed out is closed by whoever was waiting on it, but a
-    // restart forgets every open question without touching its message. Take
-    // the keyboard down so it stops looking answerable. Text left alone: a
-    // quick second tap on a question just answered lands here too, and its
-    // "✅ Answered" footer must survive.
+    // A question that timed out is closed by whoever was waiting on it, but one
+    // can be left behind by a crash. Take the keyboard down so it stops looking
+    // answerable. Text left alone: a quick second tap on a question just
+    // answered lands here too, and its "✅ Answered" footer must survive.
     try {
       await ctx.editMessageReplyMarkup();
     } catch {
@@ -274,6 +274,7 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // Start the IPC server for hook callbacks and the standalone MCP subprocess.
   // Awaited so the bound port is known before anything else tries to spawn a
   // subprocess that needs to reach us. Under a launcher the Claude host has it.
+  initOpenRequests();
   if (!await connectClaudeHost(BOT_ID)) await startIpcServer();
 
   // Support an HTTP or HTTPS proxy for the Telegram API (useful in restricted networks)
@@ -329,6 +330,10 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // Before everything else, so /botrebuild's "when idle" sees an update from
   // the moment it arrives until its reply has gone out.
   bot.use(countUpdatesInFlight);
+
+  // Resolve pending telecoder_poll_user MCP calls on first vote. Ahead of the
+  // gates, which can't place a vote: this has a gate of its own.
+  bot.on('poll_answer', handlePollVote);
 
   // Apply auth middleware to all updates
   bot.use(authMiddleware);
@@ -681,20 +686,6 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
     }
     // Note: `tasks:` callback queries are handled by the pre-sequentialize
     // bot.callbackQuery handler above so they remain responsive mid-stream.
-  });
-
-  // Resolve pending telecoder_poll_user MCP calls on first vote. Must be
-  // registered before the catch-all paths so the poll_answer update reaches
-  // us; non-anonymous polls only fire poll_answer for non-anonymous voting,
-  // which is required for the resolve-on-first-vote semantics to work.
-  bot.on('poll_answer', async (ctx) => {
-    const pa = ctx.pollAnswer;
-    if (!pa) return;
-    const resolved = resolvePendingPoll(pa.poll_id, pa.option_ids);
-    if (!resolved) {
-      // Not a TeleCoder-tracked poll — ignore (could be a user-created poll
-      // in the same chat).
-    }
   });
 
   // The bot a /newbot button created. The handler checks for an admin itself,

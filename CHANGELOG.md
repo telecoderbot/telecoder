@@ -22,7 +22,6 @@ reasoning — the commit bodies are the long form, this is the index.
   It's in the `/botrestart` menu too, and `/botversion` and `/botstatus` name it
   when an update changed the launcher. The launcher has to be restarted by hand
   once to learn it.
-
 - **Waiting messages survive a restart.** A message queued behind a turn, or
   still being gathered with the ones sent along with it, was lost when the bot
   restarted or crashed, with *⏳ Queued* still standing under it. Messages are now
@@ -30,15 +29,33 @@ reasoning — the commit bodies are the long form, this is the index.
   back, in the order they were sent and ahead of anything new. After more than
   an hour without a bot, or a few crashes in a row, it asks about each first. A
   bot command or a button tap that was waiting its turn is carried out too.
+- **A question Claude asked between turns survives a restart**, where Claude Code
+  does. When Claude asks by itself, say after a background command ended, the
+  restart used to leave the question in the chat with buttons that did nothing
+  and ask it a second time. Now it stays the same question: its buttons, a typed
+  answer and the answers already given in a form all count, also those given
+  while the bot was away. Polls, permission prompts and requests for a secret
+  stay open too. A secret itself is never written to disk, so one that arrives in
+  the very moment the bot stops is asked for again.
 
 ### Changed
 
 - **`/cancel` while a spinoff is still compacting drops its task as well**, as it
   does for `/refocus`. The task used to start all the same, in a conversation
   that hadn't been compacted.
+- **A permission prompt or a poll closes when Claude stops waiting for it**, as a
+  question did already. It used to stay open after `/cancel`, with buttons that
+  did nothing.
 
 ### Fixed
 
+- **A vote in Claude's poll reaches Claude.** Every vote was turned away as coming
+  from nobody, since Telegram doesn't say in which chat it was given, so each poll
+  ran out of time. In a private chat your vote counts, in a group that of anyone
+  who can prompt the bot there. Claude's answer now comes below the poll, as it
+  does for a question with buttons.
+- **The 💡 suggestion and ↩️ Send it again buttons work after a restart.** They used
+  to be forgotten with it.
 - **A thread's last use is recorded again.** Since the SDK transport was removed
   in 1.3.0, only starting a conversation counted as using it. `/threadcleanup`
   could offer a thread in daily use as idle, `/threads` and `/resume` showed and

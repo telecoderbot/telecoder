@@ -22,9 +22,9 @@
  * user's own words, as the "Type something" row does in Claude Code's dialog
  * (see typed-answer.ts), and moves on the way a tap does.
  *
- * The form is in-memory, like single questions: a restart forgets it, and the
- * first tap afterwards takes the dead keyboard down. One clock for all of it
- * (QUESTION_TIMEOUT_MINUTES), from posting to Submit.
+ * A form outlives a restart of the bot like a single question does (ask.ts), with
+ * the answers it had so far. One clock for all of it (QUESTION_TIMEOUT_MINUTES),
+ * from posting to Submit.
  *
  * Callback data (≤ 64 bytes, id is 8 hex chars):
  *   qf:<id>:o:<q>:<idx>   pick option idx on question q
@@ -43,9 +43,9 @@ import {
   optionLetter,
 } from '../telegram/lettered-options.js';
 import { describeResponderRefusal } from '../telegram/admin-mention.js';
+import { messageOf, waitForAnswer, type Before, type OpenQuestion } from './ask.js';
 import {
   CANCEL_QUESTION_BUTTON,
-  answerOrHangUp,
   buildAskUserExpiredNote,
   closeCancelledQuestion,
   closeExpiredQuestion,
@@ -54,9 +54,9 @@ import {
   questionTimeoutMinutes,
   questionTimeoutMs,
 } from './ask-user.js';
+import { memoryJournal, type Journal } from './journal.js';
 import {
   TYPED_ANSWER_HINT,
-  acceptTypedAnswers,
   acknowledgeTypedAnswer,
   shownTypedAnswer,
 } from './typed-answer.js';
@@ -107,9 +107,15 @@ interface FormState extends FormView {
   resolve: (outcome: FormOutcome) => void;
   timer: NodeJS.Timeout;
   endWait: (timedOut?: boolean) => void;
-  /** The body as last rendered, so an expiry can be written under it. */
-  lastText: string;
   allowedResponderIds?: number[];
+  /** Told what the form says after each change. */
+  changed: (text: string, picks: FormPicks) => void;
+}
+
+/** How far the user is with a form, as it is kept over a restart. JSON has no `undefined` in a list. */
+interface FormPicks {
+  answers: (FormPick | null)[];
+  cur: number;
 }
 
 const pending: Map<string, FormState> = new Map();
@@ -329,8 +335,9 @@ function clearPending(id: string, timedOut = false): FormState | undefined {
 
 /**
  * Register a form. The promise resolves with every answer once the user taps
- * Submit, `'cancelled'` on a tap on Cancel, or `null` when the clock runs out first. `form` is the live state
- * the caller posts and, on expiry, closes; the registry drops it on resolve.
+ * Submit, `'cancelled'` on a tap on Cancel, or `null` when the clock runs out
+ * first. `form` is what the caller posts. With `before` and `picks` it's a form
+ * from before the bot restarted, as far as the user had got with it.
  */
 export function createPendingForm(
   questions: FormQuestion[],
@@ -338,8 +345,9 @@ export function createPendingForm(
   timeoutMs: number = questionTimeoutMs(),
   sessionKey?: string,
   allowedResponderIds?: number[],
-): { id: string; promise: Promise<FormOutcome>; form: FormView & { readonly lastText: string } } {
-  const id = crypto.randomBytes(4).toString('hex');
+  opts: { before?: Before; picks?: FormPicks; changed?: FormState['changed'] } = {},
+): { id: string; promise: Promise<FormOutcome>; form: FormView } {
+  const id = opts.before?.id ?? crypto.randomBytes(4).toString('hex');
   let resolveFn!: (outcome: FormOutcome) => void;
   const promise = new Promise<FormOutcome>((resolve) => {
     resolveFn = resolve;
@@ -350,20 +358,32 @@ export function createPendingForm(
   }, timeoutMs);
 
   const state: FormState = {
+    ...viewOf(id, questions, context, opts.picks),
+    resolve: resolveFn,
+    timer,
+    endWait: sessionKey ? noteAwaitingUser(sessionKey, 'question', opts.before?.since) : () => {},
+    changed: opts.changed ?? (() => {}),
+    ...(allowedResponderIds && allowedResponderIds.length > 0 ? { allowedResponderIds } : {}),
+  };
+  pending.set(id, state);
+  return { id, promise, form: state };
+}
+
+function viewOf(id: string, questions: FormQuestion[], context: string | undefined, picks?: FormPicks): FormView {
+  return {
     id,
     questions,
     context,
-    answers: questions.map(() => undefined),
-    cur: 0,
-    resolve: resolveFn,
-    timer,
-    endWait: sessionKey ? noteAwaitingUser(sessionKey) : () => {},
-    lastText: '',
-    ...(allowedResponderIds && allowedResponderIds.length > 0 ? { allowedResponderIds } : {}),
+    answers: questions.map((_, i) => picks?.answers[i] ?? undefined),
+    cur: picks?.cur ?? 0,
   };
-  state.lastText = renderForm(state).text;
-  pending.set(id, state);
-  return { id, promise, form: state };
+}
+
+/** Draw a form that changed, and tell its asker. */
+function redrawn(entry: FormState): ReturnType<typeof renderForm> {
+  const drawn = renderForm(entry);
+  entry.changed(drawn.text, { answers: entry.answers.map((a) => a ?? null), cur: entry.cur });
+  return drawn;
 }
 
 export function hasPendingForm(id: string): boolean {
@@ -459,9 +479,7 @@ export function tapForm(id: string, tap: FormTap, responderId?: number): FormTap
       break;
     }
   }
-  const drawn = renderForm(entry);
-  entry.lastText = drawn.text;
-  return { kind: 'redraw', ...drawn, ...(toast ? { toast } : {}) };
+  return { kind: 'redraw', ...redrawn(entry), ...(toast ? { toast } : {}) };
 }
 
 /**
@@ -480,9 +498,7 @@ export function typeFormAnswer(
   if (entry.cur === -1) return { kind: 'none-open' };
   entry.answers[entry.cur] = text;
   entry.cur = nextUnanswered(entry.answers, entry.cur);
-  const drawn = renderForm(entry);
-  entry.lastText = drawn.text;
-  return { kind: 'redraw', ...drawn };
+  return { kind: 'redraw', ...redrawn(entry) };
 }
 
 /** The open form this responder may answer, or the outcome that says why not. */
@@ -523,53 +539,83 @@ export async function runAskUserForm(opts: {
   questions: FormQuestion[];
   context?: string;
   signal?: AbortSignal;
+  /** Ahead of the form going out. */
+  beforePost?: () => Promise<void>;
   onPosted?: () => Promise<void>;
   onSettled?: () => Promise<void>;
+  journal?: Journal;
 }): Promise<string | null | 'cancelled'> {
-  const { id, promise, form } = createPendingForm(opts.questions, opts.context, undefined, opts.sessionKey);
-  const { text, keyboard } = renderForm(form);
-  // Plain text, no parse_mode, for the reasons the single question gives: the
-  // text is the model's and a stray underscore would 400 the whole post.
-  const sent = await opts.api.sendMessage(opts.chatId, text, {
-    reply_markup: { inline_keyboard: keyboard },
-    ...(opts.threadId !== undefined ? { message_thread_id: opts.threadId } : {}),
-  });
-  await opts.onPosted?.();
+  const { api, questions, context, journal = memoryJournal() } = opts;
+  const kept = (): (OpenQuestion & { picks?: FormPicks }) | undefined => journal.get('question');
+  let form: FormView | undefined;
 
-  const stopTypedAnswers = acceptTypedAnswers({
+  const { question, answer, earlier } = await waitForAnswer<FormAnswer[] | 'cancelled'>(journal, {
     sessionKey: opts.sessionKey,
-    chatId: opts.chatId,
-    messageId: sent.message_id,
-    take: (ctx, typed) => takeTypedFormAnswer(opts.api, sent, id, ctx, typed),
+    signal: opts.signal,
+    posted: opts.onPosted,
+    settled: opts.onSettled,
+    open: (timeoutMs, before) => {
+      const made = createPendingForm(questions, context, timeoutMs, opts.sessionKey, undefined, {
+        before,
+        picks: kept()?.picks,
+        changed: (text, picks) => journal.set('question', { ...kept(), text, picks }),
+      });
+      form = made.form;
+      // The last tap may have been taken without getting to the message.
+      if (before) void showForm(api, kept()!, renderForm(form));
+      return { id: made.id, answer: made.promise };
+    },
+    withdraw: clearPending,
+    post: async () => {
+      await opts.beforePost?.();
+      const { text, keyboard } = renderForm(form!);
+      // Plain text, no parse_mode, for the reasons the single question gives: the
+      // text is the model's and a stray underscore would 400 the whole post.
+      const sent = await api.sendMessage(opts.chatId, text, {
+        reply_markup: { inline_keyboard: keyboard },
+        ...(opts.threadId !== undefined ? { message_thread_id: opts.threadId } : {}),
+      });
+      return { chatId: opts.chatId, messageId: sent.message_id, text };
+    },
+    takeText: (ctx, typed, asked) => takeTypedFormAnswer(api, asked, ctx, typed),
   });
-  const answers = await answerOrHangUp(promise, opts.signal);
-  stopTypedAnswers();
-  await opts.onSettled?.();
-  if (answers === 'hung-up') {
-    clearPending(id);
-    await closeWithdrawnQuestion(opts.api, sent, form.lastText);
+
+  const message = messageOf(question);
+  if (answer === 'hung-up') {
+    await closeWithdrawnQuestion(api, message, question.text);
     return null;
   }
-  if (answers === 'cancelled') {
-    await closeCancelledQuestion(opts.api, sent, form.lastText);
+  if (answer === 'cancelled') {
+    await closeCancelledQuestion(api, message, question.text);
     return 'cancelled';
   }
-  if (!answers) {
-    await closeExpiredQuestion(opts.api, sent, form.lastText, buildAskUserExpiredNote());
+  if (!answer) {
+    await closeExpiredQuestion(api, message, question.text, buildAskUserExpiredNote());
     return `User did not respond within ${questionTimeoutMinutes()} minutes. Proceed using your best judgment or ask again.`;
   }
-  return formatFormAnswers(answers);
+  // The tap on Submit closes the form itself, if the bot lived to do it.
+  if (earlier) await showForm(api, question, { text: renderSubmittedForm(viewOf(question.id, questions, context, kept()?.picks)) });
+  return formatFormAnswers(answer);
+}
+
+async function showForm(
+  api: Api,
+  { chatId, messageId }: Pick<OpenQuestion, 'chatId' | 'messageId'>,
+  drawn: { text: string; keyboard?: Keyboard },
+): Promise<void> {
+  try {
+    await api.editMessageText(chatId, messageId, drawn.text, {
+      ...(drawn.keyboard ? { reply_markup: { inline_keyboard: drawn.keyboard } } : {}),
+    });
+  } catch {
+    // It says so already, or it can't be edited. The form moved on regardless,
+    // and the next redraw catches up.
+  }
 }
 
 /** A message sent while the form is open: the answer to the question on screen. */
-async function takeTypedFormAnswer(
-  api: Api,
-  sent: { chat: { id: number }; message_id: number },
-  id: string,
-  ctx: Context,
-  text: string,
-): Promise<boolean> {
-  const outcome = typeFormAnswer(id, text, ctx.from?.id);
+async function takeTypedFormAnswer(api: Api, form: OpenQuestion, ctx: Context, text: string): Promise<boolean> {
+  const outcome = typeFormAnswer(form.id, text, ctx.from?.id);
   if (outcome.kind === 'expired' || outcome.kind === 'forbidden') return false;
   if (outcome.kind === 'none-open') {
     // Kept out of the queue all the same: it would only wait there for a
@@ -580,13 +626,7 @@ async function takeTypedFormAnswer(
     ).catch(() => {});
     return true;
   }
-  try {
-    await api.editMessageText(sent.chat.id, sent.message_id, outcome.text, {
-      reply_markup: { inline_keyboard: outcome.keyboard },
-    });
-  } catch {
-    // As for a tap: the state moved on regardless, and the next redraw catches up.
-  }
+  await showForm(api, form, outcome);
   await acknowledgeTypedAnswer(ctx);
   return true;
 }

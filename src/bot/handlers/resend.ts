@@ -6,64 +6,52 @@
  * drop or nobody answered in time), or the turn failed before the prompt went
  * in (claude's input box didn't take it, never appeared, or an earlier turn
  * was still running; see claude/undelivered.ts). Retyping it from a phone is
- * the chore this button saves: what went to Claude is kept here, the button
- * carries a short id (callback_data holds 64 bytes), and a tap sends it down
- * the path it came by. That includes the guard, so a machine still short of
- * memory asks again, now with someone there to answer. The guard's notice is
- * deleted on the tap, since it has nothing left to say; an error stays, marked
- * as sent again.
+ * the chore this button saves: what went to Claude is kept (kept-buttons.ts),
+ * and a tap sends it down the path it came by. That includes the guard, so a
+ * machine still short of memory asks again, now with someone there to answer.
+ * The guard's notice is deleted on the tap, since it has nothing left to say; an
+ * error stays, marked as sent again.
  *
  * An upload is kept as the note it became plus the paths of its images, which
  * stay in the project's uploads folder: a tap re-reads them rather than this
  * holding their bytes for a day.
  *
- * Kept a day, in memory: a chat nobody answered for ten minutes may be back
- * hours later, and a restart forgets it, which the tap says.
+ * Kept a day: a chat nobody answered for ten minutes may be back hours later.
  */
 
 import type { Context } from 'grammy';
-import { randomBytes } from 'crypto';
+import { z } from 'zod';
 import { getAdminIds } from '../../utils/admins.js';
+import { keptButtons } from '../../utils/kept-buttons.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
 import type { ImageAttachment } from '../../providers/types.js';
 
 const PREFIX = 'rsd:';
-const TTL_MS = 24 * 60 * 60 * 1000;
-const MAX_ENTRIES = 64;
 export const RESEND_LABEL = '↩️ Send it again';
 
-/** What a resend sends, and down which path. */
-export interface Resendable {
+const resendableSchema = z.object({
   /** The text that goes to Claude: a typed message, a transcript, or the note an upload became. */
-  prompt: string;
+  prompt: z.string(),
   /** An upload's turn: the note goes with its images, without the typed path's extras. */
-  upload?: boolean;
+  upload: z.boolean().optional(),
   /** Where an upload's images were saved, attached again on a resend. */
-  imagePaths?: string[];
-}
+  imagePaths: z.array(z.string()).optional(),
+});
 
-interface Kept extends Resendable {
-  sessionKey: string;
+/** What a resend sends, and down which path. */
+export type Resendable = z.infer<typeof resendableSchema>;
+
+const keptSchema = resendableSchema.extend({
+  sessionKey: z.string(),
   /** Who sent it. In a group, a bystander's tap shouldn't send someone else's message. */
-  senderId?: number;
+  senderId: z.number().optional(),
   /** Delete the notice on the tap rather than mark it as sent again. */
-  deleteNotice?: boolean;
-  createdAt: number;
-}
+  deleteNotice: z.boolean().optional(),
+});
 
 export type ResendKeyboard = { inline_keyboard: { text: string; callback_data: string }[][] };
 
-const store = new Map<string, Kept>();
-
-function prune(): void {
-  const cutoff = Date.now() - TTL_MS;
-  for (const [id, entry] of store) if (entry.createdAt < cutoff) store.delete(id);
-  // Oldest first: Map keeps insertion order.
-  for (const id of store.keys()) {
-    if (store.size <= MAX_ENTRIES) break;
-    store.delete(id);
-  }
-}
+const kept = keptButtons('resends', keptSchema, { ttlMs: 24 * 60 * 60 * 1000, max: 64 });
 
 /** Keep `item` for a resend and return the keyboard that offers it. `deleteNotice` takes the message it sits under away on the tap. */
 export function resendKeyboard(
@@ -72,15 +60,13 @@ export function resendKeyboard(
   senderId?: number,
   { deleteNotice = false }: { deleteNotice?: boolean } = {},
 ): ResendKeyboard {
-  prune();
-  const id = randomBytes(6).toString('base64url');
-  store.set(id, { ...item, sessionKey, senderId, deleteNotice, createdAt: Date.now() });
+  const id = kept.keep({ ...item, sessionKey, senderId, deleteNotice });
   return { inline_keyboard: [[{ text: RESEND_LABEL, callback_data: `${PREFIX}${id}` }]] };
 }
 
 /** Forget every kept message. For tests. */
 export function clearKeptMessages(): void {
-  store.clear();
+  kept.clear();
 }
 
 export function isResendCallback(data: string): boolean {
@@ -92,10 +78,10 @@ export async function handleResendCallback(ctx: Context): Promise<void> {
   if (!data?.startsWith(PREFIX)) return;
   const id = data.slice(PREFIX.length);
 
-  const entry = store.get(id);
+  const entry = kept.get(id);
   const keyInfo = getSessionKeyFromCtx(ctx);
-  if (!entry || Date.now() - entry.createdAt > TTL_MS || keyInfo?.sessionKey !== entry.sessionKey) {
-    store.delete(id);
+  if (!entry || keyInfo?.sessionKey !== entry.sessionKey) {
+    kept.drop(id);
     await ctx.answerCallbackQuery({ text: 'That message is no longer kept. Send it again by hand.' }).catch(() => {});
     await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
     return;
@@ -105,7 +91,7 @@ export async function handleResendCallback(ctx: Context): Promise<void> {
     await ctx.answerCallbackQuery({ text: 'Only whoever sent it can send it again.' }).catch(() => {});
     return;
   }
-  store.delete(id);
+  kept.drop(id);
   const { sessionKey, prompt } = entry;
 
   await ctx.answerCallbackQuery({ text: 'Sending…' }).catch(() => {});

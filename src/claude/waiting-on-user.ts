@@ -14,7 +14,8 @@
  * Either way the thread still wants its user, so it keeps counting as waiting
  * until the user next does something in it (noteUserActivity).
  *
- * In-memory, like the waits themselves: a restart ends every one of them.
+ * In-memory. A question that outlives a restart of the bot is waited on again
+ * by whoever asked it, `since` the moment it was asked.
  */
 
 export type WaitKind = 'question' | 'permission' | 'dialog' | 'secret' | 'poll';

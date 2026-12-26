@@ -12,14 +12,13 @@
  * that's the thread they'd otherwise have to find again.
  *
  * The rename itself goes through thread-titles.ts, which holds it for the
- * cooldown, sends one per thread at a time, and takes a mark left behind by a
- * restart off at startup.
+ * cooldown and sends one per thread at a time.
  */
 
 import type { Bot, Context, NextFunction } from 'grammy';
-import { isWaitingOnUser, noteUserActivity, onWaitingChange } from '../claude/waiting-on-user.js';
+import { isWaitingOnUser, noteUserActivity, onWaitingChange, waitingOn } from '../claude/waiting-on-user.js';
 import { getSessionKeyFromCtx } from '../utils/session-key.js';
-import { setThreadStatus } from './thread-titles.js';
+import { setThreadStatus, threadsWithStatus } from './thread-titles.js';
 
 export const WAITING_MARK = '❓ ';
 /** How long a thread waits on its user before it's marked. */
@@ -51,7 +50,9 @@ function later(timers: Map<string, NodeJS.Timeout>, sessionKey: string, ms: numb
 function waitStarted(sessionKey: string): void {
   clear(endTimers, sessionKey);
   if (marked.has(sessionKey) || markTimers.has(sessionKey)) return;
-  later(markTimers, sessionKey, MARK_DELAY_MS, () => {
+  // One from before a restart has waited a while already.
+  const waited = Date.now() - (waitingOn(sessionKey)?.since ?? Date.now());
+  later(markTimers, sessionKey, Math.max(0, MARK_DELAY_MS - waited), () => {
     if (!isWaitingOnUser(sessionKey)) return;
     marked.add(sessionKey);
     setThreadStatus(sessionKey, WAITING_MARK);
@@ -90,6 +91,18 @@ export function initWaitingMark(bot?: Bot): void {
     if (waiting) waitStarted(sessionKey);
     else waitEnded(sessionKey);
   });
+}
+
+/**
+ * Sort out the marks from before a restart, once every question that is still
+ * open is waited on again: off the threads that don't wait any more, and left on
+ * the others, rather than renaming those twice.
+ */
+export function settleWaitingMarks(): void {
+  for (const sessionKey of threadsWithStatus()) {
+    if (isWaitingOnUser(sessionKey)) marked.add(sessionKey);
+    else if (!marked.has(sessionKey)) setThreadStatus(sessionKey, '');
+  }
 }
 
 /** Test hook: stop listening and forget every timer and mark. */

@@ -63,7 +63,7 @@ vi.mock('../../src/claude/ipc-server.js', async (importOriginal) => {
 
 vi.mock('../../src/claude/secret-request.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/claude/secret-request.js')>();
-  return { ...actual, hasPendingSecret: (key: string) => fx.secretAsked || actual.hasPendingSecret(key) };
+  return { ...actual, mayBeSecret: (key: string, message: { date: number }) => fx.secretAsked || actual.mayBeSecret(key, message) };
 });
 
 const CHAT = 1; // In the suite's ALLOWED_USER_IDS.
@@ -77,7 +77,7 @@ const LEFT_OVER = '🔔 This was waiting for Claude when I went down';
 interface Running {
   bot: Bot;
   queue: typeof import('../../src/bot/middleware/queued-messages.js');
-  requests: typeof import('../../src/claude/request-queue.js');
+  closing: typeof import('../../src/utils/closing.js');
   config: typeof import('../../src/config.js')['config'];
 }
 
@@ -92,7 +92,7 @@ async function start(): Promise<Running> {
   vi.resetModules();
   const { createBot } = await import('../../src/bot/bot.js');
   const queue = await import('../../src/bot/middleware/queued-messages.js');
-  const requests = await import('../../src/claude/request-queue.js');
+  const closing = await import('../../src/utils/closing.js');
   const { config } = await import('../../src/config.js');
   const { sessionManager } = await import('../../src/claude/session-manager.js');
   const bot = await createBot();
@@ -121,7 +121,7 @@ async function start(): Promise<Running> {
     return { ok: true, result: true } as never;
   });
   for (const chat of [CHAT, GROUP]) sessionManager.createSession(String(chat), HOME);
-  now = { bot, queue, requests, config };
+  now = { bot, queue, closing, config };
   return now;
 }
 
@@ -137,8 +137,8 @@ async function restart({ goneFor = 0, crashes = false }: { goneFor?: number; cra
   fx.calls.length = 0;
   fx.prompts.length = 0;
   fx.finish.clear();
-  const { queue, requests } = await start();
-  if (crashes) requests.holdNewTurns();
+  const { queue, closing } = await start();
+  if (crashes) closing.beginClosing();
   await queue.resendWaiting();
 }
 
@@ -348,7 +348,7 @@ describe('a bot that stops on request', () => {
   it("doesn't let what is waiting through when the turn in front of it ends", async () => {
     await waitingBehindATurn('second');
 
-    now.requests.holdNewTurns();
+    now.closing.beginClosing();
     await now.queue.leaveWaiting();
     fx.finish.get('first')!();
     await pause(700);
@@ -384,7 +384,7 @@ describe('messages still being gathered when the bot goes down', () => {
     send('which of these is right?');
     send('it is 4', CHAT, FORWARDED);
     send('it is 5', CHAT, FORWARDED);
-    expect(onDisk()).toEqual(['which of these is right?', 'it is 4', 'it is 5']);
+    await vi.waitFor(() => expect(onDisk()).toEqual(['which of these is right?', 'it is 4', 'it is 5']), WAIT);
 
     await restart();
 

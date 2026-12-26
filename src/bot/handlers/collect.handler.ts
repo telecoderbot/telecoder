@@ -30,7 +30,7 @@ import type { Api, Context, MiddlewareFn } from 'grammy';
 import type { InlineKeyboardMarkup, Message, Update } from 'grammy/types';
 import { z } from 'zod';
 import { BOT_ID } from '../../config.js';
-import { hasPendingSecret } from '../../claude/secret-request.js';
+import { mayBeSecret } from '../../claude/secret-request.js';
 import { isOpenQuestionMessage } from '../../claude/typed-answer.js';
 import { repliedForceReplyFlow } from '../../telegram/force-reply-tracker.js';
 import { isAdmin } from '../../utils/admins.js';
@@ -172,7 +172,7 @@ async function close(api: Api, c: Collection, note: string): Promise<void> {
 
 /** Whether a message answers something further down the chain, which it has to reach. */
 function answersSomething(ctx: Context, m: Message, sessionKey: SessionKey): boolean {
-  if (repliedForceReplyFlow(ctx) || hasPendingSecret(sessionKey)) return true;
+  if (repliedForceReplyFlow(ctx) || mayBeSecret(sessionKey, m)) return true;
   const replyTo = m.reply_to_message?.message_id;
   return replyTo !== undefined && isOpenQuestionMessage(m.chat.id, replyTo);
 }

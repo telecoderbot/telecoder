@@ -40,7 +40,7 @@
 import { type Context, type MiddlewareFn } from 'grammy';
 import type { Message } from 'grammy/types';
 import { config } from '../../config.js';
-import { hasPendingSecret } from '../../claude/secret-request.js';
+import { mayBeSecret } from '../../claude/secret-request.js';
 import { pickTaker } from '../../claude/typed-answer.js';
 import { repliedForceReplyFlow } from '../../telegram/force-reply-tracker.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
@@ -98,7 +98,7 @@ function answersSomething(ctx: Context, message: Message): boolean {
   if (/^[/!]/.test(text) || repliedForceReplyFlow(ctx)) return true;
   const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
   if (!sessionKey) return false;
-  return hasPendingSecret(sessionKey) || pickTaker(sessionKey, message.reply_to_message?.message_id) !== undefined;
+  return mayBeSecret(sessionKey, message) || pickTaker(sessionKey, message.reply_to_message?.message_id) !== undefined;
 }
 
 function restart(group: Pending, ms: number): void {

@@ -38,8 +38,9 @@ after 5, 15 and 60 seconds and then every five minutes, for as long as the outag
 
 Restarting a bot, or all of them, leaves Claude Code running. Each thread's `claude` runs
 in a process of its own beside the bots, the Claude host, and the restarted bot goes on
-with it: background tasks keep running, a self-paced `/loop` keeps its next wake-up, and
-what Claude reports in the seconds without a bot arrives once it's back. Only a turn that
+with it: background tasks keep running, a self-paced `/loop` keeps its next wake-up,
+what Claude reports in the seconds without a bot arrives once it's back, and [a question it
+asked meanwhile](working-while-claude-works.md#when-claude-asks-you-something) stays open. Only a turn that
 is running ends with the bot, so `/botrebuild idle` waits for turns and not for background
 work. [Messages waiting behind that turn](working-while-claude-works.md#messages-that-have-to-wait)
 go to Claude once the bot is back. After an update or a change of settings that alters how `claude` is started, a

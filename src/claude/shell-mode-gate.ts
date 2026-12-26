@@ -16,6 +16,7 @@
  */
 
 import type { Context } from 'grammy';
+import type { Journal } from './journal.js';
 import { gateToolCall } from './permission-gate.js';
 
 /** What the approval prompt names as the tool: the command was typed, not Claude's. */
@@ -53,6 +54,7 @@ export async function screenShellCommand(
   ctx: Context | undefined,
   sessionKey: string,
   prompt: string,
+  journal?: Journal,
 ): Promise<ShellScreenOutcome> {
   const command = shellModeCommand(prompt);
   if (command === undefined) return { proceed: true, message: '', approved: false };
@@ -63,6 +65,7 @@ export async function screenShellCommand(
     toolInput: { command },
     telegramCtx: ctx,
     toolLabel: SHELL_MODE_LABEL,
+    journal,
   });
   if (decision.block) {
     console.log(`[ShellModeGate] blocked session:${sessionKey} user:${ctx?.from?.id ?? '?'}`);

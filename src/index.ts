@@ -25,7 +25,6 @@ import { sessionHistory } from './claude/session-history.js';
 import { listAdmitted } from './utils/user-roster.js';
 import { findOrphanedApprovers, getApproverIds } from './utils/admins.js';
 import { startScheduledRunner } from './claude/scheduled-runner.js';
-import { holdNewTurns } from './claude/request-queue.js';
 import { setMonitorRelayBot } from './claude/monitor-relay.js';
 import { getPtyProvider } from './providers/claude-provider.js';
 import { setUpdateBannerRelayBot } from './claude/update-banner-relay.js';
@@ -37,7 +36,10 @@ import { syncBotNameOnStartup } from './telegram/botname-settings.js';
 import { autoResumeAfterReload } from './startup/auto-resume.js';
 import { autoContinueOnStartup } from './startup/auto-continue.js';
 import { adoptRunningClaudes } from './startup/adopt-claudes.js';
+import { settleOpenQuestions } from './startup/open-questions.js';
 import { notifyInterruptedSessions, notifyRestartComplete } from './startup/notices.js';
+import { settleWaitingMarks } from './telegram/waiting-mark.js';
+import { beginClosing } from './utils/closing.js';
 import { tickWasStalled } from './utils/host-stall.js';
 import { EXIT_TELEGRAM_UNAVAILABLE } from './utils/exit-codes.js';
 import { describeRunningBuild } from './utils/build-info.js';
@@ -242,6 +244,7 @@ async function main() {
   // Before any update comes in: a message would start a second claude on a
   // conversation that already has one.
   await adoptRunningClaudes(bot.api);
+  await settleOpenQuestions(bot.api);
 
   // Every other chat used within the past week carries straight on in its
   // conversation, without a word.
@@ -271,6 +274,7 @@ async function main() {
   } catch (err) {
     console.error('[Queued] Failed to go on with what was waiting:', err);
   }
+  settleWaitingMarks();
   console.log('📱 Send /start in Telegram to begin');
 
   // Start concurrent runner — updates are processed in parallel,
@@ -416,7 +420,7 @@ async function main() {
     exitWatchdog.unref();
     // What's waiting is on disk, for the next bot: it mustn't start here because
     // the turn in front of it ends.
-    holdNewTurns();
+    beginClosing();
     // The claudes too, unless the Claude host keeps them for the next bot: left
     // to the exit, one goes on for as long as it takes to notice, while the bot
     // that replaces this one may already have resumed its conversation in

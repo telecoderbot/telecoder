@@ -44,7 +44,8 @@ import type { Context, MiddlewareFn } from 'grammy';
 import type { Message, Update } from 'grammy/types';
 import { z } from 'zod';
 import { BOT_ID } from '../config.js';
-import { hasPendingSecret } from '../claude/secret-request.js';
+import { mayBeSecret } from '../claude/secret-request.js';
+import { reopen } from '../utils/closing.js';
 import { ensureStateDir, getStateDir, readJsonFile, writeJsonFile } from '../utils/json-store.js';
 import { getSessionKeyFromCtx, type SessionKey } from '../utils/session-key.js';
 import { isStaleMessage } from './middleware/stale-filter.js';
@@ -105,7 +106,6 @@ let seen: number[] = [];
 /** When the bot that wrote the file last did. */
 let aliveBefore: number | undefined;
 let aliveTimer: NodeJS.Timeout | null = null;
-let closing = false;
 
 function inboxFile(): string {
   return path.join(getStateDir(), `inbox-${BOT_ID}.json`);
@@ -170,7 +170,7 @@ export function forgetInbox(): void {
   items.clear();
   seen = [];
   aliveBefore = undefined;
-  closing = false;
+  reopen();
   if (aliveTimer) clearInterval(aliveTimer);
   aliveTimer = null;
 }
@@ -302,7 +302,7 @@ function arrived(ctx: Context): InboxItem | null {
   const { message } = ctx;
   if (!message || !hasContent(message) || isStaleMessage(message.date)) return null;
   const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
-  if (!sessionKey || hasPendingSecret(sessionKey)) return null;
+  if (!sessionKey || mayBeSecret(sessionKey, message)) return null;
   return add(sessionKey, ctx.update);
 }
 
@@ -325,17 +325,11 @@ export const keepUntilHandled: MiddlewareFn<Context> = async (ctx, next) => {
 };
 
 /**
- * The bot is on its way out: nothing new starts. What's in here stays, for the
- * next bot to go on with, and so does what comes in until the process ends.
+ * The bot is on its way out. What's in here stays, for the next bot to go on
+ * with, and so does what comes in until the process ends.
  */
 export function closeInbox(): void {
-  closing = true;
   // It didn't crash on them.
   for (const item of items.values()) delete item.tries;
   save();
-}
-
-/** Stops whoever calls it once the bot is on its way out. For the moment before something starts that has to be finished. */
-export async function unlessClosing(): Promise<void> {
-  if (closing) await new Promise<never>(() => {});
 }
