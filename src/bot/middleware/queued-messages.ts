@@ -964,6 +964,9 @@ async function followHandOver(entry: QueuedMessage): Promise<void> {
   while (queued.get(key) === entry && !entry.passedOn && withClaude(entry)) {
     await new Promise((resolve) => setTimeout(resolve, HOLD_POLL_MS));
   }
+  if (queued.get(key) === entry && !entry.passedOn) {
+    console.log(`[Queued] Claude went on before message ${entry.messageId} in ${entry.sessionKey} got there, so it waits for the turn to end`);
+  }
 }
 
 /** Say on the ack that Claude has the message, posting the ack if it wasn't due yet. */
