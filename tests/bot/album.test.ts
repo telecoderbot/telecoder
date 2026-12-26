@@ -143,6 +143,23 @@ describe('album collector', () => {
     expect(albumParts(file.message)).toBeUndefined();
   });
 
+  it('keeps the order of what arrives at once behind the files', async () => {
+    const collect = createAlbumMiddleware();
+    const order: number[] = [];
+    const next = (id: number) => async () => { order.push(id); };
+
+    const all = [
+      collect(partCtx(1), next(1)),
+      collect(partCtx(2), next(2)),
+      collect(textCtx(3, '/clear'), next(3)),
+      collect(textCtx(4, 'and now this'), next(4)),
+      collect(partCtx(5), next(5)),
+    ];
+    await vi.advanceTimersByTimeAsync(ALBUM_WAIT_MS);
+    await Promise.all(all);
+    expect(order).toEqual([1, 3, 4, 5]);
+  });
+
   it('sends a gathered album on at once when it comes back through', async () => {
     const next = vi.fn(async () => {});
     const replayed = partCtx(1, { album: [{ message_id: 2 }] } as Partial<Message>);

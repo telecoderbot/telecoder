@@ -34,6 +34,7 @@
 import { type Context, type MiddlewareFn } from 'grammy';
 import type { Message } from 'grammy/types';
 import { absorb } from '../inbox.js';
+import { keepOrder } from './in-order.js';
 import { hasBeenInLine } from './second-pass.js';
 
 /**
@@ -63,6 +64,7 @@ function isFile(message: Message): boolean {
 }
 
 export function createAlbumMiddleware(): MiddlewareFn<Context> {
+  const takePlace = keepOrder();
   return async (ctx, next) => {
     const message = ctx.message;
     // A bundle carries its album's parts already, each on its own.
@@ -72,22 +74,16 @@ export function createAlbumMiddleware(): MiddlewareFn<Context> {
     const key = `${ctx.chat.id}:${thread ?? ''}:${ctx.from?.id ?? ''}`;
     const existing = albums.get(key);
 
-    if (!isFile(message)) {
-      if (existing) {
-        // The files held go first. The released one carries on from a resolved
-        // promise; give it the turn it needs to get past here.
-        existing.close();
-        await new Promise((resolve) => setImmediate(resolve));
-      }
-      return next();
-    }
-
-    if (existing) {
+    if (existing && isFile(message)) {
       existing.parts.push(message);
       absorb(message, existing.lead);
       existing.timer.refresh();
       return; // absorbed into the first file
     }
+
+    const goOn = takePlace(key, next);
+    existing?.close();
+    if (!isFile(message)) return goOn();
 
     const parts: Message[] = [];
     await new Promise<void>((resolve) => {
@@ -110,6 +106,6 @@ export function createAlbumMiddleware(): MiddlewareFn<Context> {
       console.log(`[Album] Gathered ${parts.length + 1} files sent together`);
       Object.assign(message, { album: parts });
     }
-    return next();
+    return goOn();
   };
 }

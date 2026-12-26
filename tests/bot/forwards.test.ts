@@ -103,6 +103,20 @@ describe('forward collector', () => {
     expect(order).toEqual([1, 2]);
   });
 
+  it.each([
+    ['texts', ['first', 'second', 'third', 'fourth']],
+    ['a text and commands', ['first', '/clear', '/model']],
+    ['a command between texts', ['first', '/clear', 'second', 'third']],
+  ])('keeps the order of %s that arrive at once', async (_what, texts) => {
+    const collect = createForwardMiddleware();
+    const order: string[] = [];
+
+    const all = texts.map((t, i) => collect(text(i + 1, t), async () => { order.push(t); }));
+    await vi.advanceTimersByTimeAsync(700);
+    await Promise.all(all);
+    expect(order).toEqual(texts);
+  });
+
   it('keeps two senders apart', async () => {
     const collect = createForwardMiddleware();
     const next = vi.fn(async () => {});

@@ -732,6 +732,23 @@ describe('messages still being gathered when the bot goes down', () => {
     expect(onDisk()).toHaveLength(1);
   });
 
+  it('go in the order they were sent, also with what was sent while there was no bot', async () => {
+    now.config.FORWARD_COMMENT_WAIT_MS = NOT_BEFORE_THE_END;
+    commentWaitMs = 100;
+    send('first');
+    await vi.waitFor(() => expect(onDisk()).toEqual(['first']), WAIT);
+
+    await restart();
+    send('second');
+    send('third');
+
+    await promptsAre('first');
+    await answer('first');
+    await promptsAre('first', 'second');
+    await answer('second');
+    await promptsAre('first', 'second', 'third');
+  });
+
   it('stay together when the one leading them is edited while they wait', async () => {
     now.config.FORWARD_COMMENT_WAIT_MS = 100;
     send('first');

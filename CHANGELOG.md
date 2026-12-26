@@ -70,6 +70,9 @@ reasoning — the commit bodies are the long form, this is the index.
   to be forgotten with it.
 - **A turn cancelled before Claude wrote anything ends as *🛑 Cancelled*.** Its live
   message was left as just `…`.
+- **Messages that arrive at once keep their order.** Of three or more in the same
+  moment, as when the bot comes back after a restart, the third could go ahead of
+  the second.
 - **Editing a queued message keeps what was sent with it.** An edit to the comment
   on forwarded messages, or to the caption of an album, sent Claude that one alone.
 - **The log leaves out secrets.** A failed request to Telegram could be logged with

@@ -46,6 +46,7 @@ import { repliedForceReplyFlow } from '../../telegram/force-reply-tracker.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
 import { absorb } from '../inbox.js';
 import { albumParts } from './album-collector.js';
+import { keepOrder } from './in-order.js';
 import { SPLIT_PART_MIN_LENGTH } from './message-batcher.js';
 import { hasBeenInLine } from './second-pass.js';
 
@@ -106,16 +107,8 @@ function restart(group: Pending, ms: number): void {
   group.timer = setTimeout(group.close, ms);
 }
 
-/** Let a held message go on now, ahead of the one that ended its wait. */
-async function release(group: Pending): Promise<void> {
-  clearTimeout(group.timer);
-  group.close();
-  // The released message carries on from a resolved promise; give it the turn
-  // it needs to get past here before the one behind it does.
-  await new Promise((resolve) => setImmediate(resolve));
-}
-
 export function createForwardMiddleware(): MiddlewareFn<Context> {
+  const takePlace = keepOrder();
   return async (ctx, next) => {
     const message = ctx.message;
     if (!message || !ctx.chat || !ctx.from || bundleParts(message) || albumParts(message) || hasBeenInLine(ctx.update)) return next();
@@ -134,16 +127,18 @@ export function createForwardMiddleware(): MiddlewareFn<Context> {
       return; // absorbed into the message leading the lot
     }
 
-    if (open) await release(open);
+    const goOn = takePlace(key, next);
+    open?.close();
 
     const waitMs = forwarded ? FORWARD_GAP_MS
       : isPlainText(message) && !answersSomething(ctx, message) && !inSplit(key, message) ? config.FORWARD_COMMENT_WAIT_MS
       : 0;
-    if (waitMs <= 0) return next();
+    if (waitMs <= 0) return goOn();
 
     const group: Pending = { lead: message, parts: [], forwards: forwarded ? 1 : 0, timer: undefined as unknown as NodeJS.Timeout, close: () => {} };
     await new Promise<void>((resolve) => {
       group.close = () => {
+        clearTimeout(group.timer);
         if (pending.get(key) === group) pending.delete(key);
         resolve();
       };
@@ -155,6 +150,6 @@ export function createForwardMiddleware(): MiddlewareFn<Context> {
       console.log(`[Forwards] Gathered ${group.parts.length + 1} messages, ${group.forwards} forwarded`);
       Object.assign(message, { bundle: group.parts });
     }
-    return next();
+    return goOn();
   };
 }

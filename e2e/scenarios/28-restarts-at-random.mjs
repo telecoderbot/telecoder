@@ -3,7 +3,8 @@
 // were sent, and the chat gets everything Claude said once.
 //
 // One sent while a permission question is open is the answer to that question, so
-// it goes ahead of those in line, and the command it was about doesn't run.
+// it goes ahead of those in line, and the command it was about doesn't run. And a
+// /btw can't be asked then, which the chat is told.
 //
 // The moments and the kinds of messages come from a seed, which is in the
 // transcript: E2E_SEED=<seed> makes the same choices again. What Claude and Telegram
@@ -150,10 +151,12 @@ export default {
     const chat = now.map((m) => m.text).join('\n');
     const spoken = said(claude);
     for (const m of sent) {
-      const expected = m.kind === 'side' ? 1 : times(spoken, m.answer);
+      const declined = m.kind === 'side' && chat.includes(`what is 5000 + ${m.answer - 5000}? Reply with only the number. · not asked`);
+      if (declined) log(`⏺ message ${m.i} couldn't be asked at a permission question`);
+      const expected = m.kind === 'side' ? (declined ? 0 : 1) : times(spoken, m.answer);
       const count = times(chat, m.answer);
       if (count !== expected) problems.push(`${m.answer}, the answer to message ${m.i} (${m.kind}), is in the chat ${count} times, and Claude gave it ${expected} times`);
-      if (expected === 0) log(`⏺ Claude never answered message ${m.i}`);
+      if (expected === 0 && !declined) log(`⏺ Claude never answered message ${m.i}`);
     }
     for (const m of now) {
       if (/^⏳/.test(m.text)) problems.push(`Still in the chat: ${m.text.slice(0, 80)}`);
