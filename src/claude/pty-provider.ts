@@ -474,6 +474,8 @@ interface PtySession {
    * hooks, beside the `session_id` of their payload.
    */
   startedAs: string;
+  /** Aborted once claude has exited, for whoever waits for something from it, with an error that says so. */
+  gone: AbortController;
   lastChunkAt: number;
   /** When a turn last picked this session up; with screenChangedAt, how long it has sat idle. */
   lastUsedAt: number;
@@ -589,6 +591,7 @@ function idleWindow(turn: RunningTurn): number {
 function newSessionState() {
   const now = Date.now();
   return {
+    gone: new AbortController(),
     lastChunkAt: now,
     lastUsedAt: now,
     screenSeen: null,
@@ -1516,8 +1519,10 @@ export class PtyProvider implements Provider {
     term.onExit(({ exitCode, signal }) => {
       // Not when the bot is shutting down: the turn ends with it, as it always
       // has, rather than as an error posted to the chat on the way out.
-      if (session.endOfTurnRejector && !this.closing) {
-        session.endOfTurnRejector(new Error(`claude exited (code=${exitCode}, signal=${signal}) mid-turn`));
+      if (!this.closing) {
+        const error = new Error(`claude exited (code=${exitCode}, signal=${signal}) mid-turn`);
+        session.gone.abort(error);
+        session.endOfTurnRejector?.(error);
       }
       // Identity check: /clear or a workspace switch synchronously kills
       // this term, removes us from the map, and may immediately spawn a
@@ -1876,6 +1881,11 @@ export class PtyProvider implements Provider {
       // Intentionally NOT resetting xterm: the pty is shared across turns.
       session.endOfTurnResolver = resolve;
       session.endOfTurnRejector = reject;
+      const { gone } = session;
+      if (gone.signal.aborted) {
+        reject(gone.signal.reason);
+        return;
+      }
       this._checkEndOfTurnIn(session, IDLE_MS);
       this._watchForDialog(session, resolve);
       // One from before a restart, which takes its answer again by the time the turn says it is back.
@@ -1934,6 +1944,7 @@ export class PtyProvider implements Provider {
    *    used up its startup budget.
    *  - `aborted`: the user cancelled while we waited. Nothing was submitted,
    *    so the caller hands back the screen as it stands.
+   *  - `gone`: claude has exited.
    *
    * The caller must not submit on anything but `ready` — a prompt written into
    * a TUI that isn't listening is lost silently, and the turn then resolves on
@@ -1942,7 +1953,7 @@ export class PtyProvider implements Provider {
   private async _waitForReady(
     session: PtySession, sessionKey: string, idleMs: number, capMs: number, ceilingMs: number,
     abortSignal?: AbortSignal,
-  ): Promise<'ready' | 'busy' | 'unready' | 'modal' | 'aborted'> {
+  ): Promise<'ready' | 'busy' | 'unready' | 'modal' | 'aborted' | 'gone'> {
     let waitingSince = Date.now();
     let generatingSince: number | null = null;
     let sawGenerating = false;
@@ -1962,6 +1973,7 @@ export class PtyProvider implements Provider {
       // handler has already written Esc at the pty; there is no prompt to
       // deliver on the other side of that.
       if (abortSignal?.aborted) return 'aborted';
+      if (session.gone.signal.aborted) return 'gone';
       if (Date.now() >= hardDeadline) {
         console.warn(
           `[PtyProvider] ${sessionKey}: pty never came free within `
@@ -2080,6 +2092,7 @@ export class PtyProvider implements Provider {
         return 'ready';
       }
       if (verdict === 'aborted') return 'aborted';
+      if (verdict === 'gone') throw new UndeliveredError('Claude Code stopped before your message got to it. Please send it again.');
       if (verdict === 'busy') throw new UndeliveredError(stillWorkingError());
       // A CLI that was never set up or signed in opens its first-run screens
       // instead of the input box. The theme picker and the login menu would
@@ -2359,6 +2372,7 @@ export class PtyProvider implements Provider {
       screen: () => this._getScreenText(session),
       marks: () => screenMarks(session.xterm),
     };
+    const stopped = options.abortController?.signal;
     const outcome = await relayDialog(pty, {
       sessionKey,
       ctx,
@@ -2366,7 +2380,7 @@ export class PtyProvider implements Provider {
       stage,
       journal,
       claude: session.term.pid,
-      signal: options.abortController?.signal,
+      signal: AbortSignal.any([session.gone.signal, ...(stopped ? [stopped] : [])]),
       hooks: dialogHooks({
         sessionKey,
         journal,

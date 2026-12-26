@@ -70,6 +70,9 @@ reasoning — the commit bodies are the long form, this is the index.
   to be forgotten with it.
 - **A turn cancelled before Claude wrote anything ends as *🛑 Cancelled*.** Its live
   message was left as just `…`.
+- **A dialog closes when its Claude Code dies.** With a permission prompt or a menu
+  in the chat, the next message still counted as the answer to it, and went
+  nowhere.
 - **A thread's last use is recorded again.** Since the SDK transport was removed
   in 1.3.0, only starting a conversation counted as using it. `/threadcleanup`
   could offer a thread in daily use as idle, `/threads` and `/resume` showed and

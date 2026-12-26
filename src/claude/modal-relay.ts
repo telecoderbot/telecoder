@@ -231,7 +231,7 @@ export interface Asker {
   journal: Journal;
   /** The claude the dialog is of, by its pid. */
   claude?: number;
-  /** Aborts when the turn the dialog is in is stopped. */
+  /** Aborts when the turn the dialog is in is stopped, or its claude is gone. */
   signal?: AbortSignal;
   hooks?: RelayHooks;
 }

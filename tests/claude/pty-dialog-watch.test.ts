@@ -20,8 +20,11 @@ const fake = vi.hoisted(() => {
   class FakeTerm {
     pid = 4242;
     writes: string[] = [];
+    exits: ((how: { exitCode: number; signal?: number }) => void)[] = [];
     onData() { return { dispose() {} }; }
-    onExit() { return { dispose() {} }; }
+    onExit(listener: (how: { exitCode: number; signal?: number }) => void) { this.exits.push(listener); return { dispose() {} }; }
+    /** It is killed from outside, as when the machine runs out of memory. */
+    dies() { for (const listener of this.exits) listener({ exitCode: 0, signal: 9 }); }
     write(data: string) { this.writes.push(data); }
     resize() {}
     kill() {}
@@ -71,6 +74,7 @@ const { memoryJournal } = await import('../../src/claude/journal.js');
 const { newSentTurn } = await import('../../src/claude/sent-turn.js');
 const { PtyProvider } = await import('../../src/claude/pty-provider.js');
 const { recordDeliveredProse } = await import('../../src/claude/turn-prose.js');
+const { pickTaker } = await import('../../src/claude/typed-answer.js');
 
 const KEY = '999';
 const RULE = '─'.repeat(100);
@@ -344,5 +348,62 @@ describe('a turn left paused on a dialog nobody answered', () => {
     await expect(internals._awaitReady(session, turnOf({ telegramCtx: CTX }))).rejects.toThrow();
 
     expect(session.pausedTurn).not.toBeNull();
+  });
+});
+
+describe('a claude that dies with its dialog in the chat', () => {
+  const edits: string[] = [];
+  const ctx = {
+    chat: { id: 1 },
+    api: {
+      sendMessage: async () => ({ message_id: 7 }),
+      editMessageText: async (_chat: number, _id: number, text: string) => { edits.push(text); },
+      editMessageReplyMarkup: async () => {},
+    },
+  };
+
+  /** Claude is asking, and the chat has been asked, with a message counting as the answer. */
+  async function asked(rig: ReturnType<typeof makeRig>): Promise<void> {
+    rig.internals._getScreenText = () => dialog(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(pickTaker(KEY)).toBeDefined();
+  }
+
+  beforeEach(() => { edits.length = 0; });
+
+  it('no longer has the next message typed at it', async () => {
+    const rig = makeRig();
+    const { internals, session } = rig;
+    session.turn = turnOf({ telegramCtx: ctx });
+    const ended = (internals._awaitEndOfTurn as (s: Session, turn: unknown) => Promise<string>).call(internals, session, session.turn);
+    const failed = expect(ended).rejects.toThrow('claude exited (code=0, signal=9) mid-turn');
+    await asked(rig);
+
+    const term = fake.terms.at(-1)!;
+    term.dies();
+    await failed;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(pickTaker(KEY)).toBeUndefined();
+    expect(edits).toHaveLength(1);
+    expect(term.writes).toEqual([]);
+  });
+
+  it('gives back the message that waited behind the dialog', async () => {
+    const rig = makeRig();
+    const { internals, session } = rig;
+    const failed = expect(internals._awaitReady(session, turnOf({ telegramCtx: ctx }))).rejects.toThrow('Claude Code stopped before your message got to it');
+    await asked(rig);
+    fake.terms.at(-1)!.dies();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await failed;
+    expect(pickTaker(KEY)).toBeUndefined();
+  });
+
+  it('ends a turn that only then starts to wait for it', async () => {
+    const { internals, session } = makeRig();
+    session.turn = turnOf();
+    fake.terms.at(-1)!.dies();
+    await expect((internals._awaitEndOfTurn as (s: Session, turn: unknown) => Promise<string>).call(internals, session, session.turn))
+      .rejects.toThrow('mid-turn');
   });
 });
