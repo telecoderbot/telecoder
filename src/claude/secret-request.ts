@@ -390,11 +390,12 @@ export function mayBeSecret(sessionKey: string, message: Sent): boolean {
 
 /**
  * For a message that can be the answer to a request that is on its way to the chat:
- * resolves once it's there, and `mayBeSecret` knows. Undefined for any other message.
+ * resolves once it's there, and `mayBeSecret` knows. Undefined for any other message,
+ * except a long command: the rest of it can be right behind it, and has to wait.
  */
 export function secretInDoubt(sessionKey: string, message: Sent): Promise<void> | undefined {
   const posting = pending.get(sessionKey)?.posting;
-  return posting && mayBeSecret(sessionKey, message) ? posting : undefined;
+  return posting && (mayBeSecret(sessionKey, message) || mayHaveMore(message.text ?? '')) ? posting : undefined;
 }
 
 /**

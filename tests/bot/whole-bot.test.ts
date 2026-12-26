@@ -256,6 +256,18 @@ describe('while Claude waits for a secret', () => {
     expect(onDisk()).toEqual([`${long}\nand that`]);
   });
 
+  it('keeps a long command whole while its request is on its way to the chat', async () => {
+    now.config.MESSAGE_BATCH_TIMEOUT_MS = 100;
+    const land = hold({ text: /^🔐/ });
+    await askForSecret();
+    const long = 'fix this. '.repeat(300).trim();
+    send(`/steer ${long}`, CHAT, { message_id: fx.nextId - 2 });
+    send('and that', CHAT, { message_id: fx.nextId - 1 });
+    await pause(300);
+    land();
+    await promptsAre(`${long}\nand that`);
+  });
+
   it('has the whole of a long command on disk while it waits for the rest', async () => {
     now.config.MESSAGE_BATCH_TIMEOUT_MS = 300;
     await askForSecret();
