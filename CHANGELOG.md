@@ -44,9 +44,8 @@ reasoning — the commit bodies are the long form, this is the index.
   the same question: its buttons, a typed answer and the answers already given in
   a form all count, also those given while the bot was away. Polls, permission
   prompts, Claude Code's own dialogs (a plan to approve, a menu like `/mcp`) and
-  requests for a secret stay open too. A secret itself is never
-  written to disk, so one that arrives in the very moment the bot stops is asked
-  for again.
+  requests for a secret stay open too. A secret itself is never written to disk,
+  so one that arrives in the very moment the bot stops is asked for again.
 
 ### Changed
 
@@ -69,6 +68,8 @@ reasoning — the commit bodies are the long form, this is the index.
   does for a question with buttons.
 - **The 💡 suggestion and ↩️ Send it again buttons work after a restart.** They used
   to be forgotten with it.
+- **A turn cancelled before Claude wrote anything ends as *🛑 Cancelled*.** Its live
+  message was left as just `…`.
 - **A thread's last use is recorded again.** Since the SDK transport was removed
   in 1.3.0, only starting a conversation counted as using it. `/threadcleanup`
   could offer a thread in daily use as idle, `/threads` and `/resume` showed and

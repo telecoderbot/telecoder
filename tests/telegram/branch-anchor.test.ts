@@ -128,14 +128,18 @@ describe('branch button anchor', () => {
     expect(chat.branchButtonsOn()).toEqual([prose]);
   });
 
-  it('stays on the Done bubble when nothing else was posted during the turn', async () => {
+  it.each([
+    [false, '✅ Done'],
+    [true, '🛑 Cancelled'],
+  ])('stays on the live message when the turn said nothing (stopped by the user: %s)', async (stopped, text) => {
     const sender = new MessageSender();
     const chat = fakeChat(304);
     await sender.startStreaming(chat.ctx, 'hi');
     vi.advanceTimersByTime(2000);
 
-    await sender.finishStreaming(chat.ctx, '');
+    await sender.finishStreaming(chat.ctx, '', { stopped });
 
+    expect(chat.api.editMessageText.mock.calls.at(-1)?.[2]).toBe(text);
     expect(chat.branchButtonsOn()).toEqual([BUBBLE]);
   });
 });

@@ -154,6 +154,7 @@ async function runTurn(ctx: Context, sessionKey: SessionKey, turn: StoredTurn, j
     const reply = response;
     await messageSender.finishStreaming(ctx, reply.text, {
       nextPromptSuggestion: scheduled ? undefined : reply.nextPromptSuggestion,
+      stopped: abortController.signal.aborted,
     });
     await journal.step('caught-up', () => relayCatchUpIfMissed(ctx, sessionKey, reply));
     // Editing the live message notifies nobody, so a turn that took long says it's done.

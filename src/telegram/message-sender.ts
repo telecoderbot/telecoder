@@ -1230,12 +1230,13 @@ export class MessageSender {
   /**
    * The turn is over: put `finalContent` where the live reply was, or under what
    * was posted since. Every message it sends is a step of the turn's journal, so
-   * a restart halfway through a long answer goes on with the rest of it.
+   * a restart halfway through a long answer goes on with the rest of it. Without
+   * content the live message says how the turn ended: `stopped` when by the user.
    */
   async finishStreaming(
     ctx: Context,
     finalContent: string,
-    options: { nextPromptSuggestion?: string } = {},
+    options: { nextPromptSuggestion?: string; stopped?: boolean } = {},
   ): Promise<void> {
     const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
     const state = sessionKey ? this.streamStates.get(sessionKey) : undefined;
@@ -1258,12 +1259,13 @@ export class MessageSender {
     // If the action log was used OR other messages interrupted the flow,
     // post the final answer as a new message for better visibility.
     const below = await journal.step('below', () => state.posts > 0 || actionLogger.isActive(sessionKey));
+    const ending = options.stopped ? '🛑 Cancelled' : '✅ Done';
     // The last message of the turn, which the branch button goes on, so that a
     // tap branches AT that point and not at some earlier chunk. Noted once the
     // answer is there: editing it in again would take the button off.
     let lastMessageId = await journal.wait('placed', () => (below
-      ? this.answerBelow(ctx, state, finalContent, journal)
-      : this.answerInPlace(ctx, state, finalContent, journal)));
+      ? this.answerBelow(ctx, state, finalContent, ending, journal)
+      : this.answerInPlace(ctx, state, finalContent.trim() ? finalContent : ending, journal)));
 
     // Everything the turn had to say went out before a question was asked,
     // and the answer ended it: the final text is empty, and the branch button
@@ -1282,10 +1284,10 @@ export class MessageSender {
   }
 
   /** The answer as new messages, with the live message above them pointing down. The id of the last. */
-  private async answerBelow(ctx: Context, state: StreamState, text: string, journal: Journal): Promise<number> {
+  private async answerBelow(ctx: Context, state: StreamState, text: string, ending: string, journal: Journal): Promise<number> {
     await this.dropOverflow(ctx, state, 0);
     try {
-      const pointer = plain(text.trim() ? '✅ Done — full response below ↓' : '✅ Done');
+      const pointer = plain(text.trim() ? '✅ Done — full response below ↓' : ending);
       await this.editLive(ctx, state.chatId, state.messageId, pointer);
     } catch (err) {
       console.debug('[Stream] Pointer edit failed:', err instanceof Error ? err.message : err);
@@ -1299,8 +1301,7 @@ export class MessageSender {
     const { chatId } = state;
     let lastMessageId: number | null = state.messageId;
     if (!journal.get('refused')) {
-      let parts = formatMarkdown(text, config.MAX_MESSAGE_LENGTH);
-      if (parts.length === 0) parts = [plain('Done.')];
+      const parts = formatMarkdown(text, config.MAX_MESSAGE_LENGTH);
       try {
         const ids = [state.messageId, ...state.overflowIds];
         for (const [i, part] of parts.entries()) {
