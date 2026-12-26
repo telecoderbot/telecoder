@@ -5,7 +5,8 @@
 //
 // One sent while a permission question is open is the answer to that question, so
 // it goes ahead of those in line, and the command it was about doesn't run. And a
-// /btw can't be asked then, which the chat is told.
+// /btw can't be asked then, which the chat is told. A /refocus waits its turn like
+// any prompt, and is compacted for first.
 //
 // The moments and the kinds of messages come from a seed, which is in the
 // transcript: E2E_SEED=<seed> makes the same choices again. What Claude and Telegram
@@ -52,9 +53,12 @@ const refusals = (log) => new Map(partsOf(log, 'tool_result').flatMap((part) => 
   return words === undefined ? [] : [[part.tool_use_id, words]];
 }));
 
+const isCompact = (r) => /^<command-name>\/compact</.test(textOf(r.message?.content));
+
 /** What Claude was sent: the prompts, the messages passed on in the middle of a turn, and the answers to its questions. */
 const received = (log) => [
-  ...log.map((r) => (r.type === 'user' && !r.isMeta ? textOf(r.message?.content)
+  // Without what a /refocus had it compact: the summary, and the words for how to make it.
+  ...log.map((r) => (r.type === 'user' && !r.isMeta && !r.isCompactSummary && !isCompact(r) ? textOf(r.message?.content)
     : r.attachment?.type === 'hook_additional_context' || r.attachment?.type === 'queued_command'
       ? textOf(r.attachment.content ?? r.attachment.prompt) : '')),
   ...refusals(log).values(),
@@ -79,18 +83,23 @@ export default {
     const sent = [];
     const send = async (i, random) => {
       const n = 13 * i;
-      const kind = ['plain', 'plain', 'command', 'command', 'asks', 'side'][Math.floor(random() * 6)];
+      const picked = ['plain', 'plain', 'command', 'command', 'asks', 'side', 'refocus'][Math.floor(random() * 7)];
+      // That takes something to compact.
+      const kind = picked === 'refocus' && i < 4 ? 'plain' : picked;
       const answer = (kind === 'side' ? 5000 : 4000) + n;
       const text = {
         plain: `Message ${i}: what is 4000 + ${n}? Reply with only the number.`,
         command: `Message ${i}: run "sleep ${2 + Math.floor(random() * 5)}" with the Bash tool in the foreground, then reply with only the sum of 4000 and ${n}.`,
         asks: `Message ${i}: run "touch made-${i}" with the Bash tool, then reply with only the sum of 4000 and ${n}.`,
         side: `/btw what is 5000 + ${n}? Reply with only the number.`,
+        refocus: `/refocus Message ${i}: what is 4000 + ${n}? Reply with only the number.`,
       }[kind];
       const message = await user.send(text);
       sent.push({ i, kind, answer, id: message.id });
     };
 
+    /** From when until when each crash can have happened. */
+    const crashedIn = [];
     let sending = true;
     const sender = async () => {
       const random = randomFrom(seed);
@@ -109,7 +118,9 @@ export default {
         if (crashes < 2 && random() < 0.6) {
           crashes++;
           log('⏺ crash');
+          const from = Date.now();
           await bot.crash();
+          crashedIn.push({ from, to: Date.now() });
         } else {
           crashes = 0;
           await user.send('/botrestart one');
@@ -140,6 +151,9 @@ export default {
         const allowed = callsFor(m).some((call) => !refused.has(call.id));
         if (allowed && !existsSync(path.join(sandbox, `made-${m.i}`))) problems.push(`made-${m.i} isn't there, though it was allowed`);
       }
+      if (m.kind === 'refocus' && !claude.some((r) => isCompact(r) && textOf(r.message.content).includes(`Message ${m.i}:`))) {
+        problems.push(`Nothing was compacted for message ${m.i}`);
+      }
       if (isAnswer(m)) {
         log(`⏺ message ${m.i} answered a permission question`);
         continue;
@@ -154,20 +168,18 @@ export default {
     const now = [];
     for (let i = 0; i < ids.length; i += 100) now.push(...(await user.client.getMessages(user.peer, ids.slice(i, i + 100))).filter(Boolean));
     // For each message that a crash cut off as it was sent, one may be left that no bot knows of.
+    // It says what it said at that moment, and that's when it was posted, by Telegram's whole seconds.
     let cutOff = [...bot.logText().matchAll(/Crashed on demand while sending (\d+)/g)].reduce((sum, [, n]) => sum + Number(n), 0);
     const leaveOut = (m) => {
-      if (!m || cutOff === 0) return false;
+      if (!m || cutOff === 0 || !crashedIn.some(({ from, to }) => m.date >= from - 2000 && m.date <= to + 1000)) return false;
       cutOff--;
       now.splice(now.indexOf(m), 1);
       log(`⏺ #${m.id} is left from a bot that crashed as it sent it`);
       return true;
     };
-    // A notice left behind has a later one next to it, which does say what happened.
-    const hasTwin = (m) => now.some((other) => other.id > m.id && /^📨/.test(other.text)
-      && m.replyToMessage && other.replyToMessage?.id === m.replyToMessage.id);
     // "⏳ Other bots will not be affected" is /botrestart's.
     for (const m of now.filter((one) => /(^|\n)⏳(?! Other)/.test(one.text))) {
-      if (/^⏳ Queued/.test(m.text) && !hasTwin(m) || !leaveOut(m)) problems.push(`Still in the chat: ${m.text.slice(0, 80)}`);
+      if (!leaveOut(m)) problems.push(`Still in the chat: #${m.id} ${m.text.slice(0, 80)}`);
     }
 
     const spoken = said(claude);
