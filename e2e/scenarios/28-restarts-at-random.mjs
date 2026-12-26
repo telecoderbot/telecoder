@@ -183,8 +183,10 @@ export default {
     }
 
     const spoken = said(claude);
-    const inChat = (answer) => times(now.map((m) => m.text).join('\n'), answer);
-    const spareOf = (answer) => now.find((m) => times(m.text, answer) > 0 && now.some((other) => other.id > m.id && other.text === m.text));
+    // Without the line under each turn: the model that says there what it was about may have done the sum too.
+    const replies = () => now.filter((m) => !/(^|\n)📁 /.test(m.text));
+    const inChat = (answer) => times(replies().map((m) => m.text).join('\n'), answer);
+    const spareOf = (answer) => replies().find((m) => times(m.text, answer) > 0 && now.some((other) => other.id > m.id && other.text === m.text));
     // What a /btw is told before the first turn has begun.
     let tooEarly = now.filter((m) => m.text.includes('No conversation to ask about yet')).length;
     for (const m of sent) {
