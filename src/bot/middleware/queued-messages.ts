@@ -850,8 +850,7 @@ export async function handleSteer(ctx: Context): Promise<void> {
  * for it, which its ack says, should it have to wait for that turn to wind down.
  */
 function inboxItemFor({ sessionKey, update, then }: ParkedMessage, steering = false): InboxItem {
-  markAlreadyAddressed(update);
-  return keep(sessionKey, update, { ...(then ? { then } : {}), ...(steering ? { steering } : {}) });
+  return keep(sessionKey, update, { sentOn: true, ...(then ? { then } : {}), ...(steering ? { steering } : {}) });
 }
 
 /** For a caller that doesn't wait for the message to be handled. */
@@ -1320,8 +1319,7 @@ export async function sendThrough(
   const { message } = update;
   const sessionKey = getSessionKeyFromCtx({ chat: message.chat, message })?.sessionKey;
   if (!botRef || !sessionKey) return false;
-  markAlreadyAddressed(update);
-  return sendItem(keep(sessionKey, update, { ...(then ? { then } : {}), ...(steering ? { steering } : {}) }));
+  return sendItem(keep(sessionKey, update, { sentOn: true, ...(then ? { then } : {}), ...(steering ? { steering } : {}) }));
 }
 
 /**
@@ -1334,6 +1332,8 @@ async function sendItem(item: InboxItem): Promise<boolean> {
   if (!bot) return false;
   const { update } = item;
   const { message } = update;
+  if (item.sentOn) markAlreadyAddressed(update);
+  if (item.inLine) markBeenInLine(update);
   // Handlers ignore a message from before the bot started, which one that was
   // set aside is after any restart since it arrived.
   if (message) message.date = Math.floor(Date.now() / 1000);
@@ -1398,7 +1398,6 @@ export async function resendWaiting(): Promise<void> {
       continue;
     }
     countTry(item);
-    if (item.inLine) markBeenInLine(item.update);
     const joined = whenInLine(item);
     sendAndLog(item);
     // Each behind the one before it. Not those still being gathered: they came

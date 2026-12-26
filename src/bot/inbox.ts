@@ -38,7 +38,9 @@
  *
  * A message sent at an open request for a secret is never written down, nor the
  * turn it may become. It's in here in memory only, and ends with the bot. See
- * claude/secret-request.ts.
+ * claude/secret-request.ts. Nor is what people in a group say to each other: a
+ * message the group gates would stop is only written once it joins one that they
+ * let by, or the line.
  *
  * Telegram can also hand over the last updates before a stop a second time, when
  * the bot goes down before it has confirmed them. The ids of the latest updates
@@ -50,12 +52,14 @@ import { randomUUID } from 'crypto';
 import type { Context, MiddlewareFn } from 'grammy';
 import type { Message, Update } from 'grammy/types';
 import { z } from 'zod';
-import { BOT_ID } from '../config.js';
+import { BOT_ID, config } from '../config.js';
 import { journalEntriesSchema, journalIn, memoryJournal, type Journal } from '../claude/journal.js';
 import { mayBeSecret } from '../claude/secret-request.js';
 import { reopen } from '../utils/closing.js';
 import { ensureStateDir, getStateDir, readJsonFile, writeJsonFile } from '../utils/json-store.js';
 import { getSessionKeyFromCtx, type SessionKey } from '../utils/session-key.js';
+import { resolveRole } from './access/group-access.js';
+import { isAddressedToBot } from './middleware/group-mention.middleware.js';
 import { isStaleMessage } from './middleware/stale-filter.js';
 
 /** How many update ids are remembered. A poll brings a hundred at most. */
@@ -96,6 +100,8 @@ const itemSchema = z.object({
   ackId: z.number().optional(),
   /** Going in place of the turn, which is being stopped for it. */
   steering: z.boolean().optional(),
+  /** The bot sent it through itself. The group gates had let the message by before, and took its mention out. */
+  sentOn: z.boolean().optional(),
   /** It was handed to Claude with the result of this tool call, and the log has yet to show that it got there. */
   handedOver: z.object({ log: z.string(), toolUseId: z.string() }).optional(),
   /** What's to follow it once it's handled, as /refocus's task follows its compact. */
@@ -129,8 +135,8 @@ const items = new Map<string, InboxItem>();
 const byUpdate = new WeakMap<Update, InboxItem>();
 /** What the file has of each item's update. */
 const copies = new WeakMap<InboxItem, Update>();
-/** The items the file doesn't have: what's in them can be a secret Claude asked for. */
-const unwritten = new WeakSet<InboxItem>();
+/** The items the file doesn't have: what's in them can be a secret Claude asked for, or isn't for the bot. */
+const unwritten = new WeakMap<InboxItem, 'secret' | 'overheard'>();
 /** The message each gathered message went into. */
 const absorbedInto = new WeakMap<Message, Message>();
 /** Told once an item has joined the line, or never will. */
@@ -322,13 +328,23 @@ function drop(item: InboxItem): boolean {
 /** It has been dealt with, and what was gathered into it with it. */
 export function settle(item: InboxItem | undefined): void {
   if (!item) return;
-  const gone = [item, ...partsOf(item)].map(drop);
-  if (gone.includes(true)) save();
+  const going = [item, ...partsOf(item)];
+  const written = going.some((one) => !unwritten.has(one));
+  const gone = going.map(drop);
+  if (written && gone.includes(true)) save();
 }
 
 /** `part` goes on in `lead`, whose handling is now what deals with it. */
 export function absorb(part: Message, lead: Message): void {
-  if ([...items.values()].some((item) => item.update.message === lead)) absorbedInto.set(part, lead);
+  const item = [...items.values()].find(({ update }) => update.message === lead);
+  if (!item) return;
+  absorbedInto.set(part, lead);
+  // One mention of the bot is for all of them.
+  const together = [item, ...partsOf(item)];
+  const overheard = together.filter((one) => unwritten.get(one) === 'overheard');
+  if (overheard.length === 0 || overheard.length === together.length) return;
+  for (const one of overheard) unwritten.delete(one);
+  save();
 }
 
 /**
@@ -348,8 +364,9 @@ export function joinedLine(ctx: Context): InboxItem | undefined {
   }
   if (!item) return undefined;
   if (!item.inLine) {
+    if (unwritten.get(item) === 'overheard') unwritten.delete(item);
     for (const part of partsOf(item)) {
-      if (unwritten.has(part)) unwritten.add(item);
+      if (unwritten.get(part) === 'secret') unwritten.set(item, 'secret');
       drop(part);
     }
     // To the end: the line is in the order they got here.
@@ -376,6 +393,13 @@ function isRepeat(id: number): boolean {
   return false;
 }
 
+/** Whether the group gates would let this message by, going by nothing but itself. */
+function isForBot(ctx: Context): boolean {
+  if (ctx.chat?.type !== 'group' && ctx.chat?.type !== 'supergroup') return true;
+  if (config.GROUP_REQUIRE_MENTION && !isAddressedToBot(ctx)) return false;
+  return ctx.from !== undefined && resolveRole(ctx.chat.id, ctx.from.id) !== 'spectator';
+}
+
 /** The item for an update that has just come in, or null for one that isn't kept. */
 function arrived(ctx: Context): InboxItem | null {
   const { message } = ctx;
@@ -383,11 +407,12 @@ function arrived(ctx: Context): InboxItem | null {
   const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
   if (!sessionKey) return null;
   const item = add(sessionKey, ctx.update);
-  if (mayBeSecret(sessionKey, message)) unwritten.add(item);
+  if (mayBeSecret(sessionKey, message)) unwritten.set(item, 'secret');
+  else if (!isForBot(ctx)) unwritten.set(item, 'overheard');
   return item;
 }
 
-/** Registered right behind auth, so a stranger's messages are never written down. */
+/** Registered right behind auth, so a stranger's messages don't get this far. */
 export const keepUntilHandled: MiddlewareFn<Context> = async (ctx, next) => {
   // On its way through again, by the bot's own hand. Whoever sent it settles it.
   if (byUpdate.has(ctx.update)) return next();
@@ -396,7 +421,8 @@ export const keepUntilHandled: MiddlewareFn<Context> = async (ctx, next) => {
     return;
   }
   const item = arrived(ctx);
-  save();
+  // For its id too, whatever it is. What's said past the bot isn't handled, so twice is no harm.
+  if (!item || unwritten.get(item) !== 'overheard') save();
   if (!item) return next();
   try {
     await next();

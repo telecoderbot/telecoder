@@ -10,7 +10,7 @@
  * over restarts too, as the real one does.
  */
 
-import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, onTestFinished, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Api, type Bot } from 'grammy';
@@ -687,6 +687,60 @@ describe('messages still being gathered when the bot goes down', () => {
     await vi.waitFor(() => expect(fx.prompts).toHaveLength(2), WAIT);
     expect(fx.prompts[1]).toContain('it is 5');
     expect(fx.prompts[1]).not.toContain('it is 4');
+  });
+});
+
+describe('what is said in a group', () => {
+  /** Whether any of these were written down, at any time up to now. */
+  let written: (text: string) => boolean;
+  beforeEach(() => {
+    const seen: string[] = [];
+    const watcher = fs.watch(path.join(HOME, '.telecoder'), () => {
+      try { seen.push(fs.readFileSync(INBOX, 'utf-8')); } catch { /* being replaced */ }
+    });
+    onTestFinished(() => watcher.close());
+    written = (text) => seen.some((file) => file.includes(text));
+    now.config.FORWARD_COMMENT_WAIT_MS = 100;
+  });
+  const from = (id: number) => ({ from: { id, is_bot: false, first_name: 'g' } });
+
+  it("isn't written down when it's not for the bot", async () => {
+    send('shall we have lunch?', GROUP);
+    send('look at this one', GROUP, FORWARDED);
+    await pause(1_200); // Past the wait for forwards.
+    send('@probe_bot let me ask', GROUP, from(99)); // Nobody let them prompt the bot.
+    await vi.waitFor(() => expect(textsSent().at(-1)).toMatch(/^👀 You can read along/), WAIT);
+    send('@probe_bot what about you?', GROUP);
+    await promptsAre('what about you?');
+
+    expect(written('what about you?')).toBe(true);
+    for (const text of ['lunch', 'look at this one', 'let me ask']) expect(written(text)).toBe(false);
+  });
+
+  it('is kept whole when one of the messages in it mentions the bot', async () => {
+    now.config.FORWARD_COMMENT_WAIT_MS = 10_000;
+    commentWaitMs = 200;
+    send('@probe_bot which of these is right?', GROUP);
+    send('it is 4', GROUP, FORWARDED);
+    send('it is 5', GROUP, FORWARDED);
+
+    await restart();
+
+    await vi.waitFor(() => expect(fx.prompts).toHaveLength(1), WAIT);
+    expect(fx.prompts[0]).toMatch(/^User sent 3 messages together, 2 of them forwarded\./);
+  });
+
+  it('gets to Claude after a restart when the bot was just sending it on, with no mention left in it', async () => {
+    send('@probe_bot first', GROUP);
+    await promptsAre('first');
+    // Long enough to go down before it gets past the gate.
+    now.config.FORWARD_COMMENT_WAIT_MS = 10_000;
+    send('/steer second', GROUP);
+    await vi.waitFor(() => expect(onDisk()).toContain('second'), WAIT);
+
+    await restart();
+
+    await promptsAre('second');
   });
 });
 
