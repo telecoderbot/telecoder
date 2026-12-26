@@ -836,6 +836,21 @@ describe("around a turn of TeleCoder's", () => {
     expect(fx.replies.map((r) => r.text)).toEqual(['The review is in as well.']);
   });
 
+  it('has the answer to the chat, then what led up to it, above a question claude asks right after', async () => {
+    start();
+    append(asked, prose('They pass.'), TURN_CLOSED, completion('toolu_01'), prose('The review found two bugs.'));
+
+    let settled = false;
+    const settling = settleBeforePost(SESSION_KEY).then(() => { settled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    expect(fx.replies).toEqual([]);
+
+    markTurnEnd(SESSION_KEY); // the answer is in the chat
+    await settling;
+    expect(fx.replies.map((r) => r.text)).toEqual(['The review found two bugs.']);
+  });
+
   it('knows a turn that was stopped by its note', async () => {
     start();
     append(asked, prose('Let me run them.'), interrupted, completion('toolu_01'), prose('The review is in.'), TURN_CLOSED);

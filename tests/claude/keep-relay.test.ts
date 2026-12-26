@@ -7,12 +7,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as realOs from 'os';
+import type { Bot } from 'grammy';
+import type { KeptRelay } from '../../src/claude/monitor-relay.js';
 
 vi.mock('os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('os')>();
   return { ...actual, default: actual, homedir: () => process.env.TELECODER_TEST_HOME ?? actual.homedir() };
 });
 
+// What it says is its own business.
+vi.mock('../../src/bot/handlers/message/turn-notify.js', () => ({
+  closeSelfStartedTurn: async (ctx: { api: { sendMessage: (chat: number, text: string) => Promise<unknown> } }) => {
+    await ctx.api.sendMessage(12345, STATUS_LINE);
+  },
+}));
+
+const STATUS_LINE = '(status line)';
 const CWD = '/home/someone/dev/telecoder';
 const SESSION_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const KEY = '12345';
@@ -133,4 +143,128 @@ it('keeps a pending wake-up', async () => {
   expect(after.hasPendingWakeup(KEY)).toBe(false);
   after.restoreWakeups(KEY, kept);
   expect(after.hasPendingWakeup(KEY)).toBe(true);
+});
+
+describe('a reply on its way to the chat', () => {
+  const line = (rec: object) => `${JSON.stringify(rec)}\n`;
+  const REPLY = ['one', 'two', 'three'].map((word) => `${word} `.repeat(600).trim());
+  const wrote = finished('toolu_1')
+    + line({ type: 'assistant', message: { content: [{ type: 'text', text: REPLY.join('\n\n') }] } })
+    + line({ type: 'system', subtype: 'turn_duration' });
+
+  /** What reached the chat: each message of the reply by its first word, and the status line. */
+  let chat: string[];
+  /** What the host has of the relay. */
+  let host: string | undefined;
+  /** What a message waits for on its way. */
+  let onItsWay: (word: string) => Promise<void> | void;
+
+  /** Hold back the message that starts with `at` until `land` is called. */
+  function hold(at: string): { land: () => void; sending: Promise<void> } {
+    let land!: () => void;
+    const landed = new Promise<void>((resolve) => { land = resolve; });
+    const sending = new Promise<void>((resolve) => {
+      onItsWay = (word) => {
+        if (word !== at) return undefined;
+        resolve();
+        return landed;
+      };
+    });
+    return { land, sending };
+  }
+
+  beforeEach(() => {
+    chat = [];
+    host = undefined;
+    onItsWay = () => {};
+  });
+
+  /** A bot with a chat to post in, and a host that keeps what it knows, unless its claudes end with it. */
+  async function start({ hasHost = true } = {}) {
+    const bot = await freshBot();
+    const closing = await import('../../src/utils/closing.js');
+    const journal = await import('../../src/claude/journal.js');
+    // Loads the provider, which would otherwise take the keeper's place later.
+    await import('../../src/telegram/message-sender.js');
+    const api = {
+      sendMessage: async (_chat: number, text: string) => {
+        const what = text === STATUS_LINE ? text : text.split(' ')[0]!;
+        // Not the background card, which is there too.
+        if (what === text || /^\w/.test(what)) {
+          await onItsWay(what);
+          chat.push(what);
+        }
+        return { message_id: 1 };
+      },
+    };
+    bot.setMonitorRelayBot({ api } as unknown as Bot);
+    bot.setRelayKeeper((sessionKey) => {
+      if (hasHost) host = JSON.stringify(bot.keepRelay(sessionKey));
+      return hasHost;
+    });
+    return { ...bot, ...closing, ...journal };
+  }
+  const fromHost = () => JSON.parse(host!) as KeptRelay;
+
+  /** Claude answers a task that reported back, and that answer is on its way until its part `at`. */
+  async function answering(at: string, options?: { hasHost: boolean }) {
+    const bot = await start(options);
+    bot.onAsyncToolArmed('bash_background', KEY, CWD, SESSION_ID, 'build', 'toolu_1');
+    bot.markTurnEnd(KEY);
+    const part = hold(at);
+    fs.appendFileSync(log, wrote);
+    await part.sending;
+    return { bot, part };
+  }
+
+  it('is finished by the next bot after a crash, without what was there already', async () => {
+    const { bot } = await answering('two');
+    expect(chat).toEqual(['one']);
+    onItsWay = () => {};
+
+    const after = await start();
+    after.restoreRelay(KEY, fromHost(), false);
+    await after.whenRepliesSent();
+    expect(chat).toEqual(['one', 'two', 'three', STATUS_LINE]);
+    expect(fromHost().outbox).toEqual([]);
+    after.teardown(KEY);
+    bot.teardown(KEY);
+  });
+
+  it('gets as far as the message under way when the bot is told to stop, and goes on from there', async () => {
+    const { bot, part } = await answering('two');
+    bot.beginClosing();
+    bot.suspendRelays();
+    const settled = bot.whenStepsDone(5_000);
+    part.land();
+    await settled;
+    expect(chat).toEqual(['one', 'two']);
+
+    const after = await start();
+    after.restoreRelay(KEY, fromHost(), false);
+    await after.whenRepliesSent();
+    expect(chat).toEqual(['one', 'two', 'three', STATUS_LINE]);
+    after.teardown(KEY);
+    bot.teardown(KEY);
+  });
+
+  it('is there in full before a bot stops whose claudes end with it', async () => {
+    const { bot, part } = await answering('one', { hasHost: false });
+    bot.beginClosing();
+    const settled = bot.whenStepsDone(5_000);
+    part.land();
+    await settled;
+    expect(chat).toEqual(['one', 'two', 'three', STATUS_LINE]);
+    bot.teardown(KEY);
+  });
+
+  it('goes out when its claude ends with a stopping bot in the middle of it', async () => {
+    const bot = await start({ hasHost: false });
+    bot.onAsyncToolArmed('bash_background', KEY, CWD, SESSION_ID, 'build', 'toolu_1');
+    bot.markTurnEnd(KEY);
+    fs.appendFileSync(log, wrote.split('\n').slice(0, 2).join('\n') + '\n');
+    bot.beginClosing();
+    bot.teardown(KEY);
+    await vi.waitFor(() => expect(chat).toEqual(['one', 'two', 'three']));
+  });
 });

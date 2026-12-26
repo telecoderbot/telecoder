@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import type { Bot } from 'grammy';
+import { finish, journalIn, scoped, type Journal, type JournalEntries } from './journal.js';
 import { extractText, sessionJsonlPath, turnRecordOf, type JsonlRecord } from './session-jsonl.js';
 import { isSubagentTool } from './subagent-tools.js';
 import { buildSyntheticCtx } from './synthetic-ctx.js';
@@ -81,10 +82,14 @@ interface MonitorState {
    */
   reply: string[];
   /**
-   * The replies on their way to the chat, chained so a slow one can't be
-   * overtaken by the next.
+   * The replies on their way to the chat, in order. One leaves once it's there, so
+   * whatever a bot that stops hasn't sent is still in here for the next one.
    */
+  outbox: OutgoingReply[];
+  /** Resolves once everything in the outbox is in the chat. */
   replySent: Promise<void>;
+  /** Called once the turn of the chat's that is over has been delivered. */
+  onDelivered: (() => void)[];
   /**
    * The turn claude started itself has put something in the chat: its prose,
    * or a tool's post it made way for. Such a turn takes the status line when
@@ -106,6 +111,15 @@ interface MonitorState {
    * such a pass away.
    */
   wakeHeader?: string;
+}
+
+/** What claude wrote in a turn it started itself, on its way to the chat. */
+export interface OutgoingReply {
+  text: string;
+  /** The turn is over and has put something in the chat, so the status line goes under it. */
+  closes: boolean;
+  /** Its journal: what of it is in the chat. */
+  done: JournalEntries;
 }
 
 /** How far the log has a turn of the chat's. */
@@ -210,6 +224,19 @@ function parseAbsorbedNotification(attachment: QueuedCommandAttachment | undefin
 
 const states = new Map<string, MonitorState>();
 let botRef: Bot | null = null;
+let keepForNextBot: (sessionKey: string) => boolean = () => false;
+
+/**
+ * How to have a session's relay kept for the next bot at once. Gives false when no
+ * next bot goes on with the session, as when its claude ends with this one.
+ */
+export function setRelayKeeper(keep: (sessionKey: string) => boolean): void {
+  keepForNextBot = keep;
+}
+
+function keep(state: MonitorState): boolean {
+  return states.get(state.sessionKey) === state && keepForNextBot(state.sessionKey);
+}
 
 /**
  * Send a relay message, its markdown converted to entities (split if long;
@@ -311,7 +338,9 @@ function watchedState(sessionKey: string, cwd: string, claudeSessionId: string, 
       selfTurnOpen: false,
       pendingRead: null,
       reply: [],
+      outbox: [],
       replySent: Promise.resolve(),
+      onDelivered: [],
       postedInTurn: false,
       armedTasks: new Map(),
     };
@@ -541,6 +570,7 @@ export function markTurnEnd(sessionKey: string): void {
   if (state.ours && !state.ours.over) markTurnOver(sessionKey);
   state.ours = null;
   drain(state);
+  for (const delivered of state.onDelivered.splice(0)) delivered();
 }
 
 /**
@@ -549,14 +579,20 @@ export function markTurnEnd(sessionKey: string): void {
  * it has written so far goes out first, and the card is sealed: both stay
  * above the post, and what the turn writes after it lands below rather than
  * on a card the post has buried.
+ *
+ * Claude can be this far while the reply to the chat's own message is still on its
+ * way. That goes above it all.
  */
 export async function settleBeforePost(sessionKey: string): Promise<void> {
   const state = states.get(sessionKey);
-  if (state && !state.ours) {
+  if (state) {
     drain(state);
-    // The post counts as the turn's, with or without prose ahead of it.
-    state.postedInTurn = true;
-    await sendReply(state);
+    if (state.ours?.over) await new Promise<void>((resolve) => { state.onDelivered.push(resolve); });
+    if (!state.ours) {
+      // The post counts as the turn's, with or without prose ahead of it.
+      state.postedInTurn = true;
+      await sendReply(state);
+    }
   }
   sealCard(sessionKey);
 }
@@ -671,6 +707,7 @@ export interface KeptRelay {
   ours?: OurTurn | null;
   selfTurnOpen: boolean;
   reply: string[];
+  outbox?: OutgoingReply[];
   postedInTurn: boolean;
   wakeHeader?: string;
   armedTasks: [string, ArmedTask][];
@@ -681,7 +718,7 @@ export interface KeptRelay {
 export function keepRelay(sessionKey: string): KeptRelay | undefined {
   const state = states.get(sessionKey);
   if (!state) return undefined;
-  const { cwd, claudeSessionId, jsonlPosition, ours, selfTurnOpen, reply, postedInTurn, wakeHeader, armedTasks } = state;
+  const { cwd, claudeSessionId, jsonlPosition, ours, selfTurnOpen, reply, outbox, postedInTurn, wakeHeader, armedTasks } = state;
   return {
     cwd,
     claudeSessionId,
@@ -689,6 +726,7 @@ export function keepRelay(sessionKey: string): KeptRelay | undefined {
     ours,
     selfTurnOpen,
     reply,
+    outbox,
     postedInTurn,
     wakeHeader,
     armedTasks: [...armedTasks],
@@ -715,6 +753,7 @@ export function restoreRelay(sessionKey: string, kept: KeptRelay, ourTurnGoesOn:
   state.postedInTurn = kept.postedInTurn;
   state.wakeHeader = kept.wakeHeader;
   state.armedTasks = new Map(kept.armedTasks);
+  for (const reply of kept.outbox ?? []) send(state, reply);
   handleChange(state);
 }
 
@@ -735,8 +774,9 @@ export function teardown(sessionKey: string): void {
   // cleared or restarted mid-turn. What it wrote is still the user's to read.
   // No status line under it: the session it would describe is going away.
   drain(state, false);
-  void sendReply(state);
   states.delete(sessionKey);
+  void sendReply(state);
+  for (const delivered of state.onDelivered.splice(0)) delivered();
   clearCard(sessionKey);
   // This relay owns the tracker entries (_cleanupSession is teardown's sole
   // caller). Drop them with the session so a respawned one doesn't inherit
@@ -961,15 +1001,30 @@ function sendReply(state: MonitorState, turnClosed = false): Promise<void> {
   // What the card shows happened before this. Sealed, the card stays above
   // it, and whatever happens next starts a fresh card below.
   sealCard(state.sessionKey);
-  const { sessionKey } = state;
-  state.replySent = state.replySent.then(async () => {
-    if (text) await postReply(sessionKey, text);
-    if (closes) await postStatusLine(sessionKey);
-  });
+  send(state, { text, closes, done: {} });
   return state.replySent;
 }
 
-async function postReply(sessionKey: string, text: string): Promise<void> {
+/** Put a reply in the outbox, to go once those ahead of it are in the chat. */
+function send(state: MonitorState, reply: OutgoingReply): void {
+  state.outbox.push(reply);
+  state.replySent = state.replySent.then(() => deliver(state, reply));
+}
+
+async function deliver(state: MonitorState, reply: OutgoingReply): Promise<void> {
+  const { sessionKey, outbox } = state;
+  const post = async (): Promise<void> => {
+    const journal = journalIn(reply.done, () => { keep(state); });
+    if (reply.text) await postReply(sessionKey, reply.text, scoped(journal, 'reply'));
+    if (reply.closes) await postStatusLine(sessionKey, journal);
+  };
+  // With no next bot to go on with it, it is finished even when this one is stopping.
+  await (keep(state) ? post() : finish(post));
+  outbox.splice(outbox.indexOf(reply), 1);
+  keep(state);
+}
+
+async function postReply(sessionKey: string, text: string, journal: Journal): Promise<void> {
   if (!botRef) return;
   const ctx = buildSyntheticCtx({ api: botRef.api, sessionKey, syntheticText: '' });
   try {
@@ -977,25 +1032,25 @@ async function postReply(sessionKey: string, text: string): Promise<void> {
     // pty-provider at module scope, where every eager edge is a chance to
     // close a cycle back through it.
     const { messageSender } = await import('../telegram/message-sender.js');
-    const lastMessageId = await messageSender.sendMessage(ctx, text);
+    const lastMessageId = await messageSender.sendMessage(ctx, text, journal);
     // A reply like any other, so it branches like any other: the button goes
     // under its last message, as the turn pipeline puts it under a reply of
     // TeleCoder's.
-    await messageSender.attachBranchButton(ctx, sessionKey, lastMessageId);
+    await journal.step('branch', () => messageSender.attachBranchButton(ctx, sessionKey, lastMessageId));
   } catch (err) {
     console.error('[Monitor] reply send failed:', err instanceof Error ? err.message : err);
   }
 }
 
 /** Close a turn claude started itself the way the turn pipeline closes one of ours. */
-async function postStatusLine(sessionKey: string): Promise<void> {
+async function postStatusLine(sessionKey: string, journal: Journal): Promise<void> {
   if (!botRef) return;
   const ctx = buildSyntheticCtx({ api: botRef.api, sessionKey, syntheticText: '' });
   try {
     // Lazy like the import above, and with more reason: the handler layer
     // imports the provider that loads this module.
     const { closeSelfStartedTurn } = await import('../bot/handlers/message/turn-notify.js');
-    await closeSelfStartedTurn(ctx, sessionKey);
+    await journal.step('closed', () => closeSelfStartedTurn(ctx, sessionKey));
   } catch (err) {
     console.error('[Monitor] status line send failed:', err instanceof Error ? err.message : err);
   }

@@ -40,7 +40,7 @@ import {
 import './mcp-bridge.js';
 import { noteSessionCrons, forgetWakeups, restoreWakeups, wakeupsToKeep } from './session-wakeups.js';
 import { memoryJournal, uninterrupted, whenStepsDone, type Journal } from './journal.js';
-import { onAsyncToolArmed, watchForWakeup, markTurnStart, markTurnSent, markTurnOver, markSelfTurnInterrupted, teardown as teardownMonitorRelay, keepRelay, restoreRelay, suspendRelays, whenRepliesSent, relayPushNotification, classifyAsyncTool, movedToBackground, noteClaudeTaskId, onTaskStopped, onAsyncToolReturned, onSubagentGone, subagentOutcome, type AsyncToolKind } from './monitor-relay.js';
+import { onAsyncToolArmed, watchForWakeup, markTurnStart, markTurnSent, markTurnOver, markSelfTurnInterrupted, teardown as teardownMonitorRelay, keepRelay, restoreRelay, setRelayKeeper, suspendRelays, relayPushNotification, classifyAsyncTool, movedToBackground, noteClaudeTaskId, onTaskStopped, onAsyncToolReturned, onSubagentGone, subagentOutcome, type AsyncToolKind } from './monitor-relay.js';
 import { isSubagentTool } from './subagent-tools.js';
 import { relayUpdateBanner, scrapeUpdateBanner } from './update-banner-relay.js';
 import { gateToolCall, isPermissionGateEnabled, ALLOW_MARKER, DENY_MARKER_START, DENY_MARKER_END } from './permission-gate.js';
@@ -677,6 +677,10 @@ export class PtyProvider implements Provider {
         promptMarker: undefined,
       });
       if (live.stream) this._startStream(live);
+    });
+    setRelayKeeper((sessionKey) => {
+      const live = this.sessions.get(sessionKey);
+      return live !== undefined && this._keep(sessionKey, live);
     });
   }
 
@@ -3123,15 +3127,17 @@ export class PtyProvider implements Provider {
       console.warn(`[PtyProvider] claude (pid ${term.pid}) still running ${waitMs / 1000}s after hangup, killing it`);
       try { term.kill('SIGKILL'); } catch { /* already gone */ }
     }
+    // What a claude wrote in a turn of its own that this cut short is still going out.
+    await whenStepsDone(STEPS_GET_MS);
   }
 
   /**
    * Have the Claude host keep what the next bot needs to go on with this
    * claude. Called where it matters that the host knows at once, and for every
-   * claude each KEEP_EVERY_MS for the rest.
+   * claude each KEEP_EVERY_MS for the rest. False when there's no host to keep it.
    */
-  private _keep(sessionKey: string, session: PtySession): void {
-    if (!claudesOutliveRestart()) return;
+  private _keep(sessionKey: string, session: PtySession): boolean {
+    if (!claudesOutliveRestart()) return false;
     const kept: KeptSession = {
       version: KEPT_VERSION,
       sessionKey,
@@ -3160,6 +3166,7 @@ export class PtyProvider implements Provider {
       wakeups: wakeupsToKeep(sessionKey),
     };
     keepWithClaude(session.term, kept);
+    return true;
   }
 
   /** Keep the host up to date from now on. See _keep. */
@@ -3223,13 +3230,11 @@ export class PtyProvider implements Provider {
   async shutdown(): Promise<void> {
     if (!claudesOutliveRestart()) return this.closeAll();
     this.closing = true;
-    // A reply on its way out still goes; what comes after it is the next bot's.
     suspendRelays();
     const keepAll = () => { for (const [sessionKey, session] of this.sessions) this._keep(sessionKey, session); };
     keepAll(); // now as well: the wait below can outlast the time a shutdown gets
     const commands = [...this.keyboardLocks].filter(([sessionKey]) => !this.sessions.get(sessionKey)?.btwOpen).map(([, done]) => done);
     await Promise.all([
-      whenRepliesSent(),
       whenStepsDone(STEPS_GET_MS),
       Promise.race([Promise.all(commands), new Promise((resolve) => setTimeout(resolve, STEPS_GET_MS))]),
     ]);
