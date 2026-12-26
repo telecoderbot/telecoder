@@ -106,6 +106,32 @@ describe('a journal while the bot goes down', () => {
     expect(JSON.parse(store.file())).toEqual({ 'under way': { v: 'done' } });
   });
 
+  it('finishes what is under way with the steps in it, and starts none for what it left running', async () => {
+    const posted: string[] = [];
+    /** Posts a text the way the message sender does, each message a step of its own. */
+    const post = async (...parts: string[]) => {
+      const journal = memoryJournal();
+      for (const part of parts) await journal.step(part, () => { posted.push(part); });
+    };
+    let land!: () => void;
+    let later!: () => void;
+    const left = new Promise<void>((resolve) => { later = resolve; });
+    const answer = memoryJournal().step('answer', async () => {
+      await new Promise<void>((resolve) => { land = resolve; });
+      await post('first', 'second');
+      void left.then(() => post('afterwards'));
+    });
+    await vi.waitFor(() => expect(land).toBeDefined());
+
+    beginClosing();
+    land();
+    await answer;
+    await whenStepsDone(5_000);
+    later();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(posted).toEqual(['first', 'second']);
+  });
+
   it("doesn't stay for something that is only being waited for", async () => {
     void memoryJournal().wait('answer', () => new Promise(() => {}));
     await whenStepsDone(5_000);

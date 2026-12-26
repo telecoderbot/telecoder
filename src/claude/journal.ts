@@ -23,6 +23,7 @@
  * (utils/closing.ts), and those under way get a moment to end.
  */
 
+import { AsyncLocalStorage } from 'async_hooks';
 import { z } from 'zod';
 import { unlessClosing } from '../utils/closing.js';
 
@@ -50,6 +51,8 @@ export type JournalEntries = Record<string, { v?: unknown }>;
 
 let underWay = 0;
 let onAllDone: (() => void)[] = [];
+/** What the code is in the middle of finishing, if anything. */
+const finishing = new AsyncLocalStorage<{ over: boolean }>();
 
 /**
  * Do something that has to be finished once it has begun, such as posting a
@@ -57,11 +60,20 @@ let onAllDone: (() => void)[] = [];
  * out, and gets a moment to end when it had. A step is this, with a result to keep.
  */
 export async function uninterrupted<T>(run: () => Promise<T> | T): Promise<T> {
+  // A part of something that has begun, which can't end without it.
+  if (finishing.getStore()?.over === false) return run();
   await unlessClosing();
+  return finish(run);
+}
+
+/** The same for something nobody goes on with after this bot: it begins even when that one is on its way out. */
+export async function finish<T>(run: () => Promise<T> | T): Promise<T> {
+  const work = { over: false };
   underWay++;
   try {
-    return await run();
+    return await finishing.run(work, async () => run());
   } finally {
+    work.over = true;
     if (--underWay === 0) for (const done of onAllDone.splice(0)) done();
   }
 }
