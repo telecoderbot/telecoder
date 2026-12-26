@@ -25,6 +25,8 @@ const { sessionManager } = await import('../../src/claude/session-manager.js');
 const { sessionHistory } = await import('../../src/claude/session-history.js');
 const { getSessionTopic } = await import('../../src/bot/handlers/command/topic-store.js');
 const { autoContinueOnStartup } = await import('../../src/startup/auto-continue.js');
+const { forgetThread } = await import('../../src/bot/deleted-threads.js');
+const { resetThreadTitlesForTest } = await import('../../src/telegram/thread-titles.js');
 
 afterEach(() => {
   vi.useRealTimers();
@@ -75,6 +77,19 @@ describe('starting up', () => {
     autoContinueOnStartup();
 
     expect(getSessionTopic('1')).toBe('Billing · retries');
+  });
+
+  it('leaves a deleted thread alone, which has no name to change any more', async () => {
+    idleChat('1:50', 3 * HOUR, 'hours-old');
+    sessionHistory.updateTopic('1:50', 'Billing · retries');
+    const editForumTopic = vi.fn(async () => true);
+    resetThreadTitlesForTest({ editForumTopic } as never);
+    await forgetThread({} as never, '1:50', 'test');
+
+    autoContinueOnStartup();
+
+    expect(sessionManager.getSession('1:50')).toBeUndefined();
+    expect(editForumTopic).not.toHaveBeenCalled();
   });
 
   it('leaves one quiet for over a week to an explicit /resume', () => {

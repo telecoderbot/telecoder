@@ -10,6 +10,7 @@
 
 import { sessionManager, RESTORE_MAX_IDLE_MS } from '../claude/session-manager.js';
 import { sessionHistory } from '../claude/session-history.js';
+import { isThreadForgotten } from '../bot/deleted-threads.js';
 import { setSessionTopic } from '../bot/handlers/command/topic-store.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { allowedChatIds } from './shared.js';
@@ -29,13 +30,18 @@ export function autoContinueOnStartup(): void {
   const allowedIds = allowedChatIds();
 
   let restored = 0;
-  const skipped: Record<string, number> = { notAllowed: 0, alreadyLive: 0, noClaudeSessionId: 0, tooOld: 0, threw: 0 };
+  const skipped: Record<string, number> = { notAllowed: 0, deleted: 0, alreadyLive: 0, noClaudeSessionId: 0, tooOld: 0, threw: 0 };
 
   for (const [sessionKey, entry] of activeSessions) {
     const { chatId } = parseSessionKey(sessionKey);
 
     if (!allowedIds.has(chatId)) {
       skipped.notAllowed++;
+      continue;
+    }
+    // The history keeps a deleted thread's conversations, for /resume.
+    if (isThreadForgotten(sessionKey)) {
+      skipped.deleted++;
       continue;
     }
     if (sessionManager.getSession(sessionKey)) {
