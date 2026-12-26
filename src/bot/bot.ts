@@ -118,7 +118,7 @@ import { handleAskUserFormCallback } from '../claude/ask-user-form.js';
 import { groupMentionMiddleware } from './middleware/group-mention.middleware.js';
 import { groupRoleMiddleware } from './middleware/group-role.middleware.js';
 import { trackForceReplyPrompts } from '../telegram/force-reply-tracker.js';
-import { acceptLateTaps } from '../telegram/late-taps.js';
+import { letTapsGoUnanswered } from '../telegram/unanswered-taps.js';
 import { trackCardBurial } from '../telegram/background-activity-card.js';
 import { initThreadTitles } from '../telegram/thread-titles.js';
 import { initWaitingMark } from '../telegram/waiting-mark.js';
@@ -300,8 +300,8 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
     rethrowInternalServerErrors: false, // Retry on 5xx errors
   }));
 
-  // A tap can wait longer than Telegram takes the answer to it.
-  acceptLateTaps(bot);
+  // What a button does is no matter of whether Telegram gets the answer to the tap.
+  letTapsGoUnanswered(bot);
 
   // Register command menu for autocomplete (non-blocking). The list lives in
   // command-catalog.ts, where /commands <search> and the typo fallback read it.

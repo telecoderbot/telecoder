@@ -161,9 +161,11 @@ reasoning — the commit bodies are the long form, this is the index.
   recently used thread that still exists.
 - **A restart treats people let in with `/allow` like those in `.env`.** Their
   conversations weren't picked up at startup, and they got no recap.
-- **A button tapped long after its message was sent does what it says.** Telegram
-  refuses the bot's answer to a tap after a while, and the bot then stopped
-  there: a tap that waited behind a long turn did nothing.
+- **A button does what it says, also when the answer to the tap doesn't get to
+  Telegram.** It refuses that answer after a while, and the bot then stopped there:
+  a tap that waited behind a long turn did nothing. So did one just before the
+  connection to Telegram was lost for a few minutes, and *🌱 Ask in a branch* then
+  left that message waiting for good, with all that was sent after it.
 - **A thread keeps its topic over a restart.** The next message named the thread
   as if it were the first one in it.
 - **A restart no longer counts as using a thread.** The recap after `/botrestart`
