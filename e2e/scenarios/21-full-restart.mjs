@@ -3,15 +3,10 @@
 // that asks a supervisor for a restart (this scenario plays the supervisor),
 // leaves nothing of that claude running, and the conversation carries on after.
 
-import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import { haveStarted, running } from '../lib/background.mjs';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-
-/** Processes with `text` on their command line. */
-function running(text) {
-  try { return execFileSync('pgrep', ['-f', text], { encoding: 'utf8' }).trim().split('\n'); } catch { return []; }
-}
 
 async function until(check, what, timeout = 60_000) {
   const end = Date.now() + timeout;
@@ -26,13 +21,13 @@ export default {
   env: { AUTO_RESTORE_SESSION: 'true' },
   async run({ user, bot, sandbox }) {
     const never = path.join(sandbox, 'never-made');
-    const sent = await user.send(
+    await haveStarted(
+      user,
       'Run this with the Bash tool, run_in_background set to true, description "waiter". Don\'t wait for it: ' +
       'once it is started, reply with only STARTED. Remember the word PELICAN for later.\n\n' +
       `python3 -c "import os,time\nwhile not os.path.exists('${never}'): time.sleep(0.2)"`,
+      never,
     );
-    await user.waitForReply({ after: sent.id, timeout: 120_000 });
-    if (!running(never).length) throw new Error('The background command is not running');
 
     const asked = await user.send('/botrestart full');
     const question = await user.waitFor((m) => /Restart TeleCoder completely\?/.test(m.text), { after: asked.id, what: 'the question' });

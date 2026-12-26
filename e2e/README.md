@@ -67,7 +67,9 @@ export default {
 `{ thread }` limits it to one), `waitForQuiet`, `tap` (by text, or by a function
 of `{ text, data }`), `latest` and `download`. Each message it hands back has
 `text`, `buttons`, `file`, `reactions` and `thread` (the thread's id, or null at
-the top level). `lib/png.mjs` makes solid-colour pictures to send.
+the top level). `lib/png.mjs` makes solid-colour pictures to send, and
+`haveStarted` (lib/background.mjs) has Claude start a command in the background and
+sees to it that it runs: Haiku now and then only says it did.
 
 A 🌱 Branch button is on more than Claude's replies: a new branch's banner and
 a compact's notice have one too, so pick the reply by what comes before it (see

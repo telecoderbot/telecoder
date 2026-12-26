@@ -5,19 +5,21 @@
 
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { haveStarted } from '../lib/background.mjs';
 
 export default {
   launcher: true,
   async run({ user, bot, sandbox }) {
     const go = path.join(sandbox, 'go');
-    const sent = await user.send(
+    const sent = await haveStarted(
+      user,
       'Run this with the Bash tool, run_in_background set to true, description "waiter". Don\'t wait for it: ' +
       'once it is started, reply with only STARTED. When you are told it has finished, call the telecoder_ask_user tool with the question ' +
       '"Pick a fruit" and the options Apple and Pear. When that returns, call it once more, with the question "Pick a tree" and the options Oak and Elm. ' +
       'Then reply with only FRUIT=<my first answer> TREE=<my second answer>.\n\n' +
       `python3 -c "import os,time\nwhile not os.path.exists('${go}'): time.sleep(0.2)\nprint('done')"`,
+      go,
     );
-    await user.waitForReply({ after: sent.id, timeout: 120_000 });
     writeFileSync(go, '');
     const fruit = await user.waitForButton(/Pear/, { after: sent.id, what: 'the first question', timeout: 90_000 });
 

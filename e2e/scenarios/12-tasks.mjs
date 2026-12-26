@@ -4,6 +4,8 @@
 // a message of its own, with a button per row that opens that row's output.
 // The two shells print different words, so a wrong row shows the wrong word.
 
+import { haveStarted } from '../lib/background.mjs';
+
 const SHELLS = {
   alpha: 'echo alpha-start; for i in $(seq 1 90); do echo alpha-tick $i; sleep 2; done',
   bravo: 'echo bravo-start; for i in $(seq 1 90); do echo bravo-tick $i; sleep 2; done',
@@ -11,13 +13,15 @@ const SHELLS = {
 
 export default {
   async run({ user }) {
-    const sent = await user.send(
+    await haveStarted(
+      user,
       'Start these two shell commands with the Bash tool, each in its own call with run_in_background set to true. ' +
       'Give them the descriptions "alpha ticker" and "bravo ticker". Don\'t wait for them or check their output: ' +
       'once both are started, reply with only STARTED.\n\n' +
       `alpha ticker: ${SHELLS.alpha}\nbravo ticker: ${SHELLS.bravo}`,
+      'alpha-tick',
+      'bravo-tick',
     );
-    await user.waitForReply({ after: sent.id, timeout: 120_000 });
 
     // The tracked list.
     const asked = await user.send('/tasks');

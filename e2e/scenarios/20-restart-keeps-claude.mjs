@@ -6,6 +6,7 @@
 
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { haveStarted } from '../lib/background.mjs';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -17,13 +18,14 @@ export default {
   launcher: true,
   async run({ user, bot, sandbox }) {
     const go = path.join(sandbox, 'go');
-    const sent = await user.send(
+    await haveStarted(
+      user,
       'Run this with the Bash tool, run_in_background set to true, description "waiter". Don\'t wait for it: ' +
       'once it is started, reply with only STARTED. When you are told it has finished, read its output and reply with only the last word it printed. ' +
       'Remember the word PELICAN for later.\n\n' +
       `python3 -c "import os,time\nwhile not os.path.exists('${go}'): time.sleep(0.2)\nprint('BAN' + 'ANA42')"`,
+      go,
     );
-    await user.waitForReply({ after: sent.id, timeout: 120_000 });
 
     const asked = await user.send('/botrestart one');
     await bot.waitForLog(/\[ClaudeHost\] bot \d+ disconnected, keeping its 1 claude/g, 'claude kept over the restart');
