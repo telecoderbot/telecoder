@@ -88,7 +88,9 @@ reasoning — the commit bodies are the long form, this is the index.
 - **Whatever waits behind a turn says so, and can be stopped.** A 💡 suggestion or
   ↩️ *Send it again* tapped during a turn, and messages forwarded with a video or a
   sticker as the first, waited without a word. `/cancel` didn't drop them, and what
-  you sent after them could get to Claude first.
+  you sent after them could get to Claude first. A 💡 that ran out while it waited for
+  a long turn was dropped. It now counts when it was tapped in time, and one tapped too
+  late is turned down at once.
 - **A message taken back while its branch is being opened stays back.** It was asked
   there all the same. The thread opened for it now goes again. *Ask as /btw* is no
   longer offered for a comment on forwarded messages, since only the comment was asked.
@@ -97,23 +99,29 @@ reasoning — the commit bodies are the long form, this is the index.
 - **What you send stays in the order you sent it.** Of three or more messages in the
   same moment, as when the bot comes back after a restart, the third could go ahead
   of the second. A photo, a voice note or a tap right behind a long paste went ahead
-  of it, while the paste was still waiting for its other parts.
+  of it, while the paste was still waiting for its other parts. And what you sent
+  behind a photo could reach Claude first, while the photo was still being fetched.
 - **A long paste behind a command stays whole.** Telegram splits what is longer than
   4096 characters, and the rest of a long `/steer` or `/later` went to Claude as a
   message of its own. A long URL or key no longer gets a line break where it was cut.
 - **A secret Claude asks for stays out of the conversation, however you send it.** One
-  you forwarded went to Claude as a message, and so did a key that starts with a slash.
-  Of a key too long for one message only the first part was used, and of two messages in
-  the same moment the second could be taken for it. After a `/cancel`, what you sent while
-  the command still ran was deleted from the chat. It goes to Claude now.
+  you forwarded went to Claude as a message, and so did a key that starts with a slash,
+  and one sent in the very moment its request came up. One that could be a command the
+  bot doesn't know, like `/hunter2`, is taken out of the chat too, and used once you send
+  it again. Of a key too long for one message only the first part was used, and of two
+  messages in the same moment the second could be taken for it. After a `/cancel`, what
+  you sent while the command still ran was deleted from the chat. It goes to Claude now.
 - **`/collect` has what you send, in order.** A message right behind the command went to
   Claude instead, and one right behind a tap on **✅ Send** or **🗑 Discard** was collected
   after all, and lost with it. After an edit to what you typed with the command, Send
-  started a new collection and the rest was gone.
+  started a new collection and the rest was gone. A tap on **✅ Send** just as the buttons
+  moved down was told that the collection was over.
 - **A forwarded message is never run as a command.** Forwarding one that starts with
   `/clear` cleared the conversation.
-- **A path can be the answer to a question.** `/etc/hosts` was taken for a command, and
-  waited for the turn that was waiting for the answer.
+- **A path isn't taken for a command.** `/etc/hosts` can be the answer to a question,
+  where it waited for the turn that was waiting for that answer. And a message like
+  `/users/42 gives a 500` was taken for the bot's own `/users`, so it couldn't be set
+  aside while Claude worked.
 - **What the bot sends on for you gets to Claude.** With `/collect` open, a message you
   had set aside, or one that waited out a restart, went into the collection. The text
   of a `/steer` could be taken for the secret Claude had asked for, and so could

@@ -13,12 +13,16 @@ import type { Context, NextFunction } from 'grammy';
 import type { Message } from 'grammy/types';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
 
-/** Take a place behind the last one of `key`. What it returns goes on from there, when its turn has come. */
-export type TakePlace = (key: string, next: NextFunction) => () => Promise<void>;
+export interface TakePlace {
+  /** Take a place behind the last one of `key`. What it returns goes on from there, when its turn has come. */
+  (key: string, next: NextFunction): () => Promise<void>;
+  /** Whether there is one of `key` to stay behind. */
+  hasAny(key: string): boolean;
+}
 
 export function keepOrder(): TakePlace {
   const last = new Map<string, Promise<void>>();
-  return (key, next) => {
+  const takePlace = (key: string, next: NextFunction): (() => Promise<void>) => {
     const before = last.get(key);
     let past!: () => void;
     const place = new Promise<void>((resolve) => { past = resolve; });
@@ -33,6 +37,7 @@ export function keepOrder(): TakePlace {
       return next();
     };
   };
+  return Object.assign(takePlace, { hasAny: (key: string) => last.has(key) });
 }
 
 /** Whose message or tap this is, and in which conversation. Undefined for anything else. */

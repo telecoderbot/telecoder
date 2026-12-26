@@ -19,12 +19,13 @@
  */
 
 import * as fs from 'fs';
-import type { Context } from 'grammy';
+import type { Context, MiddlewareFn } from 'grammy';
 import { z } from 'zod';
 import { getAdminIds } from '../../utils/admins.js';
 import { keptButtons } from '../../utils/kept-buttons.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
 import { journalOfUpdate } from '../inbox.js';
+import { isSecondPass } from '../middleware/second-pass.js';
 import { requireSession } from './session-guard.js';
 
 const PREFIX = 'rsd:';
@@ -68,27 +69,43 @@ export function clearKeptMessages(): void {
   kept.clear();
 }
 
-export async function handleResendCallback(ctx: Context): Promise<void> {
-  const data = ctx.callbackQuery?.data;
-  if (!data?.startsWith(PREFIX)) return;
-  const id = data.slice(PREFIX.length);
+const idIn = (ctx: Context): string => ctx.callbackQuery?.data?.slice(PREFIX.length) ?? '';
 
-  // The tap is in the inbox until its turn is over. One that a restart cuts off in
-  // here is handled again, from where it was.
-  const journal = journalOfUpdate(ctx.update);
-  const entry = await journal.step('kept', () => kept.get(id));
-  const keyInfo = getSessionKeyFromCtx(ctx);
-  if (!entry || keyInfo?.sessionKey !== entry.sessionKey) {
+/**
+ * Registered ahead of the line, so that a tap in time counts however long it has to
+ * wait there, and one that can't be sent is told so at once instead of waiting.
+ */
+export const admitResendTap: MiddlewareFn<Context> = async (ctx, next) => {
+  // One that waited out a restart was let in before that.
+  if (isSecondPass(ctx.update)) return next();
+  const id = idIn(ctx);
+  const entry = kept.get(id);
+  if (!entry || getSessionKeyFromCtx(ctx)?.sessionKey !== entry.sessionKey) {
     kept.drop(id);
-    await ctx.answerCallbackQuery({ text: 'That message is no longer kept. Send it again by hand.' }).catch(() => {});
-    await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
-    return;
+    return turnDown(ctx);
   }
   const tapper = ctx.from?.id;
   if (entry.senderId !== undefined && tapper !== entry.senderId && !(tapper !== undefined && getAdminIds().includes(tapper))) {
     await ctx.answerCallbackQuery({ text: 'Only whoever sent it can send it again.' }).catch(() => {});
     return;
   }
+  return kept.claim(id) ? next() : turnDown(ctx);
+};
+
+async function turnDown(ctx: Context): Promise<void> {
+  await ctx.answerCallbackQuery({ text: 'That message is no longer kept. Send it again by hand.' }).catch(() => {});
+  await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+}
+
+export async function handleResendCallback(ctx: Context): Promise<void> {
+  const id = idIn(ctx);
+
+  // The tap is in the inbox until its turn is over. One that a restart cuts off in
+  // here is handled again, from where it was.
+  const journal = journalOfUpdate(ctx.update);
+  const entry = await journal.step('kept', () => kept.get(id));
+  // Another tap on it got here first.
+  if (!entry) return turnDown(ctx);
   kept.drop(id);
   const { sessionKey, prompt, imagePaths } = entry;
 

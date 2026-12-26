@@ -22,6 +22,7 @@ import {
   type SetupTokenLike,
 } from '../../src/claude/secret-request.js';
 import type { CodeOutcome } from '../../src/claude/setup-token.js';
+import { registerBotCommandName } from '../../src/claude/command-parser.js';
 import { journalIn, type JournalEntries } from '../../src/claude/journal.js';
 import { hasPendingQuestionForSession } from '../../src/claude/ask-user.js';
 import { config } from '../../src/config.js';
@@ -76,11 +77,13 @@ function chatCtx(api: ReturnType<typeof fakeApi>['api'], chatId = ADMIN, type = 
 
 let nextMessageId = 500;
 /** Push a text message from the user through the capture middleware. */
-async function userSends(api: ReturnType<typeof fakeApi>['api'], text: string, chatId = ADMIN, messageId = nextMessageId++): Promise<boolean> {
+async function userSends(
+  api: ReturnType<typeof fakeApi>['api'], text: string, chatId = ADMIN, messageId = nextMessageId++, sentAgoS = 0,
+): Promise<boolean> {
   const ctx = {
     chat: { id: chatId, type: 'private' },
     from: { id: chatId },
-    message: { message_id: messageId, chat: { id: chatId }, text },
+    message: { message_id: messageId, date: Math.floor(Date.now() / 1000) - sentAgoS, chat: { id: chatId }, text },
     api,
   } as unknown as Context;
   let passed = false;
@@ -95,6 +98,9 @@ const lastText = (calls: Recorded[]): string => calls.filter((c) => c.text !== u
 
 const posted = (api: ReturnType<typeof fakeApi>['api']) =>
   vi.waitFor(() => expect(api.sendMessage).toHaveBeenCalled());
+
+// As createBot does.
+for (const name of ['cancel', 'btw', 'info']) registerBotCommandName(name);
 
 afterEach(() => {
   for (const key of [String(ADMIN), '2']) cancelSecretRequest(key);
@@ -422,13 +428,62 @@ describe('requestSecret', () => {
     const runCommand = vi.fn(async () => okRun());
     const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { runCommand });
     await posted(api);
-    for (const command of ['/cancel', '/btw is this the right key?', '/my-plugin:a-skill', '/info@some_bot']) {
+    for (const command of ['/cancel', '/btw is this the right key?', '/compact', '/info@some_bot']) {
       expect(await userSends(api, command)).toBe(true);
     }
     const key = '/9j4AAQSkZJRgABAQEAYABgAADkw+tT/x0=';
     expect(await userSends(api, key)).toBe(false);
     await result;
     expect(runCommand).toHaveBeenCalledWith(expect.any(String), expect.any(String), key);
+  });
+
+  it("asks once more for one that could be a command it doesn't know", async () => {
+    const { api, calls } = fakeApi();
+    const runCommand = vi.fn(async () => okRun());
+    const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { runCommand });
+    await posted(api);
+    for (const text of ['/my-plugin:a-skill', '/hunter2']) {
+      expect(await userSends(api, text)).toBe(false);
+      await vi.waitFor(() => expect(calls.filter((c) => c.text?.includes('❌ That looks like a command'))).not.toEqual([]));
+      expect(lastText(calls)).toContain('If it is API_KEY, send it once more.');
+      calls.length = 0;
+    }
+    expect(runCommand).not.toHaveBeenCalled();
+    await userSends(api, '/hunter2');
+    expect((await result).success).toBe(true);
+    expect(runCommand).toHaveBeenCalledWith(expect.any(String), expect.any(String), '/hunter2');
+    expect(api.deleteMessage).toHaveBeenCalledTimes(3);
+  });
+
+  it('takes one like that at once when it looks the way the secret has to', async () => {
+    const { api } = fakeApi();
+    const runCommand = vi.fn(async () => okRun());
+    const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest({ pattern: '^/[a-z]+\\d$' }), undefined, { runCommand });
+    await posted(api);
+    await userSends(api, '/hunter2');
+    expect((await result).success).toBe(true);
+    expect(runCommand).toHaveBeenCalledOnce();
+  });
+
+  it("takes the answer to a request that is in the chat twice, because Telegram's answer to the first got lost", async () => {
+    const { api } = fakeApi();
+    const real = Date.now.bind(Date);
+    let later = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => real() + later);
+    try {
+      // It's sent again after 3 s (auto-retry).
+      api.sendMessage.mockImplementationOnce(async () => { later = 3_000; return { message_id: 120, chat: { id: ADMIN } }; });
+      const store: JournalEntries = {};
+      const runCommand = vi.fn(async () => okRun());
+      const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { runCommand, journal: journalIn(store, () => {}) });
+      await vi.waitFor(() => expect(store.question).toBeDefined());
+      expect(await userSends(api, 'and check the logs too', ADMIN, 90, 60)).toBe(true);
+      expect(await userSends(api, SECRET, ADMIN, 110, 1)).toBe(false);
+      expect((await result).success).toBe(true);
+      expect(runCommand).toHaveBeenCalledWith(expect.any(String), expect.any(String), SECRET);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('ends with the Cancel button, which only the person asked can use', async () => {
@@ -710,8 +765,11 @@ describe('requestSecret over a restart of the bot', () => {
     expect(after.text()).not.toContain(TOKEN);
   });
 
-  it('takes the answer to one that got into the chat just as the bot went down', async () => {
-    const { api } = fakeApi();
+  it.each([
+    ['before', false],
+    ['after', true],
+  ])('takes the answer to one that got into the chat just as the bot went down, %s it is sent again', async (_when, sentAgain) => {
+    const { api, calls } = fakeApi();
     const store = disk();
     let whileSending = '';
     api.sendMessage.mockImplementationOnce(async () => {
@@ -724,12 +782,62 @@ describe('requestSecret over a restart of the bot', () => {
     await vi.waitFor(() => expect(hasPendingSecret(String(ADMIN))).toBe(false));
 
     const runCommand = vi.fn(async () => okRun());
-    const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { journal: after.open(), runCommand });
-    await vi.waitFor(() => expect(after.text()).toContain('"question"'));
+    let sendAgain = (): void => {};
+    const beforePost = vi.fn(() => new Promise<void>((resolve) => { sendAgain = resolve; }));
+    const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { journal: after.open(), runCommand, beforePost });
+    await vi.waitFor(() => expect(beforePost).toHaveBeenCalled());
+    if (sentAgain) {
+      sendAgain();
+      await vi.waitFor(() => expect(after.text()).toContain('"question"'));
+    }
+    // From before either.
+    expect(await userSends(api, 'and check the logs too', ADMIN, 30, 60)).toBe(true);
     // Sent at the first, so it comes before the second.
     expect(await userSends(api, SECRET, ADMIN, 50)).toBe(false);
+    sendAgain();
     expect((await result).success).toBe(true);
     expect(runCommand).toHaveBeenCalledWith(expect.any(String), expect.any(String), SECRET);
+    expect(calls.map((c) => c.text)).not.toContainEqual(expect.stringContaining("I'm busy with the secret"));
+  });
+
+  it("doesn't take the rest of one that it lost for the one it asks for again", async () => {
+    const { api, calls } = fakeApi();
+    const store = disk();
+    api.deleteMessage.mockImplementationOnce(() => new Promise(() => {}));
+    void requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { journal: store.open() });
+    await vi.waitFor(() => expect(store.text()).toContain('"question"'));
+    void userSends(api, 'a'.repeat(4_096), ADMIN, 777);
+    await vi.waitFor(() => expect(store.text()).toContain('777'));
+    const after = goneWith(store.text());
+
+    const runCommand = vi.fn(async () => okRun());
+    const result = requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { journal: after.open(), runCommand });
+    expect(await userSends(api, 'the rest of it', ADMIN, 778, 3)).toBe(false);
+    await vi.waitFor(() => expect(calls.map((c) => c.text)).toContainEqual(expect.stringContaining('Please send it again.')));
+    expect(await userSends(api, 'the rest of it', ADMIN, 779, 3)).toBe(false);
+    await userSends(api, SECRET);
+    expect((await result).success).toBe(true);
+    expect(runCommand.mock.calls).toEqual([[expect.any(String), expect.any(String), SECRET]]);
+  });
+
+  it('is over for good once the user has cancelled it', async () => {
+    const { api, calls } = fakeApi();
+    const store = disk();
+    void requestSecret(chatCtx(api), String(ADMIN), baseRequest(), undefined, { journal: store.open() });
+    await vi.waitFor(() => expect(store.text()).toContain('"question"'));
+    // The bot goes down before it gets round to telling Claude.
+    api.editMessageText.mockImplementationOnce(() => new Promise(() => {}));
+    cancelSecretRequest(String(ADMIN));
+
+    calls.length = 0;
+    const next = journalIn(JSON.parse(store.text()) as JournalEntries, () => {});
+    // The one from before is still in the way here, as it isn't in a new bot.
+    vi.resetModules();
+    const { requestSecret: request, mayBeSecret } = await import('../../src/claude/secret-request.js');
+    const result = request(chatCtx(api), String(ADMIN), baseRequest(), undefined, { journal: next });
+    expect(mayBeSecret(String(ADMIN), { text: 'go on without it', message_id: 900, date: Math.floor(Date.now() / 1000) })).toBe(false);
+    expect((await result).message).toMatch(/^The user cancelled the request for API_KEY/);
+    expect(lastText(calls)).toContain('🚫 Cancelled.');
   });
 
   it.each([

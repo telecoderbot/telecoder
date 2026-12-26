@@ -66,7 +66,7 @@ const {
   waitInLine,
 } = await import('../../src/bot/middleware/queued-messages.js');
 const { forgetInbox, keepUntilHandled } = await import('../../src/bot/inbox.js');
-const { queueRequest, setAbortController, isProcessing } = await import('../../src/claude/request-queue.js');
+const { becomesTurn, queueRequest, setAbortController, isProcessing } = await import('../../src/claude/request-queue.js');
 const { handleCancel } = await import('../../src/bot/handlers/command.handler.js');
 const { handleRefocus, refocusCompactFocus } = await import('../../src/bot/handlers/refocus.handler.js');
 const { registerBotCommandName } = await import('../../src/claude/command-parser.js');
@@ -176,6 +176,8 @@ function makeBot(): Bot {
     arrivedIn.push({ text, thread: ctx.message.message_thread_id });
     if (ctx.message.message_thread_id !== undefined) return;
     startedBy.push(ctx.from?.id);
+    // As startTurn in src/bot/turns.ts.
+    if (!becomesTurn(ctx.update)) return;
     await queueRequest(String(CHAT), () => runTurn(text));
   });
   return b;

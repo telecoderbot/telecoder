@@ -112,12 +112,13 @@ export async function carryOut(ctx: Context, item: InboxItem, turn: StoredTurn):
     });
     return undefined;
   } catch (err) {
-    // The next bot goes on with it, which beats an error that came of this one going away.
-    await unlessClosing();
     const error = err instanceof Error ? err : new Error(String(err));
-    await closeQuestions(ctx, sessionKey, turn, journal);
-    // How a turn that was still waiting ends on /cancel, which has said so itself.
+    // How a turn that was still waiting ends on /cancel, which has said so itself. Also
+    // when this bot is on its way out: the next one isn't to go on with it.
     if (error.message === 'Queue cleared') return undefined;
+    // That one goes on with any other, which beats an error that came of this one going away.
+    await unlessClosing();
+    await closeQuestions(ctx, sessionKey, turn, journal);
     const told = journal.step('failure', () => reportFailure(ctx, sessionKey, turn, error));
     // At once, since whoever waits for the turn to be back asks right after.
     if (error instanceof TurnCutOffError) cutOff.set(sessionKey, told);

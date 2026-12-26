@@ -7,15 +7,17 @@
 import { describe, it, expect, onTestFinished, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
-import type { Context } from 'grammy';
 import { claudeLog } from '../helpers/claude-log.js';
 import {
   CHAT,
   FORWARDED,
   GROUP,
   HOME,
+  HOUR,
+  INBOX,
   WAIT,
   answer,
+  askForSecret,
   callsTo,
   edit,
   fx,
@@ -173,25 +175,10 @@ describe('messages sent together in a group', () => {
 });
 
 describe('while Claude waits for a secret', () => {
-  /** Claude asks for one. What it does with the secret: `command`, and what that wrote to $OUT. */
-  async function askForSecret(command: string): Promise<() => string | undefined> {
-    const { requestSecret, cancelSecretRequest } = await import('../../src/claude/secret-request.js');
-    const out = path.join(HOME, 'secret-out');
-    fs.rmSync(out, { force: true });
-    const ctx = { chat: { id: CHAT, type: 'private' }, api: now.bot.api } as unknown as Context;
-    const result = requestSecret(ctx, String(CHAT), { name: 'API_KEY', purpose: '', command: `OUT=${out}; ${command}`, source: 'paste' });
-    // vi.resetModules() leaves a module alone that is mocked with the original in it, so this would outlive the test.
-    onTestFinished(async () => { cancelSecretRequest(String(CHAT)); await result; });
-    await vi.waitFor(() => expect(textsSent()).toContainEqual(expect.stringMatching(/^🔐/)), WAIT);
-    await pause(20);
-    return () => (fs.existsSync(out) ? fs.readFileSync(out, 'utf-8') : undefined);
-  }
-  const KEEP = 'printf %s "$SECRET" > "$OUT"';
-
   it('takes one that is forwarded, and nothing of it goes to Claude or to disk', async () => {
     send('first');
     await promptsAre('first');
-    const kept = await askForSecret(KEEP);
+    const { kept } = await askForSecret();
     send('hunter2', CHAT, { ...later(), ...FORWARDED });
     await vi.waitFor(() => expect(kept()).toBe('hunter2'), WAIT);
     expect(callsTo('deleteMessage')).toHaveLength(1);
@@ -204,7 +191,7 @@ describe('while Claude waits for a secret', () => {
 
   it('takes one that Telegram split, and what comes behind it goes to Claude after a /cancel', async () => {
     now.config.MESSAGE_BATCH_TIMEOUT_MS = 300;
-    const kept = await askForSecret(`${KEEP}; sleep 1`);
+    const { kept } = await askForSecret({ command: 'printf %s "$SECRET" > "$OUT"; sleep 1' });
     send('a'.repeat(4_096), CHAT, later());
     send('b'.repeat(100), CHAT, later());
     await vi.waitFor(() => expect(kept()).toBe('a'.repeat(4_096) + 'b'.repeat(100)), WAIT);
@@ -215,9 +202,51 @@ describe('while Claude waits for a secret', () => {
     expect(callsTo('deleteMessage')).toHaveLength(2);
   });
 
+  it("takes one that is there before the bot has heard that its request is", async () => {
+    const land = hold({ text: /^🔐/ });
+    const { kept } = await askForSecret();
+    send('hunter2', CHAT, later());
+    send('/info');
+    await pause(300);
+    expect(fx.prompts).toEqual([]);
+    expect(kept()).toBeUndefined();
+
+    land();
+    await vi.waitFor(() => expect(kept()).toBe('hunter2'), WAIT);
+    expect(callsTo('deleteMessage')).toHaveLength(1);
+    // Which waited behind it.
+    await vi.waitFor(() => expect(textsSent()).toContainEqual(expect.stringMatching(/Session/)), WAIT);
+  });
+
+  it('leaves one to Claude that was sent just before the request got there, and what is sent behind it stays there', async () => {
+    const land = hold({ text: /^🔐/ });
+    await askForSecret();
+    send('here is the plan', CHAT, { message_id: fx.nextId - 2 });
+    send('', CHAT, { message_id: fx.nextId - 1, text: undefined, location: { latitude: 1, longitude: 2 } });
+    await pause(100);
+    expect(onDisk()).not.toContain('here is the plan');
+    land();
+    await promptsAre('here is the plan');
+    expect(onDisk()).toContain('here is the plan');
+    expect(callsTo('deleteMessage')).toHaveLength(0);
+  });
+
+  it("leaves everything to Claude, or to /collect, until there is something to answer", async () => {
+    now.config.MESSAGE_BATCH_TIMEOUT_MS = 200;
+    await askForSecret({ link: new Promise(() => {}), posted: false });
+    send('a'.repeat(4_096));
+    send('and the rest');
+    await promptsAre(`${'a'.repeat(4_096)}and the rest`);
+
+    send('/collect');
+    send('a report', CHAT, FORWARDED);
+    await vi.waitFor(() => expect(textsSent()).toContainEqual(expect.stringContaining('1 message so far')), WAIT);
+    expect(fx.prompts).toHaveLength(1);
+  });
+
   it("doesn't take the rest of a long /steer for it", async () => {
     now.config.MESSAGE_BATCH_TIMEOUT_MS = 300;
-    const kept = await askForSecret(KEEP);
+    const { kept } = await askForSecret();
     const long = 'fix this. '.repeat(300).trim();
     send(`/steer ${long}`, CHAT, later());
     send('and that', CHAT, later());
@@ -264,6 +293,44 @@ describe('/collect', () => {
     await promptsAre('a message for Claude');
     land();
     expect(collected()).toEqual([]);
+  });
+
+  it('takes a tap on Send in the moment its buttons move down, on the ones above and below', async () => {
+    for (const tapped of ['the old', 'the new'] as const) {
+      fx.calls.length = 0;
+      fx.prompts.length = 0;
+      send('/collect one');
+      const old = await status('1 message so far.');
+      send('two');
+      const land = hold({ text: /2 messages so far/ });
+      await vi.waitFor(() => expect(textsSent()).toContainEqual(expect.stringContaining('2 messages so far')), WAIT);
+      // It's in the chat under this id. The bot has yet to hear so.
+      void tap('collect:send', tapped === 'the new' ? fx.nextId : old);
+      await vi.waitFor(() => expect(fx.prompts).toEqual([expect.stringMatching(/^User sent 2 messages together\./)]), WAIT);
+      land();
+      // The new one has nothing to send any more.
+      await vi.waitFor(() => expect(callsTo('deleteMessage')).toHaveLength(1), WAIT);
+      expect(shownIn(old)).toBe('📤 Sent 2 messages to Claude as one.');
+      await answer(fx.prompts[0]!);
+    }
+  });
+
+  it('takes a tap on what was the status until just now, and none on that of an earlier collection', async () => {
+    send('/collect one');
+    const old = await status('1 message so far.');
+    send('two');
+    await status('2 messages so far.');
+    await tap('collect:discard', old);
+    expect(callsTo('answerCallbackQuery').map((c) => c.payload.text)).toEqual([undefined]);
+    expect(collected()).toEqual([]);
+
+    send('/collect three');
+    await vi.waitFor(() => expect(collected()).toEqual(['three']), WAIT);
+    await vi.waitFor(() => expect(callsTo('sendMessage').filter((c) => String(c.payload.text).includes('1 message so far.'))).toHaveLength(2), WAIT);
+    await pause(20);
+    await tap('collect:send', old);
+    expect(callsTo('answerCallbackQuery').at(-1)!.payload.text).toBe('This collection is over.');
+    expect(collected()).toEqual(['three']);
   });
 
   it('counts an edit, also one to what was typed with the command', async () => {
@@ -466,6 +533,123 @@ describe('a tap that sends Claude something, during a turn', () => {
     await waitingNotice(send('then deploy'));
     expect(await handedMidTurn()).toBe(false);
   });
+
+  it('waits as it did before when it is tapped again after being taken back', async () => {
+    const id = await waitingTap();
+    await tap(`queued:${id}`, await waitingNotice(id));
+    void tap(data, id);
+    await vi.waitFor(() => expect(repliesTo(id)).toHaveLength(2), WAIT);
+    // It waits behind what came in between.
+    send('second');
+    send('/cancel');
+    await vi.waitFor(() => expect(textsSent()).toContain('🛑 Cancelled. (2 queued requests cleared)'), WAIT);
+    await vi.waitFor(() => expect(onDisk()).toEqual([]), WAIT);
+    expect(fx.prompts).toEqual(['first']);
+  });
+
+  /** The clock is this far ahead, for the rest of the test. */
+  function minutesAhead(minutes: number): void {
+    const real = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => real() + minutes * 60_000);
+    onTestFinished(() => { clock.mockRestore(); });
+  }
+
+  it('goes also when the turn took so long that it could not be tapped any more', async () => {
+    await waitingNotice(await waitingTap());
+    minutesAhead(31);
+    await answer('first');
+    await promptsAre('first', 'run the tests');
+  });
+
+  it('is turned down at once when it is too late, or a second tap on what is being done', async () => {
+    const late = await suggestion('run the tests');
+    const used = await suggestion('first');
+    void tap(used, 4001);
+    await promptsAre('first');
+    const turnedDown = () => callsTo('answerCallbackQuery').filter((c) => c.payload.text === 'Suggestion expired or already used');
+    void tap(used, 4001);
+    await vi.waitFor(() => expect(turnedDown()).toHaveLength(1), WAIT);
+    minutesAhead(31);
+    void tap(late, 4002);
+    await vi.waitFor(() => expect(turnedDown()).toHaveLength(2), WAIT);
+    await pause(700);
+    expect([...repliesTo(4001), ...repliesTo(4002)].filter((c) => String(c.payload.text).startsWith('⏳'))).toEqual([]);
+    expect(onDisk()).toEqual([used]);
+  });
+});
+
+describe('a message that left the line and is not with Claude yet', () => {
+  it('is not overtaken by the one behind it while its photo is fetched', async () => {
+    slowPhoto();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled(), WAIT);
+    await waitingNotice(send('fix it'));
+    // Claude works meanwhile, on what a schedule started.
+    expect(await handedMidTurn()).toBe(false);
+  });
+
+  it('is not overtaken while it waits for a turn that Claude started itself', async () => {
+    fx.busy = new Promise(() => {});
+    send('here is the plan');
+    await waitingNotice(send('leave out step two'));
+    expect(await handedMidTurn()).toBe(false);
+  });
+
+  it('is dropped by a /cancel in the moment the bot goes down', async () => {
+    const { land } = slowPhoto();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled(), WAIT);
+    // It waits behind a turn that a schedule started meanwhile.
+    const { startTurn } = await import('../../src/bot/turns.js');
+    const { buildSyntheticCtx } = await import('../../src/claude/synthetic-ctx.js');
+    void startTurn(buildSyntheticCtx({ api: now.bot.api, sessionKey: String(CHAT), syntheticText: 'the loop' }), String(CHAT), { prompt: 'the loop', label: 'Scheduled', scheduled: true });
+    await promptsAre('the loop');
+    land();
+    await vi.waitFor(() => expect(fs.readFileSync(INBOX, 'utf-8')).toContain('User sent an image.'), WAIT);
+
+    now.closing.beginClosing();
+    send('/cancel');
+    await vi.waitFor(() => expect(textsSent()).toContainEqual(expect.stringMatching(/^🛑 Cancelled.*1 queued/)), WAIT);
+    await now.queue.leaveWaiting();
+    await restart();
+    await pause(300);
+    expect(fx.prompts).toEqual([]);
+    expect(onDisk()).toEqual([]);
+  });
+});
+
+describe('/cancel just as a message went to Claude with the result of a tool', () => {
+  it('says that Claude may have it', async () => {
+    const { midTurnHookAnswer } = await import('../../src/claude/mid-turn-messages.js');
+    const log = claudeLog();
+    onTestFinished(() => log.remove());
+    send('first');
+    await promptsAre('first');
+    const notice = await waitingNotice(send('and the tests'));
+    log.calls('t1');
+    expect(midTurnHookAnswer(String(CHAT), CHAT, log.hookBody('t1'))).not.toBeNull();
+    send('/cancel');
+    await vi.waitFor(() => expect(shownIn(notice)).toBe('🛑 Cancelled just as it went to Claude, which may have read it.'), WAIT);
+    await vi.waitFor(() => expect(onDisk()).toEqual([]), WAIT);
+  });
+});
+
+describe('a text that starts with a path', () => {
+  // Telegram doesn't take it for a command either.
+  const plain = { entities: [] };
+
+  it('is a message for Claude, also when the path starts like a command of the bot', async () => {
+    send('first');
+    await promptsAre('first');
+    const id = send('/users/42 gives a 500', CHAT, plain);
+    await waitingNotice(id);
+    const { inline_keyboard: rows } = repliesTo(id)[0]!.payload.reply_markup as { inline_keyboard: { text: string }[][] };
+    expect(rows.flat().map((button) => button.text)).toContain('🔔 Ask me after');
+
+    await restart({ goneFor: 2 * HOUR });
+    now.queue.armReminders();
+    await answer('first');
+    await vi.waitFor(() => expect(textsSent()).toContainEqual(expect.stringMatching(/^🔔 I was gone for a while/)), WAIT);
+    expect(fx.prompts).toEqual([]);
+  });
 });
 
 describe('an edit to a message that has not reached Claude', () => {
@@ -478,6 +662,21 @@ describe('an edit to a message that has not reached Claude', () => {
     await edit(id, '/steer fix the bug');
     await answer('first');
     await promptsAre('first', 'fix the bug');
+  });
+
+  it('that was sent with /collect, after the lot was sent', async () => {
+    send('first');
+    await promptsAre('first');
+    const id = send('/collect teh one');
+    await vi.waitFor(() => expect(textsSent()).toContainEqual(expect.stringContaining('1 message so far')), WAIT);
+    void tap('collect:send', callsTo('sendMessage').find((c) => String(c.payload.text).includes('1 message so far'))!.sentId);
+    await waitingNotice(id);
+    await edit(id, '/collect the one');
+    await edit(id, '/collect');
+    await answer('first');
+    await vi.waitFor(() => expect(fx.prompts).toHaveLength(2), WAIT);
+    expect(fx.prompts[1]).toContain('the one');
+    expect(fx.prompts[1]).not.toContain('/collect');
   });
 
   it('that was set aside with /later, and then sent', async () => {

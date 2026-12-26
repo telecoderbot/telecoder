@@ -2,6 +2,7 @@ import { config } from '../config.js';
 import { hasGuestUsers } from '../utils/admins.js';
 import { isCheckout } from '../utils/install-mode.js';
 import { EntityText, type EntityMessage } from '../telegram/entities.js';
+import { CLAUDE_CODE_COMMAND_NAMES } from './native-commands.js';
 
 export interface ParsedCommand {
   command: string | null;
@@ -44,12 +45,23 @@ export function isClaudeCommand(message: string): boolean {
 }
 
 /**
- * Whether a text is a command, to the bot or to Claude Code: `/cancel`,
- * `/compact@MyBot keep the plan`, `/my-plugin:a-skill`. More than that starts with a
- * slash: a path does, and in base64 one key in 64.
+ * The command a text is, to the bot or to Claude Code: `cancel` for `/cancel`,
+ * `compact` for `/compact@MyBot keep the plan`, `my-plugin:a-skill`. More than that
+ * starts with a slash: a path does, and in base64 one key in 64.
  */
+export function commandIn(text: string): string | undefined {
+  return /^\/(\w{1,32}|\w+(?:[:-]\w+)+)(?:@\w+)?(?:\s|$)/.exec(text)?.[1];
+}
+
 export function isCommand(text: string): boolean {
-  return /^\/(?:\w{1,32}|\w+(?:[:-]\w+)+)(?:@\w+)?(?:\s|$)/.test(text);
+  return commandIn(text) !== undefined;
+}
+
+/** Whether it's one the bot has, or one that comes with Claude Code. A skill, or a command of the project's, isn't known here. */
+export function isKnownCommand(text: string): boolean {
+  const name = commandIn(text);
+  return name !== undefined
+    && (registeredBotCommands.has(name) || forwardedBotCommands.has(name) || CLAUDE_CODE_COMMAND_NAMES.has(name));
 }
 
 /**

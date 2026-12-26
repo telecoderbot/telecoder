@@ -53,6 +53,8 @@ interface Collection {
   ownerId: number;
   /** The status message with the buttons, the latest one posted. */
   statusId?: number;
+  /** The first one posted. */
+  firstStatusId?: number;
   /** What's been collected, whole, since any handler may read any of it. */
   updates: MessageUpdate[];
 }
@@ -64,6 +66,7 @@ const collectionSchema = z.object({
   sessionKey: z.string(),
   ownerId: z.number(),
   statusId: z.number().optional(),
+  firstStatusId: z.number().optional(),
   updates: z.array(z.custom<MessageUpdate>((value) => isRecord(value) && isRecord(value.message))),
 });
 
@@ -146,6 +149,7 @@ async function repostStatus(api: Api, c: Collection): Promise<void> {
       return;
     }
     c.statusId = sent.message_id;
+    c.firstStatusId ??= sent.message_id;
     save();
   } catch (err) {
     console.warn('[Collect] Could not post the status:', sanitizeError(err));
@@ -248,7 +252,10 @@ export async function handleCollectCallback(ctx: Context): Promise<void> {
   const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
   const c = sessionKey ? collections.get(sessionKey) : undefined;
   const tapped = ctx.callbackQuery?.message?.message_id;
-  if (!c || (c.statusId !== undefined && tapped !== c.statusId)) {
+  // Message ids only go up, so a status of an earlier collection is below the first of this
+  // one. Any other is its own, also when it was tapped just as it moved down.
+  const ownFrom = c?.firstStatusId ?? c?.statusId;
+  if (!c || (ownFrom !== undefined && (tapped === undefined || tapped < ownFrom))) {
     await ctx.answerCallbackQuery({ text: 'This collection is over.' }).catch(() => {});
     await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } }).catch(() => {});
     return;

@@ -87,8 +87,8 @@ import {
   handleAccessCallback,
 } from './handlers/command/access.js';
 import { handleAutoApprove } from './handlers/command/auto-approve.js';
-import { handleSuggestionTapCallback } from './handlers/suggestion.handler.js';
-import { handleResendCallback } from './handlers/resend.js';
+import { admitSuggestionTap, handleSuggestionTapCallback } from './handlers/suggestion.handler.js';
+import { admitResendTap, handleResendCallback } from './handlers/resend.js';
 import { handleVoice } from './handlers/voice.handler.js';
 import { handlePhoto, handleImageDocument, handleTextDocument } from './handlers/photo.handler.js';
 import {
@@ -96,6 +96,7 @@ import {
   handleUnsupportedAudio,
   handleUnsupportedMediaDocument,
 } from './handlers/media-fallback.js';
+import { createSecretGate } from './middleware/secret-gate.js';
 import { createTextMiddleware } from './middleware/text-collector.js';
 import { handleBundle } from './handlers/bundle.handler.js';
 import { collectMessages, handleCollect, handleCollectCallback, initCollections } from './handlers/collect.handler.js';
@@ -340,6 +341,10 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // can turn on: tell them how, with the first message they send it.
   initThreadsSetup(bot);
 
+  // While a request for a secret is on its way to the chat, nobody can tell whether a
+  // text is the answer to it. It waits for that here, ahead of all that has to know.
+  bot.use(createSecretGate());
+
   // The parts of a long text that Telegram split, and messages forwarded together
   // with the comment sent just ahead of them: gather them into one. Ahead of the
   // commands below, which can be that long too, of the mention gate, which reads the
@@ -568,7 +573,10 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   //
   // It's also where a message waits while a turn runs, so the two either side
   // of it tell the sender so and let them take the message back. They have to
-  // stay wrapped around it: see middleware/queued-messages.ts.
+  // stay wrapped around it: see middleware/queued-messages.ts. A tap that sends
+  // Claude something waits there too, if the button still works.
+  bot.callbackQuery(/^sgt:/, admitSuggestionTap);
+  bot.callbackQuery(/^rsd:/, admitResendTap);
   bot.use(trackQueuedMessage);
   bot.use(waitInLine);
   bot.use(holdQueuedMessage);

@@ -453,6 +453,14 @@ function arrived(ctx: Context): InboxItem | null {
   return item;
 }
 
+/** For a message that came in when nobody could tell yet: it's kept after all, unless it can be a secret. */
+export function judgeSecretAgain(update: Update): void {
+  const item = byUpdate.get(update);
+  if (!item || !update.message || unwritten.get(item) !== 'secret' || mayBeSecret(item.sessionKey, update.message)) return;
+  unwritten.delete(item);
+  save();
+}
+
 /** Registered right behind auth, so a stranger's messages don't get this far. */
 export const keepUntilHandled: MiddlewareFn<Context> = async (ctx, next) => {
   // On its way through again, by the bot's own hand. Whoever sent it settles it.

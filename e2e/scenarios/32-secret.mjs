@@ -1,6 +1,7 @@
 // A secret Claude asks for goes into the command it named and nowhere else, however
-// it's sent: forwarded, or so long that Telegram's apps split it. And a /cancel
-// while the command runs leaves the chat free at once.
+// it's sent: forwarded, or so long that Telegram's apps split it. One that could be a
+// command is asked for once more. And a /cancel while the command runs leaves the chat
+// free at once.
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -58,9 +59,17 @@ export default {
     for (const part of [long.slice(0, 4096), long.slice(4096)]) parts.push((await user.client.sendText(user.peer, part)).id);
     await checkKept(long, parts, second);
 
-    const third = await askFor('sleep 45');
+    const slashed = `/${secret(10)}`;
+    const third = await askFor('printf %s "$SECRET" > kept.txt');
+    const tries = [(await user.client.sendText(user.peer, slashed)).id];
+    await user.waitFor((m) => m.id === third.id && /looks like a command/.test(m.text), { after: third.id - 1, what: 'the request to ask for it once more' });
+    if (kept() === slashed) throw new Error('It was used before it was sent once more');
+    tries.push((await user.client.sendText(user.peer, slashed)).id);
+    await checkKept(slashed, tries, third);
+
+    const fourth = await askFor('sleep 45');
     await user.client.sendText(user.peer, secret(20));
-    await user.waitFor((m) => m.id === third.id && /Running the command/.test(m.text), { after: third.id - 1, what: 'the command to start' });
+    await user.waitFor((m) => m.id === fourth.id && /Running the command/.test(m.text), { after: fourth.id - 1, what: 'the command to start' });
     await user.client.sendText(user.peer, '/cancel');
     const next = await user.client.sendText(user.peer, 'Reply with only this word: PLOVER');
     const reply = await user.waitForReply({ after: next.id, timeout: 40_000 });

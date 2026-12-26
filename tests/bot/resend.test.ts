@@ -26,7 +26,9 @@ vi.mock('../../src/bot/handlers/message/turn-notify.js', () => ({ relayCatchUpIf
 vi.mock('../../src/utils/admins.js', () => ({ getAdminIds: () => [1] }));
 
 const { startTurn } = await import('../../src/bot/turns.js');
-const { handleResendCallback, resendKeyboard, clearKeptMessages, RESEND_LABEL } = await import('../../src/bot/handlers/resend.js');
+const { admitResendTap, handleResendCallback, resendKeyboard, clearKeptMessages, RESEND_LABEL } = await import('../../src/bot/handlers/resend.js');
+/** A tap the way it goes when there is nothing to wait for. */
+const tapped = async (ctx: Context) => admitResendTap(ctx, () => handleResendCallback(ctx));
 
 const CHAT = -100123;
 const KEY = `${CHAT}`;
@@ -82,13 +84,13 @@ describe('resending a dropped message', () => {
 
     guard.outcome = { proceed: true, message: '' };
     const tap = fake(7, data);
-    await handleResendCallback(tap.ctx);
+    await tapped(tap.ctx);
     expect(ran).toEqual(['refactor the parser']);
     expect(tap.deleted).toBe(1); // the guard's notice has nothing left to say
     expect(tap.edits).toEqual([]);
 
     const again = fake(7, data);
-    await handleResendCallback(again.ctx);
+    await tapped(again.ctx);
     expect(ran).toEqual(['refactor the parser']);
     expect(again.answers[0]).toContain('no longer kept');
   });
@@ -98,7 +100,7 @@ describe('resending a dropped message', () => {
     guard.outcome = { proceed: true, message: '' };
     deleteFails = true;
     const tap = fake(7, data);
-    await handleResendCallback(tap.ctx);
+    await tapped(tap.ctx);
     expect(ran).toEqual(['hello']);
     expect(tap.edits).toEqual(['🧠 Dropped.\n\n↩️ Sent again.']);
   });
@@ -107,7 +109,7 @@ describe('resending a dropped message', () => {
     const data = resendKeyboard(KEY, { prompt: 'hello' }, 7).inline_keyboard[0][0].callback_data;
     guard.outcome = { proceed: true, message: '' };
     const tap = fake(7, data, '❌ Error: not delivered');
-    await handleResendCallback(tap.ctx);
+    await tapped(tap.ctx);
     expect(ran).toEqual(['hello']);
     expect(tap.deleted).toBe(0);
     expect(tap.edits).toEqual(['❌ Error: not delivered\n\n↩️ Sent again.']);
@@ -116,7 +118,7 @@ describe('resending a dropped message', () => {
   it('goes through the guard again, which can drop it again with a fresh button', async () => {
     const data = await drop('hello');
     const tap = fake(7, data);
-    await handleResendCallback(tap.ctx);
+    await tapped(tap.ctx);
     expect(ran).toEqual([]);
     expect(tap.replies[0].markup!.inline_keyboard[0][0].callback_data).not.toBe(data);
   });
@@ -126,17 +128,17 @@ describe('resending a dropped message', () => {
     guard.outcome = { proceed: true, message: '' };
 
     const bystander = fake(42, data);
-    await handleResendCallback(bystander.ctx);
+    await tapped(bystander.ctx);
     expect(ran).toEqual([]);
     expect(bystander.answers[0]).toContain('Only whoever sent it');
 
-    await handleResendCallback(fake(1, data).ctx);
+    await tapped(fake(1, data).ctx);
     expect(ran).toEqual(['mine']);
   });
 
   it('says so for a button it no longer knows, and takes it down', async () => {
     const tap = fake(7, 'rsd:unknown');
-    await handleResendCallback(tap.ctx);
+    await tapped(tap.ctx);
     expect(ran).toEqual([]);
     expect(tap.markupCleared).toBe(1);
   });
@@ -149,13 +151,13 @@ describe('resending a dropped message', () => {
     try {
       const [first, second] = [await drop(note, 7, [png]), await drop(note, 7, [png])];
       guard.outcome = { proceed: true, message: '' };
-      await handleResendCallback(fake(7, first).ctx);
+      await tapped(fake(7, first).ctx);
       expect(ran).toEqual([note]);
 
       // Gone from the folder by the time of the tap: say so rather than send it without them.
       fs.rmSync(png);
       const tap = fake(7, second);
-      await handleResendCallback(tap.ctx);
+      await tapped(tap.ctx);
       expect(ran).toEqual([note]);
       expect(tap.replies[0].text).toContain('gone from the uploads folder');
     } finally {

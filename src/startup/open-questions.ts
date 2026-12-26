@@ -33,6 +33,6 @@ async function close(api: Api, entries: JournalEntries): Promise<void> {
   const question = parsed.data;
   console.log(`[Questions] ${question.sessionKey}: closing a question (${question.kind}) from before the restart, nobody waits for the answer`);
   if (question.kind === 'poll') await api.stopPoll(question.chatId, question.messageId);
-  else if (question.kind === 'secret') await closeLeftOpenSecret(api, question);
+  else if (question.kind === 'secret') await closeLeftOpenSecret(api, question, entries.over !== undefined);
   else await closeLeftOpen(api, journalIn(entries, () => {}));
 }

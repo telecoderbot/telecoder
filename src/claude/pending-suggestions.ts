@@ -43,4 +43,7 @@ export function storeSuggestion(
 
 export const getSuggestion = (id: string): Suggestion | undefined => suggestions.get(id);
 
+/** It was tapped. Undefined when it had expired by then, or was sent before. */
+export const claimSuggestion = (id: string): Suggestion | undefined => suggestions.claim(id);
+
 export const dropSuggestion = (id: string): void => suggestions.drop(id);

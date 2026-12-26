@@ -57,7 +57,7 @@ import { config } from '../config.js';
 import { gapBehind, mayHaveMore } from '../telegram/split-text.js';
 import { messageOf, timeLeft, type OpenQuestion } from './ask.js';
 import { closeWithdrawnQuestion, noteAwaitingUser, questionTimeoutMs } from './ask-user.js';
-import { isCommand } from './command-parser.js';
+import { isCommand, isKnownCommand } from './command-parser.js';
 import { memoryJournal, type Journal } from './journal.js';
 import { sessionManager } from './session-manager.js';
 import { SetupTokenRun, looksLikeOAuthToken, type CodeOutcome } from './setup-token.js';
@@ -72,6 +72,11 @@ export const REDACTED = '[secret]';
 const MAX_CODE_ATTEMPTS = 3;
 const LINK_TIMEOUT_MS = 30_000;
 const CODE_CHECK_TIMEOUT_MS = 60_000;
+
+/** What our clock and Telegram's can differ. */
+const CLOCK_SLACK_S = 5;
+/** Without an answer from Telegram a message is sent again, and not before 3 s have passed (auto-retry in bot.ts). */
+const SENT_ONCE_WITHIN_MS = 2_500;
 
 /** Command output kept before the secret is blanked out and the tail taken. */
 const MAX_OUTPUT_KEPT = 1024 * 1024;
@@ -323,19 +328,26 @@ function statusWithOutput(head: string, output: string, footer?: string): Entity
 interface Taken {
   text: string;
   messageId: number;
+  /** When it was sent, by Telegram's clock. */
+  date: number;
   /** Whether it could be deleted there. */
   deleted: Promise<boolean>;
 }
+
+type Sent = Pick<Message, 'text' | 'message_id' | 'date'>;
 
 interface PendingSecret {
   id: string;
   sessionKey: string;
   userId: number;
   /**
-   * The request's message. What the user sends from then on is taken out of the
-   * chat, and nothing from before it: nobody can be answering it before then.
+   * Whether a message can have been sent with the request in view. From then on what
+   * the user sends is taken out of the chat, and nothing from before that: nobody can
+   * be answering it before then.
    */
-  readonly messageId: number | undefined;
+  inView(message: Sent): boolean;
+  /** Set while the request is on its way to the chat. Until this resolves nobody knows from when on it's in view. */
+  readonly posting: Promise<void> | undefined;
   /**
    * What the secret came in, once the user has cancelled the request, or nobody waits
    * any more for the command that runs with it. Only another paste of that is still
@@ -367,29 +379,37 @@ export function hasPendingSecret(sessionKey: string): boolean {
 }
 
 /** Whether a message can be the answer to a request for a secret, and so mustn't be kept anywhere. */
-export function mayBeSecret(sessionKey: string, { text, message_id, date }: Pick<Message, 'text' | 'message_id' | 'date'>): boolean {
+export function mayBeSecret(sessionKey: string, message: Sent): boolean {
+  const { text } = message;
+  if (text === undefined || isKnownCommand(text)) return false;
   const entry = pending.get(sessionKey);
-  const left = entry ? undefined : leftOpen.get(sessionKey);
-  const request = entry ?? left;
-  if (!request || text === undefined || isCommand(text)) return false;
-  // Message ids only go up in a chat, so this goes for a message that gets here late too.
-  // While the request is on its way to the chat, someone there may have it already.
-  if (request.messageId !== undefined && message_id <= request.messageId) return false;
-  return entry ? entry.spent?.includes(text) ?? true : date <= left!.closedAt;
+  if (entry) return entry.inView(message) && (entry.spent?.includes(text) ?? true);
+  const left = leftOpen.get(sessionKey);
+  return left !== undefined && message.message_id > left.messageId && message.date <= left.closedAt;
+}
+
+/**
+ * For a message that can be the answer to a request that is on its way to the chat:
+ * resolves once it's there, and `mayBeSecret` knows. Undefined for any other message.
+ */
+export function secretInDoubt(sessionKey: string, message: Sent): Promise<void> | undefined {
+  const posting = pending.get(sessionKey)?.posting;
+  return posting && mayBeSecret(sessionKey, message) ? posting : undefined;
 }
 
 /**
  * Close a request from before the bot restarted that claude no longer waits on.
- * Someone may have sent the secret while the bot was away. That message is still
- * to come in, and takes no part in the conversation.
+ * Someone may have sent the secret while the bot was away, unless the request was
+ * `over` by then. That message is still to come in, and takes no part in the
+ * conversation.
  */
-export async function closeLeftOpenSecret(api: Api, question: OpenQuestion): Promise<void> {
+export async function closeLeftOpenSecret(api: Api, question: OpenQuestion, over = false): Promise<void> {
   const { chatId, messageId, name = 'a secret' } = question;
   const left: LeftOpen = { userId: chatId, messageId, name, closedAt: Infinity, told: false };
-  leftOpen.set(question.sessionKey, left);
+  if (!over) leftOpen.set(question.sessionKey, left);
   await closeWithdrawnQuestion(api, messageOf(question), question.text, question.entities);
   // Telegram's clock, not ours.
-  left.closedAt = Math.floor(Date.now() / 1000) + 5;
+  left.closedAt = Math.floor(Date.now() / 1000) + CLOCK_SLACK_S;
 }
 
 /** Stop waiting on a secret in this chat, as /cancel does. False when there was none. */
@@ -407,8 +427,8 @@ export function cancelSecretRequest(sessionKey: string): boolean {
  * asked is blocked until it gets an answer, and an answer waiting behind that
  * turn would never arrive.
  *
- * Commands go through, so /cancel works. So does what the bot itself sends on,
- * which was a message for Claude before.
+ * Commands that are known go through, so /cancel works. So does what the bot itself
+ * sends on, which was a message for Claude before.
  */
 export const captureSecretMessages: MiddlewareFn<Context> = async (ctx, next) => {
   const { message } = ctx;
@@ -417,15 +437,15 @@ export const captureSecretMessages: MiddlewareFn<Context> = async (ctx, next) =>
   const entry = pending.get(sessionKey);
   const left = leftOpen.get(sessionKey);
   const request = entry ?? left;
-  if (request?.messageId === undefined || ctx.from?.id !== request.userId) return next();
+  if (!request || ctx.from?.id !== request.userId) return next();
 
-  const { text, message_id: messageId } = message;
+  const { text, message_id: messageId, date } = message;
   const deleted = ctx.api.deleteMessage(message.chat.id, messageId).then(() => true, (err: unknown) => {
     console.warn('[Secret] Could not delete a captured message:', sanitizeError(err));
     return false;
   });
   // Without waiting for Telegram, or a message right behind this one could get there first.
-  if (entry) entry.receive({ text, messageId, deleted });
+  if (entry) entry.receive({ text, messageId, date, deleted });
   else if (left && !left.told) {
     left.told = true;
     await ctx.reply(
@@ -534,17 +554,21 @@ export async function requestSecret(
   const inMinutes = `${minutes} minute${minutes === 1 ? '' : 's'}`;
   const runCommand = deps.runCommand ?? runWithSecret;
 
-  let over: Ending | undefined;
+  // When the bot goes down before Claude has heard that it's over, it isn't open again
+  // for the next one. That one sees for itself whether Claude still waits.
+  let over = journal.get<Ending>('over');
   let endWith!: (why: Ending) => void;
   const ended = new Promise<Ending>((resolve) => {
     endWith = (why) => {
-      over ??= why;
+      if (over) return;
+      over = why;
+      if (why !== 'agent') journal.set('over', why);
       resolve(why);
     };
   });
 
   // Messages the middleware has taken, waiting to be read.
-  const inbox: string[] = [];
+  const inbox: Pick<Taken, 'text' | 'date'>[] = [];
   let wake = (): void => {};
   const arrival = (ms?: number): Promise<void> => new Promise((resolve) => {
     if (inbox.length > 0) return resolve();
@@ -553,13 +577,17 @@ export async function requestSecret(
   });
   /** The messages that what was read last came in: a long key takes several, like any long text. */
   let parts: string[] = [];
+  /** When it was last asked for again, by Telegram's clock. */
+  let askedAgainAt = 0;
   const nextText = async (): Promise<string> => {
     parts = [];
     for (;;) {
       await arrival(parts.length > 0 ? config.MESSAGE_BATCH_TIMEOUT_MS : undefined);
       const part = inbox.shift();
-      if (part !== undefined) parts.push(part);
-      if (part === undefined || !mayHaveMore(part)) return parts.map((one, i) => (i > 0 ? gapBehind(parts[i - 1]!) : '') + one).join('');
+      // One from before that can be the rest of what it was asked for again after.
+      if (part && part.date < askedAgainAt) continue;
+      if (part) parts.push(part.text);
+      if (!part || !mayHaveMore(part.text)) return parts.map((one, i) => (i > 0 ? gapBehind(parts[i - 1]!) : '') + one).join('');
     }
   };
 
@@ -574,26 +602,33 @@ export async function requestSecret(
 
   let prompt: EntityMessage = { text: asked?.text ?? '', entities: asked?.entities ?? [] };
   let messageId = asked?.messageId;
-  // The bot went down as it was asking, so that one may be in the chat too, and answered.
-  const askedTwice = !asked && journal.get('asking') === true;
+  let posting: Promise<void> | undefined;
+  /**
+   * From when on it may be in the chat under an id we don't have, by Telegram's clock.
+   * That's so while it's on its way there. It stays so when it was sent twice, as it is
+   * when the bot goes down just then, or when Telegram's answer gets lost.
+   */
+  let since = journal.get<number>('since');
 
   const entry: PendingSecret = {
     id,
     sessionKey,
     userId: chatId,
-    get messageId() {
-      return messageId !== undefined && askedTwice ? 0 : messageId;
+    // Message ids only go up in a chat, so this goes for a message that gets here late too.
+    inView: ({ message_id, date }) => (messageId !== undefined && message_id > messageId) || (since !== undefined && date >= since),
+    get posting() {
+      return posting;
     },
     get spent() {
       return over === 'user' || (over && running) ? parts : undefined;
     },
-    receive: ({ text, messageId: from, deleted }) => {
+    receive: ({ text, messageId: from, date, deleted }) => {
       cleared = Promise.all([cleared, deleted.then((ok) => { undeleted ||= !ok; })]);
       // The same paste again.
       if (parts.includes(text)) return;
       if (accepting) {
         journal.set('taken', [...journal.get<number[]>('taken') ?? [], from]);
-        inbox.push(text);
+        inbox.push({ text, date });
         wake();
         return;
       }
@@ -609,25 +644,28 @@ export async function requestSecret(
     end: (why) => endWith(why),
   };
 
-  const show = async (status?: EntityMessage | string, keyboard: InlineKeyboardButton[][] = []): Promise<void> => {
-    if (messageId === undefined) return;
+  /** Gives when that was, by Telegram's clock. */
+  const show = async (status?: EntityMessage | string, keyboard: InlineKeyboardButton[][] = []): Promise<number | undefined> => {
+    if (messageId === undefined) return undefined;
     const message = status === undefined ? prompt : withStatus(prompt, status);
     try {
-      await ctx.api.editMessageText(chatId, messageId, message.text, {
+      const edited = await ctx.api.editMessageText(chatId, messageId, message.text, {
         entities: message.entities,
         reply_markup: { inline_keyboard: keyboard },
       });
+      return edited === true ? undefined : edited.edit_date;
     } catch {
       // Cosmetic: the agent's answer doesn't depend on the message.
+      return undefined;
     }
   };
 
   /** Say what was wrong with the last one, and take the next. */
-  const askAgain = (status: string, link: string | undefined): Promise<void> => {
+  const askAgain = async (status: string, link: string | undefined): Promise<void> => {
     parts = [];
     journal.set('taken', []);
     accepting = true;
-    return show(status, secretKeyboard(id, link));
+    askedAgainAt = await show(status, secretKeyboard(id, link)) ?? Math.floor(Date.now() / 1000);
   };
 
   const stopped = async (why: Ending): Promise<SecretResult> => {
@@ -674,12 +712,12 @@ export async function requestSecret(
   const post = async (link: string | undefined, setupProblem: string | undefined): Promise<void> => {
     prompt = buildSecretPrompt(req, cwd, { link, setupProblem });
     const message = { chatId, text: prompt.text, entities: prompt.entities };
+    const lost = journal.get<number[]>('taken') ?? [];
+    // It may not have got round to that.
+    for (const one of lost) void ctx.api.deleteMessage(chatId, one).catch(() => {});
     if (asked) {
       journal.set('question', { ...asked, ...message });
-      const lost = journal.get<number[]>('taken') ?? [];
-      // It may not have got round to that.
-      for (const one of lost) void ctx.api.deleteMessage(chatId, one).catch(() => {});
-      if (lost.length === 0) return show(undefined, secretKeyboard(id, link));
+      if (lost.length === 0) return void await show(undefined, secretKeyboard(id, link));
       return askAgain(
         `⚠️ I restarted just as your message came in, so I lost it. ${link ? NEW_CODE : 'Please send it again.'}`,
         link,
@@ -687,26 +725,37 @@ export async function requestSecret(
     }
     await journal.step<OpenQuestion>('question', async () => {
       await deps.beforePost?.();
-      journal.set('asking', true);
       const send = (keyboard: InlineKeyboardButton[][]) => ctx.api.sendMessage(chatId, prompt.text, {
         entities: prompt.entities,
         reply_markup: { inline_keyboard: keyboard },
         ...thread,
       });
-      const sent = await send(secretKeyboard(id, link)).catch((err) => {
+      const before = since;
+      const began = Date.now();
+      since ??= Math.floor(began / 1000) - CLOCK_SLACK_S;
+      journal.set('since', since);
+      const sending = send(secretKeyboard(id, link)).catch((err) => {
         if (!link) throw err;
         // Should Telegram refuse the link as a button, the one in the text
         // still works.
         console.warn(`[Secret] ${sessionKey}: sending with the sign-in button failed: ${sanitizeError(err)}`);
         return send(secretKeyboard(id));
+      }).then((sent) => {
+        // All at once: the request is on screen, so a message can be an answer
+        // to it from now on, and one that came in before the next line ran would
+        // be taken for a second paste and dropped.
+        messageId = sent.message_id;
+        accepting = true;
+        if (Date.now() - began < SENT_ONCE_WITHIN_MS) since = before;
+        return sent.message_id;
+      }, (err) => {
+        since = before;
+        throw err;
       });
-      // Both at once: the request is on screen, so a message can be an answer
-      // to it from now on, and one that came in before the next line ran would
-      // be taken for a second paste and dropped.
-      messageId = sent.message_id;
-      accepting = true;
-      return { kind: 'secret', id, sessionKey, ...message, messageId, askedAt, until: askedAt + waitMs, name: req.name };
+      posting = sending.then(() => {}, () => {}).then(() => { posting = undefined; });
+      return { kind: 'secret', id, sessionKey, ...message, messageId: await sending, askedAt, until: askedAt + waitMs, name: req.name };
     });
+    journal.set('since', since);
     await deps.onPosted?.();
   };
 
@@ -723,6 +772,7 @@ export async function requestSecret(
     }
 
     if (!ran || !received) {
+      if (over) return await stopped(over);
       let link: string | undefined;
       let setupProblem: string | undefined;
       if (req.source === 'claude-setup-token') {
@@ -739,12 +789,15 @@ export async function requestSecret(
           setup = undefined;
         }
       }
-      if (asked) accepting = true;
+      // The one from before the restart is in the chat, or may be.
+      if (asked || since !== undefined) accepting = true;
       await post(link, setupProblem);
 
       let secret: string | undefined;
       let madeHere = false;
       let codes = 0;
+      /** What was sent last that looks like a command nobody knows. */
+      let likeCommand: string | undefined;
       while (secret === undefined) {
         const got = await race(nextText(), ended);
         if (!got.ok) return await stopped(got.why);
@@ -752,6 +805,11 @@ export async function requestSecret(
         accepting = false;
         const text = got.value.trim();
 
+        if (isCommand(text) && text !== likeCommand && !pattern?.test(text)) {
+          likeCommand = text;
+          await askAgain(`❌ That looks like a command, so I deleted it without using it. If it is ${req.name}, send it once more.`, link);
+          continue;
+        }
         if (!setup || looksLikeOAuthToken(text)) {
           if (pattern && !pattern.test(text)) {
             await askAgain(`❌ That doesn't look like ${req.name}, so I deleted it without using it. Send it again, or tap Cancel.`, link);

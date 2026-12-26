@@ -18,6 +18,11 @@ export interface KeptButtons<T> {
   /** Keep what a new button stands for. Gives the id to put on it. */
   keep(value: T): string;
   get(id: string): T | undefined;
+  /**
+   * The button was tapped. Whether it can be is decided here: from now on it doesn't run
+   * out any more, however long the tap has to wait before something is done with it.
+   */
+  claim(id: string): T | undefined;
   /** For a button that works once. */
   drop(id: string): void;
   /** Test seam: forget them all, on disk too. */
@@ -25,7 +30,9 @@ export interface KeptButtons<T> {
 }
 
 export function keptButtons<T>(name: string, schema: ZodType<T>, { ttlMs, max }: { ttlMs: number; max: number }): KeptButtons<T> {
-  const fileSchema = z.object({ kept: z.array(z.object({ id: z.string(), at: z.number(), value: schema })) });
+  const fileSchema = z.object({
+    kept: z.array(z.object({ id: z.string(), at: z.number(), claimed: z.boolean().optional(), value: schema })),
+  });
   type Kept = z.infer<typeof fileSchema>['kept'][number];
   let kept: Kept[] | undefined;
 
@@ -37,15 +44,21 @@ export function keptButtons<T>(name: string, schema: ZodType<T>, { ttlMs, max }:
     writeJsonFile(file(), { kept }, 'Buttons');
   };
   const fresh = (one: Kept): boolean => Date.now() - one.at <= ttlMs;
+  const works = (one: Kept): boolean => one.claimed === true || fresh(one);
 
   return {
     keep(value) {
       const id = randomBytes(6).toString('base64url');
       // The oldest are in front.
-      store([...load().filter(fresh), { id, at: Date.now(), value } as Kept].slice(-max));
+      store([...load().filter(works), { id, at: Date.now(), value } as Kept].slice(-max));
       return id;
     },
-    get: (id) => load().find((one) => one.id === id && fresh(one))?.value as T | undefined,
+    get: (id) => load().find((one) => one.id === id && works(one))?.value as T | undefined,
+    claim(id) {
+      const tapped = load().find((one) => one.id === id && fresh(one));
+      if (tapped && !tapped.claimed) store(load().map((one) => (one === tapped ? { ...one, claimed: true } : one)));
+      return tapped?.value as T | undefined;
+    },
     drop(id) {
       if (load().some((one) => one.id === id)) store(load().filter((one) => one.id !== id));
     },

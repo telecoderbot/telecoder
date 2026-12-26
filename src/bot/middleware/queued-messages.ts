@@ -110,7 +110,7 @@ import { GrammyError, type Api, type Bot, type Context, type MiddlewareFn } from
 import type { Message, Update } from 'grammy/types';
 import { z } from 'zod';
 import { BOT_ID, config } from '../../config.js';
-import { isForClaude } from '../../claude/command-parser.js';
+import { commandIn, isForClaude } from '../../claude/command-parser.js';
 import { finish } from '../../claude/journal.js';
 import { hasSelfStartedTurn, whenRepliesSent } from '../../claude/monitor-relay.js';
 import {
@@ -210,6 +210,7 @@ const ALREADY_PASSED_ON = 'Claude already has it.';
 const STEERING = '⚡ Stopping the turn, then sending this.';
 const TAKEN_BACK = '🗑 Taken back before it reached Claude.';
 const CANCELLED = '🛑 Cancelled before it reached Claude.';
+const CANCELLED_JUST_THEN = '🛑 Cancelled just as it went to Claude, which may have read it.';
 const NO_LONGER_WAITING = '⌛ No longer waiting. If Claude never answered it, send it again.';
 const PARKED = "🔔 Set aside. I'll ask when Claude is done.";
 const PARKED_AFTER_NEXT_TURN = "🔔 Set aside. I'll ask after Claude's next turn.";
@@ -226,6 +227,8 @@ const LIST_FOOTER = 'Each gets a question below the reply, with Send and Drop. E
 /** The command and the whitespace after it, on a message that starts with it. */
 const LATER_COMMAND = /^\/later(?:@\w+)?(?:\s+|$)/i;
 const STEER_COMMAND = /^\/steer(?:@\w+)?(?:\s+|$)/i;
+/** The commands that are gone from the message behind them by the time it waits. */
+const STRIPPED_COMMAND = /^\/(?:later|steer|collect)(?:@\w+)?(?:\s+|$)/i;
 const STEER_USAGE = '⚡ /steer <text> stops the running turn and sends <text> in its place. '
   + 'Claude keeps what it had done, so <text> can be a correction to it.';
 const SENT = '📤 Sent.';
@@ -276,6 +279,9 @@ interface QueuedMessage {
 
 /** From arrival until the message is let through or dropped, keyed by entryKey, in the order of the line. */
 const queued = new Map<string, QueuedMessage>();
+
+/** What each update waits as, for when its turn has come. */
+const entries = new WeakMap<Update, QueuedMessage>();
 
 /** Updates that go in the place in line of the message before them, which still holds it. */
 const inPlace = new WeakSet<Update>();
@@ -351,9 +357,10 @@ function waitsAs({ message, callbackQuery: tap }: Context): Pick<Message, 'chat'
   return message ?? (tap?.data !== undefined && PROMPT_TAP.test(tap.data) ? tap.message : undefined);
 }
 
-function entryFor(ctx: Context): QueuedMessage | undefined {
-  const message = waitsAs(ctx);
-  return message && queued.get(entryKey(message.chat.id, message.message_id));
+/** Whether a tap is on a button whose prompt is in line already. */
+function waitsAlready(ctx: Context): boolean {
+  const message = ctx.callbackQuery && waitsAs(ctx);
+  return message !== undefined && queued.get(entryKey(message.chat.id, message.message_id))?.takenBack === false;
 }
 
 /**
@@ -366,7 +373,7 @@ function boundForClaude(msg: Message): boolean | null {
   // One that leads others goes there with them, whatever it is itself.
   if (bundleParts(msg) || albumParts(msg)) return true;
   if (msg.text !== undefined) {
-    const command = msg.text.match(/^\/(\w+)/)?.[1];
+    const command = commandIn(msg.text);
     return command === undefined || isForClaude(command);
   }
   return msg.voice || msg.photo || msg.document ? true : null;
@@ -441,9 +448,10 @@ function noteArrival(ctx: Context, item: InboxItem | undefined): QueuedMessage |
   const forClaude = msg ? boundForClaude(msg) : true;
   if (forClaude === null) return null;
 
-  // Asked in a branch, and here before the original has left the line.
+  // One that was taken back stays until the line gets to it, and by then there can be
+  // another for the same message: its button tapped again, or itself asked in a branch.
   const key = entryKey(keyInfo.chatId, at.message_id);
-  if (queued.has(key)) return null;
+  if (queued.get(key)?.takenBack === false) return null;
 
   // A slash command typed at Claude means something to the conversation it's
   // in, so it neither goes on the side nor somewhere new.
@@ -477,6 +485,8 @@ function noteArrival(ctx: Context, item: InboxItem | undefined): QueuedMessage |
       entry.ack = postAck(api, entry);
     }, ACK_DELAY_MS);
   }
+  entries.set(ctx.update, entry);
+  queued.delete(key);
   // One that goes in the place of the message before it goes ahead of what waits behind that.
   const behind = inPlace.has(ctx.update) ? [...queued] : [];
   queued.set(key, entry);
@@ -558,7 +568,7 @@ export function takeBackAllQueued(api: Api, sessionKey: SessionKey, kept?: Queue
     if (entry === kept || entry.sessionKey !== sessionKey || entry.takenBack || entry.parked) continue;
     // Claude has it already, and stopping the turn doesn't take it back.
     if (reachedClaude(entry)) continue;
-    takeBack(api, entry, CANCELLED);
+    takeBack(api, entry, withClaude(entry) ? CANCELLED_JUST_THEN : CANCELLED);
     count++;
   }
   return count;
@@ -961,6 +971,7 @@ function midTurnText(entry: QueuedMessage): string | null {
  * so only they and the admins may add to it; anyone else's message waits.
  */
 function takeForNextStep(sessionKey: string, startedBy: number | undefined, step: ToolStep): string[] {
+  if (oneIsAhead(sessionKey)) return [];
   const going: { entry: QueuedMessage; text: string }[] = [];
   for (const entry of queued.values()) {
     if (entry.sessionKey !== sessionKey || entry.takenBack || entry.parked || reachedClaude(entry)) continue;
@@ -981,6 +992,16 @@ function takeForNextStep(sessionKey: string, startedBy: number | undefined, step
     else void followHandOver(entry);
   }
   return going.map(({ text }) => text);
+}
+
+/**
+ * Whether a message that has left the line is still to get to Claude, which goes
+ * ahead of those in line. It's being made into a turn, or that turn waits for one
+ * that Claude or a schedule started.
+ */
+function oneIsAhead(sessionKey: SessionKey): boolean {
+  return isTurnComing(sessionKey)
+    || itemsIn(sessionKey).some((item) => item.turn && !item.turn.scheduled && !turnWithClaude(journalOfTurn(item, item.turn)));
 }
 
 /** Claude has the message, so there's nothing left to wait for. It leaves the inbox once its ack says so. */
@@ -1062,7 +1083,7 @@ function cameLate({ update, message }: Context): boolean {
 
 /** Registered just ahead of sequentialize. */
 export const trackQueuedMessage: MiddlewareFn<Context> = async (ctx, next) => {
-  if (ctx.callbackQuery && entryFor(ctx)?.takenBack === false) {
+  if (waitsAlready(ctx)) {
     await ctx.answerCallbackQuery({ text: 'Already waiting its turn.' });
     return;
   }
@@ -1097,14 +1118,12 @@ export const trackQueuedMessage: MiddlewareFn<Context> = async (ctx, next) => {
 export const holdQueuedMessage: MiddlewareFn<Context> = async (ctx, next) => {
   const { update } = ctx;
   const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
-  const found = entryFor(ctx);
-  // A message asked in a branch arrives again under its own id, in the branch's
-  // thread, while the original is still being dropped here.
-  const entry = found?.sessionKey === sessionKey ? found : undefined;
+  const entry = entries.get(update);
   if (entry?.forClaude) await waitForClaude(entry);
 
   if (entry && (entry.takenBack || entry.parked || entry.passedOn)) {
-    queued.delete(entryKey(entry.chatId, entry.messageId));
+    const key = entryKey(entry.chatId, entry.messageId);
+    if (queued.get(key) === entry) queued.delete(key);
     const why = entry.passedOn ? 'passed to Claude during the turn it waited behind'
       : entry.takenBack ? 'taken back before it reached Claude' : 'set aside until its sender decides';
     console.log(`[Queued] Dropped message ${entry.messageId} in ${entry.sessionKey}: ${why}`);
@@ -1149,9 +1168,12 @@ export async function handleEditedMessage(ctx: Context): Promise<void> {
   }
   // The gate did this for the message as it arrived, and passes edits untouched.
   if (config.GROUP_REQUIRE_MENTION && !onTheWay) stripBotMention(edited, ctx.me);
-  // As did the handlers of /later and /steer, which an edit doesn't reach either.
-  const command = onTheWay ? undefined : [LATER_COMMAND, STEER_COMMAND].find((one) => one.test(edited.text ?? ''));
-  if (command) stripCommand(edited, command);
+  // As did the handler of the command it was sent with, which an edit doesn't reach either.
+  if (!onTheWay && STRIPPED_COMMAND.test(edited.text ?? '')) {
+    stripCommand(edited, STRIPPED_COMMAND);
+    // Nothing left that could go in its place.
+    if (!edited.text) return;
+  }
   // In the message itself, which a collector may be holding. What was gathered
   // into it still goes with it.
   const { album, bundle } = message as { album?: Message[]; bundle?: Message[] };

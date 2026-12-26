@@ -40,8 +40,6 @@ const fx = vi.hoisted(() => {
     /** Whether Claude takes its time to stop when told to. */
     slowToStop: false,
     nextId: 5000,
-    /** Whether Claude is waiting for the user to send a secret. */
-    secretAsked: false,
     /** Calls to Telegram, by the text in them or their method, that don't land until `until` resolves. */
     held: undefined as { text?: RegExp; method?: string; until: Promise<void> } | undefined,
     /** What opens a branch, in place of the real thing. */
@@ -119,11 +117,6 @@ vi.mock('../../src/claude/auto-topic-haiku.js', () => ({ summarizeTopicWithHaiku
 vi.mock('../../src/claude/ipc-server.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/claude/ipc-server.js')>();
   return { ...actual, startIpcServer: async () => ({ port: 45678 }) };
-});
-
-vi.mock('../../src/claude/secret-request.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/claude/secret-request.js')>();
-  return { ...actual, mayBeSecret: (...[key, message]: Parameters<typeof actual.mayBeSecret>) => fx.secretAsked || actual.mayBeSecret(key, message) };
 });
 
 interface SendOptions { journal: Journal; abortController: AbortController; telegramCtx: Context }
@@ -318,6 +311,33 @@ export async function waitingBehindATurn(...texts: string[]): Promise<number[]> 
   return ids;
 }
 
+/**
+ * Claude asks for a secret, and has `command` do something with it. `kept` is what that
+ * wrote to $OUT: by default the secret. With `link`, it asks for one that is made on a
+ * sign-in page, and the link to that takes until `link` resolves. Resolves once the
+ * request is in the chat, unless `posted` is false.
+ */
+export async function askForSecret(
+  { command = 'printf %s "$SECRET" > "$OUT"', link, posted = true, journal }:
+    { command?: string; link?: Promise<string>; posted?: boolean; journal?: Journal } = {},
+): Promise<{ kept: () => string | undefined; cancel: () => boolean }> {
+  const { requestSecret, cancelSecretRequest } = await import('../../src/claude/secret-request.js');
+  const out = path.join(HOME, 'secret-out');
+  fs.rmSync(out, { force: true });
+  const ctx = { chat: { id: CHAT, type: 'private' }, api: now.bot.api } as unknown as Context;
+  const source = link ? 'claude-setup-token' : 'paste';
+  void requestSecret(ctx, String(CHAT), { name: 'API_KEY', purpose: '', command: `OUT=${out}; ${command}`, source }, undefined, {
+    journal,
+    startSetupToken: () => ({ waitForLink: () => link!, submitCode: () => new Promise(() => {}), kill: () => {} }),
+  });
+  if (posted) await vi.waitFor(() => expect(textsSent()).toContainEqual(expect.stringMatching(/^🔐/)), WAIT);
+  await pause(20);
+  return {
+    kept: () => (fs.existsSync(out) ? fs.readFileSync(out, 'utf-8') : undefined),
+    cancel: () => cancelSecretRequest(String(CHAT)),
+  };
+}
+
 /** Starts a bot with nothing on disk for every test in the file. */
 export function useWholeBot(): void {
   beforeAll(() => {
@@ -339,7 +359,6 @@ export function useWholeBot(): void {
     fx.held = undefined;
     fx.btw = undefined;
     fx.openBranch = undefined;
-    fx.secretAsked = false;
     fx.busy = undefined;
     fx.claudeGone = false;
     fx.slowToStop = false;

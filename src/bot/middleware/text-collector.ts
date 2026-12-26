@@ -45,7 +45,7 @@
 import { type Context, type MiddlewareFn } from 'grammy';
 import type { Message, MessageEntity } from 'grammy/types';
 import { config } from '../../config.js';
-import { getBotCommandNames, getForwardedCommandNames } from '../../claude/command-parser.js';
+import { commandIn, getBotCommandNames, getForwardedCommandNames } from '../../claude/command-parser.js';
 import { mayBeSecret } from '../../claude/secret-request.js';
 import { pickTaker } from '../../claude/typed-answer.js';
 import { repliedForceReplyFlow } from '../../telegram/force-reply-tracker.js';
@@ -95,7 +95,7 @@ function answersSomething(ctx: Context, message: Message): boolean {
 }
 
 function isBotCommand(message: Message): boolean {
-  const command = message.text?.match(/^\/(\w+)(?:@\w+)?(?:\s|$)/)?.[1];
+  const command = commandIn(message.text ?? '');
   return command !== undefined && (getBotCommandNames().has(command) || getForwardedCommandNames().has(command));
 }
 

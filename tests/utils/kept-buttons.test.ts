@@ -42,6 +42,23 @@ describe('kept buttons', () => {
     expect(started().get(id)).toBeUndefined();
   });
 
+  it("don't run out any more once tapped, and can still be too late to be tapped", () => {
+    vi.useFakeTimers();
+    const before = started();
+    const [inTime, never] = [before.keep({ text: 'in time' }), before.keep({ text: 'never' })];
+    vi.advanceTimersByTime(50_000);
+    expect(before.claim(inTime)).toEqual({ text: 'in time' });
+    vi.advanceTimersByTime(20_000);
+    const after = started();
+    after.keep({ text: 'another' });
+    expect(after.get(inTime)).toEqual({ text: 'in time' });
+    expect(after.claim(never)).toBeUndefined();
+    // Not a second time, for one whose first tap came to nothing.
+    expect(after.claim(inTime)).toBeUndefined();
+    after.drop(inTime);
+    expect(after.get(inTime)).toBeUndefined();
+  });
+
   it('push out the oldest', () => {
     const store = started();
     const ids = ['a', 'b', 'c', 'd'].map((text) => store.keep({ text }));

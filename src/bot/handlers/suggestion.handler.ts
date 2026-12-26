@@ -15,22 +15,37 @@
  * a restart cuts off in here is handled again, from where it was.
  */
 
-import { Context } from 'grammy';
-import { dropSuggestion, getSuggestion, type Suggestion } from '../../claude/pending-suggestions.js';
+import type { Context, MiddlewareFn } from 'grammy';
+import { claimSuggestion, dropSuggestion, getSuggestion, type Suggestion } from '../../claude/pending-suggestions.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
 import { sessionManager } from '../../claude/session-manager.js';
 import { EntityText } from '../../telegram/entities.js';
 import { editCallbackMessage, replyFormatted } from '../../telegram/send.js';
 import { buildSuggestionCardText } from '../../telegram/prompt-suggestion.js';
 import { journalOfUpdate } from '../inbox.js';
+import { isSecondPass } from '../middleware/second-pass.js';
 import { startTurn } from '../turns.js';
 import { fireAutoTopic } from './message/shared.js';
 
-export async function handleSuggestionTapCallback(ctx: Context): Promise<void> {
-  const data = ctx.callbackQuery?.data;
-  if (!data?.startsWith('sgt:')) return;
-  const id = data.slice('sgt:'.length);
+const idIn = (ctx: Context): string => ctx.callbackQuery?.data?.slice('sgt:'.length) ?? '';
 
+/**
+ * Registered ahead of the line, so that a tap in time counts however long it has to
+ * wait there, and one that is too late is told so at once instead of waiting.
+ */
+export const admitSuggestionTap: MiddlewareFn<Context> = async (ctx, next) => {
+  // One that waited out a restart was let in before that.
+  if (isSecondPass(ctx.update) || claimSuggestion(idIn(ctx))) return next();
+  await turnDown(ctx);
+};
+
+async function turnDown(ctx: Context): Promise<void> {
+  await ctx.answerCallbackQuery({ text: 'Suggestion expired or already used' });
+  try { await ctx.editMessageReplyMarkup({ reply_markup: undefined }); } catch { /* ignore */ }
+}
+
+export async function handleSuggestionTapCallback(ctx: Context): Promise<void> {
+  const id = idIn(ctx);
   const keyInfo = getSessionKeyFromCtx(ctx);
   if (!keyInfo) {
     await ctx.answerCallbackQuery({ text: 'Session not found' });
@@ -41,11 +56,8 @@ export async function handleSuggestionTapCallback(ctx: Context): Promise<void> {
   const journal = journalOfUpdate(ctx.update);
   const entry = await journal.step('suggestion', () => getSuggestion(id));
   dropSuggestion(id);
-  if (!entry) {
-    await ctx.answerCallbackQuery({ text: 'Suggestion expired or already used' });
-    try { await ctx.editMessageReplyMarkup({ reply_markup: undefined }); } catch { /* ignore */ }
-    return;
-  }
+  // Another tap on it got here first.
+  if (!entry) return turnDown(ctx);
 
   // A button tap can sometimes outlive the session it came from (bot
   // restarted between the response posting and the tap). Bail with a clear

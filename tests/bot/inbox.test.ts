@@ -6,7 +6,6 @@
 import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
-import type { Context } from 'grammy';
 import { claudeLog } from '../helpers/claude-log.js';
 import {
   CHAT,
@@ -17,6 +16,7 @@ import {
   INBOX,
   WAIT,
   answer,
+  askForSecret,
   callsTo,
   deliver,
   edit,
@@ -350,15 +350,6 @@ describe('a message that something was waiting for', () => {
     await posted;
     await pause(0);
     return fx.nextId + 1_000;
-  }
-
-  /** Claude waits for the user to send a secret. */
-  async function askForSecret(): Promise<void> {
-    const { requestSecret } = await import('../../src/claude/secret-request.js');
-    const ctx = { chat: { id: CHAT, type: 'private' }, api: now.bot.api } as unknown as Context;
-    void requestSecret(ctx, String(CHAT), { name: 'API_KEY', purpose: '', command: 'true', source: 'paste' });
-    await vi.waitFor(() => expect(textsSent()).toContainEqual(expect.stringMatching(/^🔐/)), WAIT);
-    await pause(20);
   }
 
   it('is dealt with once it has the answer, before Telegram has heard of it', async () => {
@@ -780,8 +771,13 @@ describe('a voice note that is being transcribed when the bot goes down', () => 
 });
 
 describe('a message sent while a secret is asked for', () => {
-  it('is never written down', async () => {
-    fx.secretAsked = true;
+  it('is never written down, also when it turns out to be for Claude', async () => {
+    // Only for those who look at it as it comes in: the request itself was called off by the time it got there.
+    vi.doMock('../../src/claude/secret-request.js', async (importOriginal) => ({
+      ...await importOriginal<typeof import('../../src/claude/secret-request.js')>(), mayBeSecret: () => true,
+    }));
+    onTestFinished(() => { vi.doUnmock('../../src/claude/secret-request.js'); });
+    await start();
     send('hunter2');
     await promptsAre('hunter2');
 
