@@ -16,8 +16,6 @@
  */
 
 import { Context } from 'grammy';
-import { isDuplicate, markProcessed } from '../../telegram/deduplication.js';
-import { isStaleMessage } from '../middleware/stale-filter.js';
 import { isClaudeCommand, nativeCommandIn, stripCommandBotMention } from '../../claude/command-parser.js';
 import { offerPendingBranchIfAny } from './branch.handler.js';
 import { offerCommandFix } from './command-fallback.js';
@@ -79,25 +77,8 @@ export async function deliverToClaudeCode(ctx: Context, text: string): Promise<v
  * typo of a bot command nor read as one.
  */
 async function deliver(ctx: Context, text: string, native: boolean): Promise<void> {
-  const keyInfo = getSessionKeyFromCtx(ctx);
-  const messageId = ctx.message?.message_id;
-  const messageDate = ctx.message?.date;
-
-  if (!keyInfo || !messageId || !messageDate) return;
-  const { sessionKey } = keyInfo;
-
-  // Filter stale messages (sent before bot started)
-  if (isStaleMessage(messageDate)) {
-    console.log(`[Message] Ignoring stale message ${messageId} from before bot start`);
-    return;
-  }
-
-  // Check for duplicate messages (Telegram retries)
-  if (isDuplicate(messageId)) {
-    console.log(`[Message] Ignoring duplicate message ${messageId}`);
-    return;
-  }
-  markProcessed(messageId);
+  const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
+  if (!sessionKey || !ctx.message) return;
 
   // An answer to one of the bot's ForceReply prompts goes to the flow that asked.
   const flow = repliedForceReplyFlow(ctx);

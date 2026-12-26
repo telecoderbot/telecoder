@@ -14,7 +14,8 @@
  * What "dealt with" means depends on what it is:
  *
  *  - A prompt, once its turn is over or it left the line for good: taken back,
- *    set aside (that store is its own), or handed to Claude mid-turn.
+ *    set aside (that store is its own), or handed to Claude mid-turn. If something
+ *    is to follow it, that takes over its place (`succeed`).
  *  - A bot command, when its handler starts. Running one twice can do harm, and
  *    /botrebuild would never stop, so a command cut off halfway stays cut off.
  *    The exceptions carry a prompt or a question of the user's (`cmd` in bot.ts).
@@ -61,7 +62,6 @@ import { ensureStateDir, getStateDir, readJsonFile, writeJsonFile } from '../uti
 import { getSessionKeyFromCtx, type SessionKey } from '../utils/session-key.js';
 import { resolveRole } from './access/group-access.js';
 import { isAddressedToBot } from './middleware/group-mention.middleware.js';
-import { isStaleMessage } from './middleware/stale-filter.js';
 
 /** How many update ids are remembered. A poll brings a hundred at most. */
 const SEEN_MAX = 300;
@@ -107,7 +107,7 @@ const itemSchema = z.object({
   sentOn: z.boolean().optional(),
   /** It was handed to Claude with the result of this tool call, and the log has yet to show that it got there. */
   handedOver: z.object({ log: z.string(), toolUseId: z.string() }).optional(),
-  /** What's to follow it once it's handled, as /refocus's task follows its compact. */
+  /** What's to follow it once it's handled, in its place in line, as /refocus's task follows its compact. */
   then: z.custom<Partial<Message>>(isRecord).optional(),
   /** The turn it became. */
   turn: turnSchema.optional(),
@@ -186,11 +186,16 @@ function hasContent(m: Message): boolean {
     || m.video_note || m.animation || m.sticker || m.location || m.contact || m.poll || m.venue);
 }
 
-function add(sessionKey: SessionKey, update: Update, state: ItemState = {}): InboxItem {
+function make(sessionKey: SessionKey, update: Update, state: ItemState): InboxItem {
   const item: InboxItem = { key: keyOf(sessionKey, update), sessionKey, update, ...state };
-  items.set(item.key, item);
   byUpdate.set(update, item);
   copies.set(item, structuredClone(update));
+  return item;
+}
+
+function add(sessionKey: SessionKey, update: Update, state: ItemState = {}): InboxItem {
+  const item = make(sessionKey, update, state);
+  items.set(item.key, item);
   return item;
 }
 
@@ -255,12 +260,28 @@ export function itemsIn(sessionKey: SessionKey): InboxItem[] {
 /**
  * Put in an update the bot sends through the chain itself. Whoever does that
  * settles it, once it's through. It takes the place of the item for the
- * same message, as when /steer sends its own text on.
+ * same message, as when a message that is waiting is asked as /btw instead.
  */
 export function keep(sessionKey: SessionKey, update: Update, state: ItemState = {}): InboxItem {
   const item = add(sessionKey, update, state);
   save();
   return item;
+}
+
+/**
+ * `item` has been handled, and `update` goes on in its place in line. In the file
+ * the one takes the place of the other, so a restart finds one of the two.
+ */
+export function succeed(item: InboxItem, update: Update, state: ItemState = {}): InboxItem {
+  const next = make(item.sessionKey, update, { ...state, inLine: true });
+  const kept = unwritten.get(item);
+  if (kept) unwritten.set(next, kept);
+  const inOrder = [...items.values()].map((one) => (one === item ? next : one));
+  items.clear();
+  for (const one of inOrder) items.set(one.key, one);
+  drop(item);
+  save();
+  return next;
 }
 
 /** Back in, for a message that left the line and then got its place in it back. It may have been edited meanwhile. */
@@ -313,6 +334,16 @@ export function noteEdited(item: InboxItem | undefined): void {
   if (!item || items.get(item.key) !== item) return;
   copies.set(item, structuredClone(item.update));
   save();
+}
+
+/**
+ * The item for a message that is still on its way to the line, such as one that is
+ * being gathered with others. Not for a command, whose handler may have read it.
+ */
+export function onItsWay(message: Message): InboxItem | undefined {
+  const sessionKey = getSessionKeyFromCtx({ chat: message.chat, message })?.sessionKey;
+  const item = sessionKey ? items.get(keyOf(sessionKey, { message } as Update)) : undefined;
+  return item && !item.inLine && !item.update.message?.text?.startsWith('/') ? item : undefined;
 }
 
 /** The messages gathered into this one, which leave with it. */
@@ -407,7 +438,7 @@ function isForBot(ctx: Context): boolean {
 /** The item for an update that has just come in, or null for one that isn't kept. */
 function arrived(ctx: Context): InboxItem | null {
   const { message } = ctx;
-  if (!message || !hasContent(message) || isStaleMessage(message.date)) return null;
+  if (!message || !hasContent(message)) return null;
   const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
   if (!sessionKey) return null;
   const item = add(sessionKey, ctx.update);

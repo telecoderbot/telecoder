@@ -68,12 +68,10 @@ describe('no Groq key', () => {
   // Declining voice in `telecoder init` is the common case. A voice note then
   // used to get a "Transcribing..." ack and a raw "GROQ_API_KEY not configured"
   // error; now it gets the way to turn transcription on, before any download.
-  // Each note needs its own message id: the dedup filter remembers them.
-  let nextMessageId = 100;
   function voiceNote() {
     return chatCtx({
       message: {
-        message_id: nextMessageId++,
+        message_id: 100,
         date: Math.floor(Date.now() / 1000),
         voice: { file_id: 'voice-2', file_size: 1000, duration: 3 },
       },

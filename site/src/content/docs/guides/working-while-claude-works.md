@@ -193,9 +193,9 @@ Editing a waiting message changes what gets sent.
 
 A restart of the bot doesn't lose what's waiting, and neither does a crash. The turn they
 wait for goes on, if [Claude Code keeps running through it](multiple-bots.md), and then the
-messages go to Claude in the order you sent them, ahead of anything new. If the bot was gone
-for more than an hour, or kept crashing, it asks about each one first, with **📤 Send** and
-**🗑 Drop**.
+messages go to Claude in the order you sent them, followed by what you sent while the bot was
+away. When that was more than an hour ago, or the bot kept crashing, it asks about each one
+first, with **📤 Send** and **🗑 Drop**.
 
 ## Stopping
 

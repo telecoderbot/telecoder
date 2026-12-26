@@ -16,7 +16,7 @@ vi.mock('../../src/utils/admins.js', async (importOriginal) => ({
 }));
 vi.mock('../../src/bot/middleware/queued-messages.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/bot/middleware/queued-messages.js')>()),
-  replayInPlace: vi.fn(async () => true),
+  replayInPlace: vi.fn(async () => {}),
 }));
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'telecoder-collect-'));

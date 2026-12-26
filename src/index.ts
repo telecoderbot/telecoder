@@ -20,7 +20,6 @@ import { resumeThreadsSetup } from './telegram/threads-setup.js';
 import { armReminders, leaveWaiting, resendWaiting } from './bot/middleware/queued-messages.js';
 import { config, BOT_ID, RENAMED_SETTINGS } from './config.js';
 import { preventSleep, allowSleep } from './utils/caffeinate.js';
-import { stopCleanup } from './telegram/deduplication.js';
 import { sessionHistory } from './claude/session-history.js';
 import { listAdmitted } from './utils/user-roster.js';
 import { findOrphanedApprovers, getApproverIds } from './utils/admins.js';
@@ -140,7 +139,6 @@ async function main() {
     console.log('\n👋 Shutting down...');
     clearInterval(heartbeatTimer);
     allowSleep();
-    stopCleanup();
     // Don't let a stuck runner.stop() (e.g. a getUpdates call that never
     // settles) hold the exit open — the launcher is waiting on it to restart us.
     const exitWatchdog = setTimeout(() => {

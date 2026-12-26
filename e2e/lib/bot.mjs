@@ -180,15 +180,18 @@ export async function startBot({ logPath, model = 'claude-haiku-5-5', extraEnv =
     await new Promise((r) => setTimeout(r, 300));
   }
 
+  /** Stop it, and everything it runs. `startAgain` brings it back. */
+  const goAway = async () => {
+    if (exited) return;
+    // The launcher asks its workers to stop and ends them itself after 5 s.
+    child.kill('SIGTERM');
+    for (let i = 0; i < 50 && !exited; i++) await new Promise((r) => setTimeout(r, 200));
+    if (!exited) child.kill('SIGKILL');
+    killStragglers();
+  };
   const stop = async () => {
-    if (!exited) {
-      // The launcher asks its workers to stop and ends them itself after 5 s.
-      child.kill('SIGTERM');
-      for (let i = 0; i < 50 && !exited; i++) await new Promise((r) => setTimeout(r, 200));
-      if (!exited) child.kill('SIGKILL');
-      killStragglers();
-      out.end();
-    }
+    await goAway();
+    out.end();
     // After the launcher is gone, which would otherwise take it as an edit.
     rmSync(INSTANCES, { force: true });
   };
@@ -210,7 +213,7 @@ export async function startBot({ logPath, model = 'claude-haiku-5-5', extraEnv =
     await waitForLog(gone, 'crash', { n });
   };
   return {
-    stop, logPath, logText: () => text, waitForLog, crash, exited: () => exited,
+    stop, logPath, logText: () => text, waitForLog, crash, goAway, exited: () => exited,
     /** Start it again once it has exited, as pm2 or systemd would. */
     startAgain: launch,
     /** Let the launcher run this bot too (one a scenario made). */

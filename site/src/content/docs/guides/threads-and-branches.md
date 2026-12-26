@@ -123,7 +123,8 @@ chat: it compacts the conversation around the task, then starts on it. That diff
 plain `/compact` followed by the task, because the summary is written for that task, so it keeps
 what the task needs and drops the rest. The task can be a short reply to the last message,
 like `/refocus yes, make it` after Claude asked whether to: the summary keeps that question,
-so the reply still makes sense. `/spinoff` does the same.
+so the reply still makes sense. `/spinoff` does the same. What you send while the
+conversation is being compacted goes to Claude after the task.
 
 ## The tree
 

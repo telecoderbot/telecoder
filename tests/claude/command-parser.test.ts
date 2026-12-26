@@ -202,13 +202,13 @@ describe('bot command registry', () => {
     // /compact is registered so grammY routes it (and /compact@BotName) into
     // the message pipeline, which hands it to Claude Code unchanged. Reporting
     // it as shadowed would be backwards.
-    registerBotCommandName('compact', true);
+    registerBotCommandName('compact', { forwardsToAgent: true });
     expect(getBotCommandNames().has('compact')).toBe(false);
   });
 
   it('does not let an earlier plain registration keep a forwarder shadowed', () => {
     registerBotCommandName('handoff');
-    registerBotCommandName('handoff', true);
+    registerBotCommandName('handoff', { forwardsToAgent: true });
     expect(getBotCommandNames().has('handoff')).toBe(false);
   });
 });

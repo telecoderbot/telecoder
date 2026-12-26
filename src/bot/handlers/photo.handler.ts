@@ -3,8 +3,6 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { config } from '../../config.js';
 import { sessionManager } from '../../claude/session-manager.js';
-import { isDuplicate, markProcessed } from '../../telegram/deduplication.js';
-import { isStaleMessage } from '../middleware/stale-filter.js';
 import { startTurn } from '../turns.js';
 import { downloadFileSecure, getTelegramFileUrl } from '../../utils/download.js';
 import { telegramProxyUrl } from '../../telegram/client-options.js';
@@ -152,22 +150,10 @@ export async function saveDocument(
 
 export async function handlePhoto(ctx: Context): Promise<void> {
   const keyInfo = getSessionKeyFromCtx(ctx);
-  const messageId = ctx.message?.message_id;
-  const messageDate = ctx.message?.date;
   const photos = ctx.message?.photo;
 
-  if (!keyInfo || !messageId || !messageDate || !photos || photos.length === 0) return;
+  if (!keyInfo || !photos || photos.length === 0) return;
   const { sessionKey } = keyInfo;
-
-  if (isStaleMessage(messageDate)) {
-    console.log(`[Photo] Ignoring stale photo message ${messageId}`);
-    return;
-  }
-  if (isDuplicate(messageId)) {
-    console.log(`[Photo] Ignoring duplicate photo message ${messageId}`);
-    return;
-  }
-  markProcessed(messageId);
 
   const session = await requireSession(ctx, sessionKey);
   if (!session) return;
@@ -203,22 +189,10 @@ export async function handlePhoto(ctx: Context): Promise<void> {
  */
 export async function handleTextDocument(ctx: Context): Promise<void> {
   const keyInfo = getSessionKeyFromCtx(ctx);
-  const messageId = ctx.message?.message_id;
-  const messageDate = ctx.message?.date;
   const document = ctx.message?.document;
 
-  if (!keyInfo || !messageId || !messageDate || !document) return;
+  if (!keyInfo || !document) return;
   const { sessionKey } = keyInfo;
-
-  if (isStaleMessage(messageDate)) {
-    console.log(`[Doc] Ignoring stale document ${messageId}`);
-    return;
-  }
-  if (isDuplicate(messageId)) {
-    console.log(`[Doc] Ignoring duplicate document ${messageId}`);
-    return;
-  }
-  markProcessed(messageId);
 
   const session = await requireSession(ctx, sessionKey);
   if (!session) return;
@@ -255,27 +229,15 @@ export async function handleTextDocument(ctx: Context): Promise<void> {
 
 export async function handleImageDocument(ctx: Context): Promise<void> {
   const keyInfo = getSessionKeyFromCtx(ctx);
-  const messageId = ctx.message?.message_id;
-  const messageDate = ctx.message?.date;
   const document = ctx.message?.document;
 
-  if (!keyInfo || !messageId || !messageDate || !document) return;
+  if (!keyInfo || !document) return;
   const { sessionKey } = keyInfo;
 
   // Only handle image documents
   if (!document.mime_type || !document.mime_type.startsWith('image/')) {
     return;
   }
-
-  if (isStaleMessage(messageDate)) {
-    console.log(`[ImageDoc] Ignoring stale document ${messageId}`);
-    return;
-  }
-  if (isDuplicate(messageId)) {
-    console.log(`[ImageDoc] Ignoring duplicate document ${messageId}`);
-    return;
-  }
-  markProcessed(messageId);
 
   const session = await requireSession(ctx, sessionKey);
   if (!session) return;

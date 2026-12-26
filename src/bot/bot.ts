@@ -391,13 +391,14 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // A command a restart cuts off isn't run again, as a message is: twice can do
   // harm, and /botrebuild would never stop. `carriesPrompt` is for one that only
   // sends its text on to Claude, or asks it, which would lose that text instead.
+  // `isPrompt` is for one that also waits its turn, and does so as a prompt would.
   const cmd = (
     name: string,
     handler: Parameters<typeof bot.command>[1],
-    opts?: { forwardsToAgent?: boolean; carriesPrompt?: boolean },
+    opts?: { forwardsToAgent?: boolean; carriesPrompt?: boolean; isPrompt?: boolean },
   ): void => {
-    registerBotCommandName(name, opts?.forwardsToAgent);
-    if (opts?.forwardsToAgent || opts?.carriesPrompt) bot.command(name, handler);
+    registerBotCommandName(name, opts);
+    if (opts?.forwardsToAgent || opts?.carriesPrompt || opts?.isPrompt) bot.command(name, handler);
     else bot.command(name, takenOn, handler);
   };
 
@@ -435,9 +436,6 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   cmd('later', withRunningNote(handleLater));
   // Stops the turn and sends a message in its place, so it can't wait behind that turn.
   cmd('steer', handleSteer, { carriesPrompt: true });
-  // Compacts around a task, then sends it. It only rewrites itself, and what it
-  // sends waits behind the turn like any message, so it needn't wait in here.
-  cmd('refocus', handleRefocus, { carriesPrompt: true });
   // Starts collecting messages to send as one, and its Send and Discard
   // buttons. Neither touches the session: what Send puts through waits its turn.
   cmd('collect', handleCollect);
@@ -592,6 +590,8 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // text handler) makes dispatch explicit and lets grammY match the group-chat
   // `/compact@BotName` form.
   cmd('compact', handleMessage, { forwardsToAgent: true });
+  // A /compact around a task, which goes in right behind it.
+  cmd('refocus', handleRefocus, { isPrompt: true });
   // /context is Claude Code's own, routed the same way: the chat's claude
   // reports what fills its context window, MCP tools and skills included,
   // and the reply is the markdown copy of that report it logs (see

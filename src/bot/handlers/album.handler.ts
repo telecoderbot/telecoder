@@ -1,8 +1,6 @@
 import { Context } from 'grammy';
 import type { Message } from 'grammy/types';
 import { config } from '../../config.js';
-import { isDuplicate, markProcessed } from '../../telegram/deduplication.js';
-import { isStaleMessage } from '../middleware/stale-filter.js';
 import { albumParts } from '../middleware/album-collector.js';
 import { startTurn } from '../turns.js';
 import { sanitizeError } from '../../utils/sanitize.js';
@@ -109,16 +107,7 @@ export async function handleAlbum(ctx: Context): Promise<void> {
   if (!keyInfo || !message || !others) return;
   const { sessionKey } = keyInfo;
 
-  if (isStaleMessage(message.date)) {
-    console.log(`[Album] Ignoring stale album ${message.message_id}`);
-    return;
-  }
-  if (isDuplicate(message.message_id)) {
-    console.log(`[Album] Ignoring duplicate album ${message.message_id}`);
-    return;
-  }
   const parts = [message, ...others].sort((a, b) => a.message_id - b.message_id);
-  for (const part of parts) markProcessed(part.message_id);
 
   const session = await requireSession(ctx, sessionKey);
   if (!session) return;

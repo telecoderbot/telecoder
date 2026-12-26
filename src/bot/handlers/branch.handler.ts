@@ -1052,10 +1052,8 @@ export async function handleSpinoffCommand(ctx: Context): Promise<void> {
     console.warn('[Spinoff] Could not confirm:', sanitizeError(err));
   }
 
-  // The compact and then the task, each as if typed in the new thread. Their
-  // own ids, or the message handler would take the second for a retry of the
-  // first: the /spinoff's for the compact (the handler never saw it), the You
-  // line's for the task, or the thread's own when that line didn't go up.
+  // The compact and then the task, each as if typed in the new thread. The task
+  // under the You line, or the thread's first message when that line didn't go up.
   const compact = `/compact ${spinoffCompactFocus(task)}`;
   const taskEntities = (message.entities ?? [])
     .filter((e) => e.offset >= argStart && e.type !== 'bot_command')

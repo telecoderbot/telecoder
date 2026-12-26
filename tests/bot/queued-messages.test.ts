@@ -14,7 +14,6 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { Bot, GrammyError, type Context } from 'grammy';
-import { sequentialize } from '@grammyjs/runner';
 
 const fx = vi.hoisted(() => ({
   calls: [] as { method: string; payload: Record<string, unknown> }[],
@@ -64,7 +63,9 @@ const {
   forgetParkedMessages,
   armReminders,
   setBranchOpener,
+  waitInLine,
 } = await import('../../src/bot/middleware/queued-messages.js');
+const { forgetInbox, keepUntilHandled } = await import('../../src/bot/inbox.js');
 const { queueRequest, setAbortController, isProcessing } = await import('../../src/claude/request-queue.js');
 const { handleCancel } = await import('../../src/bot/handlers/command.handler.js');
 const { handleRefocus, refocusCompactFocus } = await import('../../src/bot/handlers/refocus.handler.js');
@@ -156,20 +157,19 @@ function makeBot(): Bot {
   });
 
   // The same order as createBot in src/bot/bot.ts.
+  b.use(keepUntilHandled);
   b.command('cancel', handleCancel);
   b.command('later', handleLater);
   b.command('steer', handleSteer);
-  b.command('refocus', handleRefocus);
   b.command('btw', (ctx) => { btwAsked.push(ctx.match); });
   b.callbackQuery(/^queued:/, handleQueuedCallback);
   b.on('edited_message', handleEditedMessage);
   initParkedMessages(b);
-  b.use(trackQueuedMessage);
-  // Per thread, as in src/bot/bot.ts, so a branch's thread doesn't wait behind this one.
-  b.use(sequentialize((ctx: Context) => (ctx.chat ? `${ctx.chat.id}:${ctx.message?.message_thread_id ?? ''}` : undefined)));
-  b.use(holdQueuedMessage);
+  b.use(trackQueuedMessage, waitInLine, holdQueuedMessage);
   registerBotCommandName('clear');
   b.command('clear', () => { commandsRun.push('/clear'); });
+  registerBotCommandName('refocus', { isPrompt: true });
+  b.command('refocus', handleRefocus);
   b.on('message:text', async (ctx) => {
     const { text } = ctx.message;
     if (text === 'slow') await slowGate;
@@ -282,6 +282,7 @@ afterEach(async () => {
   setBranchOpener(undefined);
   await drain();
   forgetParkedMessages();
+  forgetInbox();
   fs.rmSync(PARKED_FILE, { force: true });
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -382,13 +383,43 @@ describe('a message sent during a turn', () => {
     expect(acksFor(second)).toHaveLength(1);
   });
 
-  it("doesn't ack a message from before the bot started, which the handlers ignore", async () => {
-    send('first');
-    await advance();
-    const stale = send('stale', { date: 1_000 });
+});
+
+describe('a message sent while there was no bot', () => {
+  const LEFT_OVER = '🔔 I was gone for a while, and this was waiting for Claude. Still want to send it?\n'
+    + '✏️ Edit your message above to change what goes out.';
+  const sentAgo = (ms: number) => ({ date: Math.floor((Date.now() - ms) / 1000) });
+  const HOUR = 60 * 60_000;
+
+  it('goes to Claude when the bot is back', async () => {
+    send('sent during the restart', sentAgo(5 * 60_000));
     await advance();
 
-    expect(acksFor(stale)).toEqual([]);
+    expect(started).toEqual(['sent during the restart']);
+  });
+
+  it("is asked about once Claude is free when that was long ago, and doesn't hold up the rest", async () => {
+    const old = send('sent hours ago', sentAgo(3 * HOUR));
+    send('sent just now');
+    await advance();
+    expect(started).toEqual(['sent just now']);
+    expect(acksFor(old)).toEqual([]);
+
+    turns.get('sent just now')!.release();
+    await advance(2 * WAIT_MS);
+    expect(started).toEqual(['sent just now']);
+    expect(acksFor(old).map((c) => c.payload.text)).toEqual([LEFT_OVER]);
+
+    await tapButton(`queued:send:${old}`);
+    await advance();
+    expect(started).toEqual(['sent just now', 'sent hours ago']);
+  });
+
+  it('runs a bot command however old it is', async () => {
+    send('/clear', sentAgo(3 * HOUR));
+    await advance();
+
+    expect(commandsRun).toEqual(['/clear']);
   });
 });
 
@@ -1527,6 +1558,26 @@ describe('sending a message in place of the turn', () => {
       expect(edits()).toEqual(['🛑 Cancelled before it reached Claude.']);
     });
 
+    it('leaves what was sent right behind it in line behind it', async () => {
+      holdOnAbort = true;
+      send('first');
+      await advance();
+
+      // In one go, as after a restart of the bot.
+      send('/steer second');
+      send('third');
+      await advance();
+      turns.get('first')!.release();
+      await advance();
+      expect(started).toEqual(['first', 'second']);
+
+      turns.get('second')!.release();
+      await advance();
+      expect(started).toEqual(['first', 'second', 'third']);
+      expect(aborts).toBe(1);
+      expect(edits()).toEqual([]);
+    });
+
     it('says what it is doing while the turn winds down, with only Take back', async () => {
       holdOnAbort = true;
       send('first');
@@ -1603,28 +1654,64 @@ describe('/refocus', () => {
     expect(started).toEqual([compact('write the migration'), 'write the migration']);
   });
 
-  it('waits behind a running turn like any message, with the ack on its notice', async () => {
+  it('waits behind a running turn like any message, and says what it does when its turn has come', async () => {
     send('first');
     await advance();
 
-    send('/refocus write the migration');
+    const id = send('/refocus write the migration');
     await advance();
     expect(started).toEqual(['first']);
-    // The notice is the first message the bot sent, and lends the compact its id.
-    expect(acksFor(5000).map((c) => c.payload.text)).toEqual(['⏳ Queued behind the running turn.']);
+    expect(acksFor(id).map((c) => c.payload.text)).toEqual(['⏳ Queued behind the running turn.']);
 
     turns.get('first')!.release();
     await advance();
+    expect(acksFor(id).map((c) => c.payload.text)).toEqual(['⏳ Queued behind the running turn.', NOTICE]);
     expect(started).toEqual(['first', compact('write the migration')]);
   });
 
-  it('sends no task after the compact was taken back', async () => {
-    send('first');
+  it('puts the task ahead of whatever was sent while the conversation was compacted', async () => {
+    let openGate!: () => void;
+    fx.sendGate = new Promise<void>((resolve) => { openGate = resolve; });
+    send('/refocus write the migration');
+    await advance(10);
+    send('sent while the notice went up');
     await advance();
+    openGate();
+    await advance();
+    send('sent during the compact');
+    await advance();
+    expect(started).toEqual([compact('write the migration')]);
+
+    turns.get(compact('write the migration'))!.release();
+    await advance();
+    expect(started).toEqual([compact('write the migration'), 'write the migration']);
+
+    await drain();
+    expect(started.slice(2)).toEqual(['sent while the notice went up', 'sent during the compact']);
+  });
+
+  it('hands Claude the task before what was sent after it, also when Claude is still on a turn of its own', async () => {
     send('/refocus write the migration');
     await advance();
+    send('and then this');
+    await advance();
+    // A background task reports back right behind the compact, so the task has to wait.
+    fx.pty.isSessionGenerating = () => true;
+    turns.get(compact('write the migration'))!.release();
+    await advance();
+    expect(started).toEqual([compact('write the migration')]);
 
-    await tapTakeBack(5000);
+    const answer = midTurnHookAnswer(String(CHAT), SENDER, { tool_name: 'Bash' });
+    expect(answer?.hookSpecificOutput.additionalContext).toBe(midTurnNote(['write the migration', 'and then this']));
+  });
+
+  it('sends nothing after it was taken back', async () => {
+    send('first');
+    await advance();
+    const id = send('/refocus write the migration');
+    await advance();
+
+    await tapTakeBack(id);
     turns.get('first')!.release();
     await drain();
 
@@ -1644,23 +1731,25 @@ describe('/refocus', () => {
   });
 
   describe('waiting behind a turn', () => {
-    /** A turn running, and /refocus behind it. Its notice is 5000, the compact's ack 5001. */
-    async function queuedBehindFirst(): Promise<void> {
+    /** A turn running, and /refocus behind it, whose ack is 5000. */
+    async function queuedBehindFirst(): Promise<number> {
       send('first');
       await advance();
-      send('/refocus write the migration');
+      const id = send('/refocus write the migration');
       await advance();
-      expect(acksFor(5000)).toHaveLength(1);
+      expect(acksFor(id)).toHaveLength(1);
+      return id;
     }
 
-    /** queuedBehindFirst, with the compact set aside and the question up. */
-    async function setAsideAndAsked(): Promise<void> {
-      await queuedBehindFirst();
-      await tapButton('queued:park:5000', { ackId: 5001 });
+    /** queuedBehindFirst, with the /refocus set aside and the question up. */
+    async function setAsideAndAsked(): Promise<number> {
+      const id = await queuedBehindFirst();
+      await tapButton(`queued:park:${id}`, { ackId: 5000 });
       turns.get('first')!.release();
       await advance();
-      expect(remindersFor(5000)).toHaveLength(1);
+      expect(remindersFor(id)).toHaveLength(1);
       expect(started).toEqual(['first']);
+      return id;
     }
 
     async function compactThenTask(): Promise<void> {
@@ -1670,60 +1759,60 @@ describe('/refocus', () => {
       expect(started).toEqual(['first', compact('write the migration'), 'write the migration']);
     }
 
-    it('still sends the task after an Interrupt & send, whose stop is for the compact', async () => {
-      await queuedBehindFirst();
+    it('goes in place of the turn after an Interrupt & send, with the task behind it', async () => {
+      const id = await queuedBehindFirst();
 
-      await tapButton('queued:steer:5000', { ackId: 5001 });
+      await tapButton(`queued:steer:${id}`, { ackId: 5000 });
       await advance();
 
       expect(turns.get('first')!.cancelled).toBe(true);
       await compactThenTask();
     });
 
-    it('takes the task along when the compact is set aside, and sends it after a Send', async () => {
-      await setAsideAndAsked();
+    it('compacts and sends the task on a Send, when it was set aside', async () => {
+      const id = await setAsideAndAsked();
 
-      await tapButton('queued:send:5000');
+      await tapButton(`queued:send:${id}`);
       await advance();
 
       await compactThenTask();
     });
 
-    it('sends the task after a compact set aside goes in place of the turn', async () => {
-      await queuedBehindFirst();
-      await tapButton('queued:park:5000', { ackId: 5001 });
+    it('goes in place of the turn from being set aside, too', async () => {
+      const id = await queuedBehindFirst();
+      await tapButton(`queued:park:${id}`, { ackId: 5000 });
       await advance();
 
-      await tapButton('queued:steer:5000', { ackId: 5001 });
+      await tapButton(`queued:steer:${id}`, { ackId: 5000 });
       await advance();
 
       expect(turns.get('first')!.cancelled).toBe(true);
       await compactThenTask();
     });
 
-    it('keeps the task of a compact set aside across a restart', async () => {
-      await setAsideAndAsked();
+    it('stays set aside across a restart', async () => {
+      const id = await setAsideAndAsked();
       forgetParkedMessages();
       initParkedMessages(bot);
 
-      await tapButton('queued:send:5000');
+      await tapButton(`queued:send:${id}`);
       await advance();
 
       await compactThenTask();
     });
 
-    it('sends no task when the compact set aside is dropped', async () => {
-      await setAsideAndAsked();
+    it('sends nothing when it was set aside and then dropped', async () => {
+      const id = await setAsideAndAsked();
 
-      await tapButton('queued:drop:5000');
+      await tapButton(`queued:drop:${id}`);
       await drain();
 
       expect(started).toEqual(['first']);
     });
 
-    it('sends no task when the compact set aside is sent and then cancelled', async () => {
-      await setAsideAndAsked();
-      await tapButton('queued:send:5000');
+    it('sends no task when it was set aside, sent, and its compact cancelled', async () => {
+      const id = await setAsideAndAsked();
+      await tapButton(`queued:send:${id}`);
       await advance();
 
       send('/cancel');

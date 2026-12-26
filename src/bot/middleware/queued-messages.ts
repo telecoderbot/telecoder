@@ -47,10 +47,10 @@
  * A message can also go in place of the turn. "Interrupt & send" stops the turn
  * the way /cancel does, minus this message, which goes to Claude once the turn
  * has stopped. `/steer <text>` does the same for a message typed knowing that:
- * it takes the command off and sends what's left through the chain again, after
- * the stop, so it waits for the turn's end like any other message. Either way
- * Claude still has the stopped prompt and whatever it did before the stop, so
- * the new message reads as a correction to it.
+ * the command comes off, and what's left takes its place in line and stops the
+ * turn from there, so what is sent after it stays behind it. Either way Claude
+ * still has the stopped prompt and whatever it did before the stop, so the new
+ * message reads as a correction to it.
  *
  * `/later <text>` sets an idea aside without typing it at Claude first. It's the
  * only way in while nothing is running, when any message would start a turn, and
@@ -64,7 +64,7 @@
  * & send" while a turn runs, which it then goes in place of, and "Send now" while
  * nothing does, since then sending it is all there is to do. One set aside from a
  * place in line it still holds takes that place back, as if the button had been
- * tapped on its ack. Otherwise it goes through the chain again as /steer sends one.
+ * tapped on its ack. Otherwise it goes through the chain again, as Send sends one.
  *
  * A question left unanswered while the conversation moves on would scroll out of
  * sight, so once another turn has run it's taken down and asked again below the
@@ -77,6 +77,10 @@
  * The first goes through the chain again as a /btw. What opens the thread lives
  * with the handlers, which hand it in through `setBranchOpener`, so this file
  * doesn't pull in the agent.
+ *
+ * A message can stand for two: /refocus is a compact and then its task. The second
+ * goes in the place in line that the first held (`follow`), so ahead of whatever
+ * was sent meanwhile.
  *
  * And a message doesn't always wait for the turn's end. In a terminal one
  * typed while Claude works reaches it when the tool it is running finishes,
@@ -93,7 +97,8 @@
  * chain again before anything new comes in (`resendWaiting`): each message takes
  * its place in line, and its ack carries on being its ack. A message that waited
  * out more than a restart, or that every new bot crashes on, isn't sent
- * unasked: it's set aside, with a question saying so. One that had become a turn
+ * unasked: it's set aside, with a question saying so. Nor is one that was sent
+ * while there was no bot, when that is long ago by now. One that had become a turn
  * takes its place at the front of the line, without passing through here
  * (startup/carry-on-turns.ts).
  */
@@ -104,7 +109,7 @@ import { GrammyError, type Api, type Bot, type Context, type MiddlewareFn } from
 import type { Message, Update } from 'grammy/types';
 import { z } from 'zod';
 import { BOT_ID, config } from '../../config.js';
-import { getBotCommandNames } from '../../claude/command-parser.js';
+import { isForClaude } from '../../claude/command-parser.js';
 import { finish } from '../../claude/journal.js';
 import { hasSelfStartedTurn, whenRepliesSent } from '../../claude/monitor-relay.js';
 import { cancelRequest, clearQueue, isProcessing } from '../../claude/request-queue.js';
@@ -121,6 +126,7 @@ import {
   closeInbox,
   countTry,
   downForMs,
+  itemOf,
   itemsIn,
   joinedLine,
   journalOfTurn,
@@ -128,8 +134,10 @@ import {
   keep,
   noteEdited,
   noteOn,
+  onItsWay,
   putBack,
   settle,
+  succeed,
   waitingItems,
   whenInLine,
   type InboxItem,
@@ -138,8 +146,7 @@ import { sanitizeError } from '../../utils/sanitize.js';
 import { forceReplyFlow } from '../../telegram/force-reply-tracker.js';
 import { getSessionKeyFromCtx, parseSessionKey, type SessionKey } from '../../utils/session-key.js';
 import { stripBotMention } from './group-mention.middleware.js';
-import { markSecondPass } from './second-pass.js';
-import { isStaleMessage } from './stale-filter.js';
+import { isSecondPass, markSecondPass } from './second-pass.js';
 import { wasSplit } from './text-collector.js';
 
 /**
@@ -167,8 +174,9 @@ const REMIND_POLL_MS = 1_000;
 
 /**
  * How long the bot can have been gone for what was waiting to go out by itself
- * when it's back. A restart takes seconds, and a crash is retried within minutes.
- * After that whoever sent it may have moved on, or done it some other way.
+ * when it's back, or a message have been on its way here. A restart takes seconds,
+ * and a crash is retried within minutes. After that whoever sent it may have moved
+ * on, or done it some other way.
  */
 const LEFT_OVER_AFTER_MS = 60 * 60_000;
 /** How many bots may crash with a message on hand before the next one asks about it. */
@@ -193,7 +201,7 @@ const NO_LONGER_WAITING = '⌛ No longer waiting. If Claude never answered it, s
 const PARKED = "🔔 Set aside. I'll ask when Claude is done.";
 const PARKED_AFTER_NEXT_TURN = "🔔 Set aside. I'll ask after Claude's next turn.";
 const REMINDER = '🔔 You set this aside. Still want to send it?\n✏️ Edit your message above to change what goes out.';
-const LEFT_OVER = '🔔 This was waiting for Claude when I went down, and I was gone for a while. Still want to send it?\n'
+const LEFT_OVER = '🔔 I was gone for a while, and this was waiting for Claude. Still want to send it?\n'
   + '✏️ Edit your message above to change what goes out.';
 const CRASHED_ON = "🔔 This was waiting for Claude, and I've crashed a few times since. Still want to send it?\n"
   + '✏️ Edit your message above to change what goes out.';
@@ -249,8 +257,11 @@ interface QueuedMessage {
   ack: Promise<number | undefined> | null;
 }
 
-/** From arrival until the message is let through or dropped, keyed by entryKey. */
+/** From arrival until the message is let through or dropped, keyed by entryKey, in the order of the line. */
 const queued = new Map<string, QueuedMessage>();
+
+/** Updates that go in the place in line of the message before them, which still holds it. */
+const inPlace = new WeakSet<Update>();
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
@@ -273,9 +284,9 @@ const parkedMessageSchema = z.object({
   awaitsTurn: z.boolean().optional(),
   /** A turn has run since the question went up, so it's to be asked again below the new reply. */
   repost: z.boolean().optional(),
-  /** What's to follow it once it's handled, as /refocus's task follows its compact. See replayInPlace. */
+  /** What's to follow it once it's handled, as /spinoff's task follows its compact. See replayIntoThread. */
   then: z.custom<Partial<Message>>(isRecord).optional(),
-  /** It was still waiting when the bot went down, and why the next one asks about it rather than sending it. */
+  /** The bot was gone while it was on its way to Claude, and why the next one asks about it rather than sending it. */
   leftOver: z.enum(['gone-long', 'crashed']).optional(),
 });
 
@@ -319,12 +330,13 @@ function entryKey(chatId: number, messageId: number): string {
 /**
  * Whether a message would go to Claude, or null for one with nothing to take
  * back: a video gets told it isn't supported, a sticker gets nothing. A slash
- * command the bot doesn't handle is typed at Claude, so it counts as a message.
+ * command the bot doesn't handle is typed at Claude, so it counts as a message,
+ * and so does one of the bot's that stands for a prompt, such as /refocus.
  */
 function boundForClaude(msg: Message): boolean | null {
   if (msg.text !== undefined) {
     const command = msg.text.match(/^\/(\w+)/)?.[1];
-    return command === undefined || !getBotCommandNames().has(command);
+    return command === undefined || isForClaude(command);
   }
   return msg.voice || msg.photo || msg.document ? true : null;
 }
@@ -393,13 +405,12 @@ function stopAckTimer(entry: QueuedMessage): void {
 function noteArrival(ctx: Context, item: InboxItem | undefined): QueuedMessage | null {
   const msg = ctx.message;
   const keyInfo = getSessionKeyFromCtx(ctx);
-  if (!msg || !keyInfo || isStaleMessage(msg.date)) return null;
+  if (!msg || !keyInfo) return null;
 
   const forClaude = boundForClaude(msg);
   if (forClaude === null) return null;
 
-  // Telegram redelivering one that's already waiting. Its copy passes through
-  // to the handlers, which have their own duplicate check.
+  // Asked in a branch, and here before the original has left the line.
   const key = entryKey(keyInfo.chatId, msg.message_id);
   if (queued.has(key)) return null;
 
@@ -435,7 +446,13 @@ function noteArrival(ctx: Context, item: InboxItem | undefined): QueuedMessage |
       entry.ack = postAck(api, entry);
     }, ACK_DELAY_MS);
   }
+  // One that goes in the place of the message before it goes ahead of what waits behind that.
+  const behind = inPlace.has(ctx.update) ? [...queued] : [];
   queued.set(key, entry);
+  for (const [at, one] of behind) {
+    queued.delete(at);
+    queued.set(at, one);
+  }
   inFlight.set(entry.sessionKey, (inFlight.get(entry.sessionKey) ?? 0) + 1);
   if (entry.handedOver) void followHandOver(entry);
   if (entry.diverting) void askInBranch(ctx, entry);
@@ -516,9 +533,6 @@ export function takeBackAllQueued(api: Api, sessionKey: SessionKey, kept?: Queue
   return count;
 }
 
-/** Replays under way, by entry key, and whether each was dropped on the way. */
-const watchedReplays = new Map<string, boolean>();
-
 /**
  * What /cancel does to a session: drop what's waiting, withdraw a request for a
  * secret, stop taking messages as answers to a question, and stop the turn,
@@ -527,10 +541,12 @@ const watchedReplays = new Map<string, boolean>();
  */
 export async function stopTurn(api: Api, sessionKey: SessionKey, kept?: QueuedMessage):
   Promise<{ stopped: boolean; dropped: number }> {
-  // What was to follow a message isn't wanted either (see replayInPlace), except
+  // What was to follow a message isn't wanted either (see `follow`), except
   // behind the one that stays: its own follow-up goes with it.
   for (const item of itemsIn(sessionKey)) {
-    if (item.then && item !== kept?.item) noteOn(item, { then: undefined });
+    if (!item.then || item === kept?.item) continue;
+    noteOn(item, { then: undefined });
+    console.log(`[Queued] Not following ${item.key}: the session was stopped`);
   }
   // First, because the turn ending is what would let them through.
   const takenBack = takeBackAllQueued(api, sessionKey, kept);
@@ -842,37 +858,28 @@ export async function handleLater(ctx: Context): Promise<void> {
 }
 
 /**
- * `/steer <text>`: stop the running turn and send `<text>` in its place. The stop
- * comes first, so the message isn't dropped along with what was waiting, and it
- * then waits for the turn to end like any other. With nothing running it's just
- * a message: stopping nothing would still end background work a turn left going.
- * Registered ahead of sequentialize, or it would wait behind the turn it stops.
+ * `/steer <text>`: stop the running turn and send `<text>` in its place. The rest
+ * is up to the line: the text joins it as any message would, and the turn is
+ * stopped from there (trackQueuedMessage). With nothing running it's just a
+ * message: stopping nothing would still end background work a turn left going.
  */
-export async function handleSteer(ctx: Context): Promise<void> {
+export const handleSteer: MiddlewareFn<Context> = async (ctx, next) => {
   const msg = ctx.message;
   const keyInfo = getSessionKeyFromCtx(ctx);
-  if (!msg || typeof msg.text !== 'string' || !keyInfo || !botRef) return;
+  if (!msg || typeof msg.text !== 'string' || !keyInfo) return;
   if (!msg.text.replace(STEER_COMMAND, '').trim()) {
     await ctx.reply(STEER_USAGE);
     return;
   }
-
-  const update = ctx.update as MessageUpdate;
-  stripCommand(update.message, STEER_COMMAND);
-  const steering = turnRunning(keyInfo.sessionKey);
-  if (steering) {
-    await stopTurn(ctx.api, keyInfo.sessionKey);
-    console.log(`[Queued] Stopped the turn in ${keyInfo.sessionKey} for message ${msg.message_id}, sent with /steer`);
-  }
-  void sendThrough(update, { steering }).catch((err: unknown) => {
-    console.error(`[Queued] Sending message ${msg.message_id} with /steer failed:`, sanitizeError(err));
-  });
-}
+  stripCommand(msg, STEER_COMMAND);
+  if (turnRunning(keyInfo.sessionKey)) noteOn(itemOf(ctx.update), { steering: true });
+  await next();
+};
 
 /**
  * A message set aside, back in the inbox to go through the chain as if it had
- * just arrived, with what was to follow it. `steering` when a turn was stopped
- * for it, which its ack says, should it have to wait for that turn to wind down.
+ * just arrived, with what was to follow it. `steering` to stop the running turn
+ * for it, once it has its place in line.
  */
 function inboxItemFor({ sessionKey, update, then }: ParkedMessage, steering = false): InboxItem {
   return keep(sessionKey, update, { sentOn: true, ...(then ? { then } : {}), ...(steering ? { steering } : {}) });
@@ -998,17 +1005,40 @@ async function waitForClaude(entry: QueuedMessage): Promise<void> {
   }
 }
 
+const oneAtATime = sequentialize((ctx: Context) => getSessionKeyFromCtx(ctx)?.sessionKey);
+
 /**
  * The line: what comes in for a conversation is handled one at a time, in order,
  * and conversations don't wait for each other. The two around it are the ends of
  * the wait.
  */
-export const waitInLine: MiddlewareFn<Context> = sequentialize((ctx) => getSessionKeyFromCtx(ctx)?.sessionKey);
+export const waitInLine: MiddlewareFn<Context> = (ctx, next) => (inPlace.has(ctx.update) ? next() : oneAtATime(ctx, next));
+
+/**
+ * Whether a message for Claude took so long to get here that whoever sent it may
+ * not expect it to go any more, as when there was no bot. Telegram keeps what is
+ * sent meanwhile for a day.
+ */
+function cameLate({ update, message }: Context): boolean {
+  return message !== undefined && !isSecondPass(update) && boundForClaude(message) === true
+    && Date.now() - message.date * 1000 > LEFT_OVER_AFTER_MS;
+}
 
 /** Registered just ahead of sequentialize. */
 export const trackQueuedMessage: MiddlewareFn<Context> = async (ctx, next) => {
   const item = joinedLine(ctx);
+  if (item && cameLate(ctx)) {
+    askAboutLeftOver(item, 'gone-long');
+    armReminders();
+    return;
+  }
   const entry = noteArrival(ctx, item);
+  // Now that it has its place, which the stop leaves it.
+  if (entry?.steering && turnRunning(entry.sessionKey)) {
+    void stopFor(ctx.api, entry).catch((err: unknown) => {
+      console.error(`[Queued] Stopping the turn in ${entry.sessionKey} failed:`, sanitizeError(err));
+    });
+  }
   try {
     await next();
   } finally {
@@ -1031,25 +1061,19 @@ export const holdQueuedMessage: MiddlewareFn<Context> = async (ctx, next) => {
   // A message asked in a branch arrives again under its own id, in the branch's
   // thread, while the original is still being dropped here.
   const entry = found?.sessionKey === getSessionKeyFromCtx(ctx)?.sessionKey ? found : undefined;
-  if (!entry) {
-    await unlessClosing();
-    return next();
-  }
+  if (entry?.forClaude) await waitForClaude(entry);
 
-  if (entry.forClaude) await waitForClaude(entry);
-
-  if (entry.takenBack || entry.parked || entry.passedOn) {
-    const key = entryKey(entry.chatId, entry.messageId);
-    queued.delete(key);
-    if (watchedReplays.has(key)) watchedReplays.set(key, true);
+  if (entry && (entry.takenBack || entry.parked || entry.passedOn)) {
+    queued.delete(entryKey(entry.chatId, entry.messageId));
     const why = entry.passedOn ? 'passed to Claude during the turn it waited behind'
       : entry.takenBack ? 'taken back before it reached Claude' : 'set aside until its sender decides';
     console.log(`[Queued] Dropped message ${entry.messageId} in ${entry.sessionKey}: ${why}`);
     return;
   }
   await unlessClosing();
-  release(ctx.api, entry);
-  return next();
+  if (entry) release(ctx.api, entry);
+  await next();
+  await follow(itemOf(ctx.update));
 };
 
 /**
@@ -1061,24 +1085,27 @@ export async function handleEditedMessage(ctx: Context): Promise<void> {
   const edited = ctx.editedMessage;
   if (!edited) return;
   const key = entryKey(edited.chat.id, edited.message_id);
+  const inLine = queued.get(key);
   const setAside = parked.get(key);
-  const waiting = queued.get(key) ?? setAside;
-  if (!waiting) return;
+  const onTheWay = inLine || setAside ? undefined : onItsWay(edited);
+  const message = (inLine ?? setAside ?? onTheWay)?.update.message;
+  if (!message) return;
 
-  if (wasSplit(waiting.update.message)) {
+  if (wasSplit(message)) {
     console.log(`[Queued] Ignored an edit to message ${edited.message_id}: merged with the messages after it`);
     return;
   }
   // The gate did this for the message as it arrived, and passes edits untouched.
-  if (config.GROUP_REQUIRE_MENTION) stripBotMention(edited, ctx.me);
+  if (config.GROUP_REQUIRE_MENTION && !onTheWay) stripBotMention(edited, ctx.me);
   // As did /later's handler, which an edit doesn't reach either.
   if (setAside?.command) stripCommand(edited, LATER_COMMAND);
-  // What was gathered into it still goes with it.
-  const { album, bundle } = waiting.update.message as { album?: Message[]; bundle?: Message[] };
-  Object.assign(edited, album && { album }, bundle && { bundle });
-  waiting.update.message = edited;
+  // In the message itself, which a collector may be holding. What was gathered
+  // into it still goes with it.
+  const { album, bundle } = message as { album?: Message[]; bundle?: Message[] };
+  for (const field of Object.keys(message)) delete (message as unknown as Record<string, unknown>)[field];
+  Object.assign(message, edited, album && { album }, bundle && { bundle });
   if (setAside) saveParked();
-  else noteEdited(queued.get(key)?.item);
+  else noteEdited(inLine?.item ?? onTheWay);
 }
 
 function maySettle(ctx: Context, senderId: number | undefined): boolean {
@@ -1222,14 +1249,19 @@ async function handleSteerTap(ctx: Context, key: string): Promise<void> {
   if (entry) await steer(ctx, entry);
 }
 
+/** Stop the running turn for a message with its place in line, which goes in place of that turn. */
+async function stopFor(api: Api, entry: QueuedMessage): Promise<void> {
+  console.log(`[Queued] Stopping the turn in ${entry.sessionKey} for message ${entry.messageId}`);
+  await stopTurn(api, entry.sessionKey, entry);
+}
+
 /** Interrupt & send, on a message with its place in line. */
 async function steer(ctx: Context, entry: QueuedMessage): Promise<void> {
   // Set at once, so a second tap can't stop a turn that has already moved on to this one.
   entry.steering = true;
   noteOn(entry.item, { steering: true });
   // Started before anything else awaits, so what's waiting is dropped before the turn can end.
-  const stopping = stopTurn(ctx.api, entry.sessionKey, entry);
-  console.log(`[Queued] Stopping the turn in ${entry.sessionKey} for message ${entry.messageId}`);
+  const stopping = stopFor(ctx.api, entry);
   await ctx.answerCallbackQuery({ text: 'Stopping the turn.' });
   try {
     await ctx.editMessageText(STEERING, { reply_markup: { inline_keyboard: [[takeBackButton(entry.messageId)]] } });
@@ -1261,24 +1293,18 @@ async function steerSetAside(ctx: Context, key: string, message: ParkedMessage):
     return steer(ctx, entry);
   }
 
+  // It stops the turn from its place in line, as one sent with /steer does.
   const running = turnRunning(message.sessionKey);
-  // Started first, so what's waiting is dropped before the turn can end and let
-  // it through, and this message isn't dropped along with it.
-  const stopping = running ? stopTurn(ctx.api, message.sessionKey) : undefined;
-  const item = inboxItemFor(message, running);
+  sendAndLog(inboxItemFor(message, running));
   parked.delete(key);
   saveParked();
-  console.log(running
-    ? `[Queued] Stopping the turn in ${message.sessionKey} for set-aside message ${message.messageId}`
-    : `[Queued] Sending set-aside message ${message.messageId} in ${message.sessionKey}, with nothing to interrupt`);
+  console.log(`[Queued] Sending set-aside message ${message.messageId} in ${message.sessionKey}${running ? '' : ', with nothing to interrupt'}`);
   await ctx.answerCallbackQuery({ text: running ? 'Stopping the turn.' : 'Sent.' });
   try {
     await ctx.editMessageText(running ? SENT_IN_PLACE : SENT, { reply_markup: { inline_keyboard: [] } });
   } catch (err) {
     console.warn('[Queued] Could not update the notice:', sanitizeError(err));
   }
-  await stopping;
-  sendAndLog(item);
 }
 
 /**
@@ -1295,40 +1321,53 @@ function sendIntoThread(update: MessageUpdate, threadId: number): void {
  * sendIntoThread's replay, for a caller that sends something of its own into a
  * thread: `changes` go over the message first (its text, entities, id), and the
  * promise settles once the whole chain has handled it, which for a prompt is
- * once its turn is over. A different id is how two replays of one update stay
- * apart: the message handler drops an id it has already seen as a retry. `then`
- * is what follows it there, as for replayInPlace.
+ * once its turn is over.
+ *
+ * `then`, when given, is what follows it: the same message again with `then` over
+ * it. Not after a stop, or when the replay was taken back. A replay set aside takes
+ * it along, and it follows whenever that's sent, after a restart too, so `then` has
+ * to survive JSON: give `entities: []` rather than leaving the replay's own in place.
  */
 export async function replayIntoThread(
   update: Update, threadId: number, changes: Partial<Message> = {}, then?: Partial<Message>,
 ): Promise<void> {
-  await replay(update, { ...changes, message_thread_id: threadId, is_topic_message: true } as Partial<Message>, then);
+  await sendThrough(madeInto(update, { ...changes, message_thread_id: threadId, is_topic_message: true } as Partial<Message>), { then });
 }
 
-/**
- * The same replay, in the chat or thread the update came from. False when the
- * message never reached the handlers: taken back, or set aside, while it waited
- * behind a turn.
- *
- * `then`, when given, is sent once the replay is handled, the way /refocus sends
- * its task after the compact: the replay's message again, with `then` over it
- * (its text, entities and id, which has to differ). Not after a stop, or once
- * the replay was taken back. A replay set aside takes it along, and it follows
- * whenever that's sent, after a restart too, so `then` has to survive JSON:
- * give `entities: []` rather than leaving the replay's own in place.
- */
-export async function replayInPlace(
-  update: Update, changes: Partial<Message> = {}, then?: Partial<Message>,
-): Promise<boolean> {
-  return replay(update, changes, then);
+/** The same replay, in the chat or thread the update came from. */
+export async function replayInPlace(update: Update, changes: Partial<Message>): Promise<void> {
+  await sendThrough(madeInto(update, changes));
 }
 
-async function replay(update: Update, changes: Partial<Message>, then?: Partial<Message>): Promise<boolean> {
-  if (!update.message || !botRef) return false;
+/** A message of the bot's own making: that of `update`, with `changes` over it. */
+function madeInto(update: Update, changes: Partial<Message>): MessageUpdate {
   const copy = structuredClone(update) as MessageUpdate;
   Object.assign(copy.message, changes);
   delete (copy.message as { reply_to_message?: unknown }).reply_to_message;
-  return sendThrough(copy, { then });
+  return copy;
+}
+
+/**
+ * For a command behind sequentialize that stands for something else, as /refocus
+ * does for a compact with its task behind it: go on as that, in its place in line.
+ * `changes` and `then` are as in replayIntoThread.
+ */
+export async function goOnAs(update: Update, changes: Partial<Message>, then?: Partial<Message>): Promise<void> {
+  const item = itemOf(update);
+  if (!item) throw new Error('Not in line');
+  await sendInPlace(item, changes, then);
+}
+
+/** What was to follow a message that has been handled, unless a stop meant that isn't wanted any more. */
+export async function follow(item: InboxItem | undefined): Promise<void> {
+  if (item?.then) await sendInPlace(item, item.then);
+}
+
+/** The place in line of `item` goes to a message made of it. The caller holds that place until this resolves. */
+async function sendInPlace(item: InboxItem, changes: Partial<Message>, then?: Partial<Message>): Promise<void> {
+  const next = succeed(item, madeInto(item.update, changes), then ? { then } : {});
+  inPlace.add(next.update);
+  await sendItem(next);
 }
 
 /**
@@ -1336,62 +1375,21 @@ async function replay(update: Update, changes: Partial<Message>, then?: Partial<
  * been sent. In the inbox before anything else happens, so a caller that had it
  * somewhere else can let go of it there right after the call.
  */
-export async function sendThrough(
-  update: MessageUpdate, { then, steering }: { then?: Partial<Message>; steering?: boolean } = {},
-): Promise<boolean> {
+export async function sendThrough(update: MessageUpdate, { then }: { then?: Partial<Message> } = {}): Promise<void> {
   const { message } = update;
   const sessionKey = getSessionKeyFromCtx({ chat: message.chat, message })?.sessionKey;
-  if (!botRef || !sessionKey) return false;
-  return sendItem(keep(sessionKey, update, { sentOn: true, ...(then ? { then } : {}), ...(steering ? { steering } : {}) }));
+  if (!sessionKey) return;
+  await sendItem(keep(sessionKey, update, { sentOn: true, ...(then ? { then } : {}) }));
 }
 
-/**
- * Something from the inbox through the whole chain, then what was to follow it,
- * unless a stop or a take-back meant that isn't wanted. Whether it got to the
- * handlers.
- */
-async function sendItem(item: InboxItem): Promise<boolean> {
-  const bot = botRef;
-  if (!bot) return false;
-  const { update } = item;
-  const { message } = update;
-  if (item.sentOn || item.inLine) markSecondPass(update);
-  // Handlers ignore a message from before the bot started, which one that was
-  // set aside is after any restart since it arrived.
-  if (message) message.date = Math.floor(Date.now() / 1000);
-  const key = message ? entryKey(message.chat.id, message.message_id) : item.key;
-  watchedReplays.set(key, false);
-  return seeThrough(item, async () => {
-    try {
-      await bot.handleUpdate(update);
-      return watchedReplays.get(key) !== true;
-    } finally {
-      watchedReplays.delete(key);
-    }
-  });
-}
-
-/**
- * Have `handle` deal with something from the inbox, then send what was to follow
- * it. `handle` says whether it was dealt with, rather than taken out of the line.
- */
-export async function seeThrough(item: InboxItem, handle: () => Promise<boolean>): Promise<boolean> {
-  const { update, then } = item;
-  let following: Promise<boolean> | undefined;
-  let reached = false;
+/** Something from the inbox through the whole chain. Resolves once that has dealt with it. */
+async function sendItem(item: InboxItem): Promise<void> {
+  if (item.sentOn || item.inLine) markSecondPass(item.update);
   try {
-    reached = await handle();
-    // In the inbox before the one it follows leaves it.
-    if (reached && item.then) following = replay(update, item.then);
+    await botRef?.handleUpdate(item.update);
   } finally {
     settle(item);
   }
-  if (then && !following) {
-    console.log(`[Queued] Not following message ${update.message?.message_id} in ${item.sessionKey}: `
-      + (reached ? 'the session was stopped' : 'it was taken back or set aside'));
-  }
-  await following;
-  return reached;
 }
 
 /** Why something from before the restart isn't gone on with unasked, if it isn't. */
@@ -1440,7 +1438,7 @@ export async function leaveWaiting(): Promise<void> {
 }
 
 /**
- * Set aside something that waited too long, or once too often, to be sent
+ * Set aside something that took too long, or was tried once too often, to be sent
  * unasked. Only a message there's something to decide about: a bot command or a
  * tap was about a moment that's gone, and one that never got as far as the line
  * may not have been meant for the bot, in a group.
@@ -1466,7 +1464,7 @@ export function askAboutLeftOver(item: InboxItem, leftOver: ParkedMessage['leftO
     void botRef?.api.editMessageText(chatId, item.ackId, NO_LONGER_WAITING, { reply_markup: { inline_keyboard: [] } })
       .catch((err: unknown) => console.warn('[Queued] Could not update the ack:', sanitizeError(err)));
   }
-  console.log(`[Queued] Not sending ${item.key} from before the restart by itself: ${leftOver}`);
+  console.log(`[Queued] Not sending ${item.key} unasked: ${leftOver}`);
   settle(item);
 }
 

@@ -322,22 +322,20 @@ describe('the bot as assembled', () => {
     await vi.waitFor(() => expect(fx.prompts).toEqual(['first', 'third']), WAIT);
   });
 
-  it("sends a message the handlers would otherwise call stale, after a restart", async () => {
-    // Saved by an earlier process: the handlers ignore anything dated before this
-    // one started, and every message saved to disk ends up that old.
-    const stale = nextMessageId++;
+  it('sends a message set aside long ago by an earlier process, without asking again', async () => {
+    const old = nextMessageId++;
     const file = `${process.env.TELECODER_TEST_HOME}/.telecoder/parked-messages-123456789.json`;
     fs.mkdirSync(`${process.env.TELECODER_TEST_HOME}/.telecoder`, { recursive: true });
     fs.writeFileSync(file, JSON.stringify({
       messages: [{
         chatId: CHAT,
         sessionKey: String(CHAT),
-        messageId: stale,
+        messageId: old,
         senderId: CHAT,
         update: {
           update_id: 1,
           message: {
-            message_id: stale,
+            message_id: old,
             date: 1_000,
             chat: chatFor(CHAT),
             from: { id: CHAT, is_bot: false, first_name: 'u' },
@@ -350,9 +348,9 @@ describe('the bot as assembled', () => {
     forgetParkedMessages();
     initParkedMessages(bot);
     armReminders();
-    await vi.waitFor(() => expect(reminderFor(stale)).toBeDefined(), WAIT);
+    await vi.waitFor(() => expect(reminderFor(old)).toBeDefined(), WAIT);
 
-    await tapButton(`queued:send:${stale}`);
+    await tapButton(`queued:send:${old}`);
     await vi.waitFor(() => expect(fx.prompts).toEqual(['from before the restart']), WAIT);
   });
 

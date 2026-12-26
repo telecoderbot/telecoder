@@ -12,7 +12,7 @@
 import type { Context } from 'grammy';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
 import { journalOfUpdate } from '../inbox.js';
-import { replayInPlace } from '../middleware/queued-messages.js';
+import { goOnAs } from '../middleware/queued-messages.js';
 import { requireSession } from './session-guard.js';
 import { sanitizeError } from '../../utils/sanitize.js';
 
@@ -41,17 +41,9 @@ export function refocusCompactFocus(task: string): string {
 }
 
 /**
- * Registered ahead of sequentialize, the way /steer is: it only rewrites
- * itself, and what it sends goes through the whole chain, so the compact waits
- * behind a running turn like any message, with the same ack and Take back.
- * The task follows once the compact is over, unless the compact was taken back
- * or the session was stopped meanwhile. A compact set aside takes the task along,
- * and it follows whenever the compact is sent.
- *
- * Two replays of one update need two ids, or the message handler drops the
- * second as a retry. The notice this posts lends the compact its id, and the
- * task keeps the /refocus's own, so its reply lands under the message with the
- * task in it.
+ * Waits its turn like any message, and then goes on as the compact, with the task
+ * behind it in the same place in line. So whatever is sent meanwhile comes after
+ * the task. Stopping the compact drops the task as well.
  */
 export async function handleRefocus(ctx: Context): Promise<void> {
   const keyInfo = getSessionKeyFromCtx(ctx);
@@ -67,29 +59,20 @@ export async function handleRefocus(ctx: Context): Promise<void> {
   if (!await requireSession(ctx, keyInfo.sessionKey)) return;
 
   // A step, since one that a restart cuts off in here is run again (bot.ts).
-  let noticeId: number;
-  try {
-    noticeId = await journalOfUpdate(ctx.update).step('notice', async () =>
-      (await ctx.reply('🎯 Compacting this conversation around the task, then starting on it.', {
-        reply_parameters: { message_id: message.message_id },
-      })).message_id);
-  } catch (err) {
-    console.error('[Refocus] Could not post the notice:', sanitizeError(err));
-    return;
-  }
+  await journalOfUpdate(ctx.update).step('notice', async () => {
+    await ctx.reply('🎯 Compacting this conversation around the task, then starting on it.', {
+      reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true },
+    }).catch((err: unknown) => console.warn('[Refocus] Could not post the notice:', sanitizeError(err)));
+  });
 
   const taskEntities = message.entities
     ?.filter((e) => e.offset >= argStart && e.type !== 'bot_command')
     .map((e) => ({ ...e, offset: e.offset - argStart }));
-  void replayInPlace(ctx.update, {
-    message_id: noticeId,
+  await goOnAs(ctx.update, {
     text: `/compact ${refocusCompactFocus(task)}`,
     entities: [{ type: 'bot_command', offset: 0, length: '/compact'.length }],
   }, {
-    message_id: message.message_id,
     text: task,
     entities: taskEntities ?? [],
-  }).catch((err: unknown) => {
-    console.error(`[Refocus] Refocusing ${keyInfo.sessionKey} failed:`, sanitizeError(err));
   });
 }

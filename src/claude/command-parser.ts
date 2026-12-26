@@ -220,8 +220,14 @@ export function getAvailableCommands(): EntityMessage {
  */
 const registeredBotCommands = new Set<string>();
 const forwardedBotCommands = new Set<string>();
+/** The bot commands that wait their turn as the prompt they stand for. */
+const promptBotCommands = new Set<string>();
 
-export function registerBotCommandName(name: string, forwardsToAgent = false): void {
+export function registerBotCommandName(
+  name: string,
+  { forwardsToAgent = false, isPrompt = false }: { forwardsToAgent?: boolean; isPrompt?: boolean } = {},
+): void {
+  if (isPrompt) promptBotCommands.add(name);
   if (forwardsToAgent) {
     registeredBotCommands.delete(name);
     forwardedBotCommands.add(name);
@@ -253,4 +259,9 @@ export function getForwardedCommandNames(): ReadonlySet<string> {
 /** Names that shadow a same-named Claude Code command. */
 export function getBotCommandNames(): ReadonlySet<string> {
   return registeredBotCommands;
+}
+
+/** Whether a command that waits its turn waits for Claude: one of its own, or one of the bot's that stands for a prompt. */
+export function isForClaude(name: string): boolean {
+  return !registeredBotCommands.has(name) || promptBotCommands.has(name);
 }

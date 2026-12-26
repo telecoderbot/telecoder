@@ -1,8 +1,6 @@
 import { Context } from 'grammy';
 import { EntityText } from '../../telegram/entities.js';
 import { replyFormatted } from '../../telegram/send.js';
-import { isDuplicate, markProcessed } from '../../telegram/deduplication.js';
-import { isStaleMessage } from '../middleware/stale-filter.js';
 
 /**
  * Telegram caps what a bot may *download* at 20MB. `getFile` itself fails with
@@ -82,44 +80,16 @@ export async function replyUnsupportedVideo(ctx: Context, fileSizeBytes?: number
 }
 
 /**
- * Stale/duplicate gate, shared by every path that now *answers* instead of
- * returning silently. Skipping it would mean a restart replying to each video
- * and mp3 sent while the bot was down — noisier than the bug being fixed.
- *
- * Claims the message id on success, so callers must not delegate to another
- * handler that runs its own dedup afterwards.
- */
-function claimsMediaMessage(ctx: Context, label: string): boolean {
-  const messageId = ctx.message?.message_id;
-  const messageDate = ctx.message?.date;
-  if (!messageId || !messageDate) return false;
-
-  if (isStaleMessage(messageDate)) {
-    console.log(`[Media] Ignoring stale ${label} ${messageId}`);
-    return false;
-  }
-  if (isDuplicate(messageId)) {
-    console.log(`[Media] Ignoring duplicate ${label} ${messageId}`);
-    return false;
-  }
-  markProcessed(messageId);
-  return true;
-}
-
-/**
  * Entry point for `message:video` / `message:video_note` / `message:animation`,
  * none of which had a handler before.
  */
 export async function handleUnsupportedVideo(ctx: Context): Promise<void> {
-  if (!claimsMediaMessage(ctx, 'video')) return;
-
   const media = ctx.message?.video ?? ctx.message?.video_note ?? ctx.message?.animation;
   await replyUnsupportedVideo(ctx, media?.file_size);
 }
 
 /** Entry point for `message:audio`: music and recordings, not voice notes. */
 export async function handleUnsupportedAudio(ctx: Context): Promise<void> {
-  if (!claimsMediaMessage(ctx, 'audio')) return;
   await replyBareAudio(ctx, ctx.message?.audio?.file_size);
 }
 
@@ -129,7 +99,7 @@ export async function handleUnsupportedAudio(ctx: Context): Promise<void> {
  */
 export async function handleUnsupportedMediaDocument(ctx: Context): Promise<void> {
   const doc = ctx.message?.document;
-  if (!doc || !claimsMediaMessage(ctx, 'media document')) return;
+  if (!doc) return;
 
   if (doc.mime_type?.startsWith('video/')) {
     await replyUnsupportedVideo(ctx, doc.file_size);

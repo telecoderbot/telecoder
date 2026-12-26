@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Context } from 'grammy';
 import type { Voice } from 'grammy/types';
 import * as fs from 'fs';
@@ -6,8 +7,6 @@ import * as path from 'path';
 import { config } from '../../config.js';
 import { uninterrupted } from '../../claude/journal.js';
 import { messageSender } from '../../telegram/message-sender.js';
-import { isDuplicate, markProcessed } from '../../telegram/deduplication.js';
-import { isStaleMessage } from '../middleware/stale-filter.js';
 import { transcribeFile } from '../../audio/transcribe.js';
 import { downloadFileSecure, getTelegramFileUrl } from '../../utils/download.js';
 import { telegramProxyUrl } from '../../telegram/client-options.js';
@@ -20,23 +19,10 @@ import { replyFeatureDisabled, replyVoiceNotSetUp } from './command/shared.js';
 
 export async function handleVoice(ctx: Context): Promise<void> {
   const keyInfo = getSessionKeyFromCtx(ctx);
-  const messageId = ctx.message?.message_id;
-  const messageDate = ctx.message?.date;
   const voice = ctx.message?.voice;
 
-  if (!keyInfo || !messageId || !messageDate || !voice) return;
+  if (!keyInfo || !voice) return;
   const { chatId, sessionKey } = keyInfo;
-
-  // Stale/duplicate filters
-  if (isStaleMessage(messageDate)) {
-    console.log(`[Voice] Ignoring stale voice message ${messageId}`);
-    return;
-  }
-  if (isDuplicate(messageId)) {
-    console.log(`[Voice] Ignoring duplicate voice message ${messageId}`);
-    return;
-  }
-  markProcessed(messageId);
 
   // TRANSCRIBE_ENABLED=false turns voice notes off.
   if (!config.TRANSCRIBE_ENABLED) {
@@ -74,7 +60,7 @@ export async function handleVoice(ctx: Context): Promise<void> {
   });
 
   try {
-    const transcript = await transcribeVoice(ctx, voice, messageId);
+    const transcript = await transcribeVoice(ctx, voice);
 
     console.log(`[Voice] Transcript received (${transcript.length} chars)`);
 
@@ -123,7 +109,7 @@ export async function handleVoice(ctx: Context): Promise<void> {
  * Download a voice note and transcribe it. The download goes to a temp file
  * that is removed again whatever happens.
  */
-export async function transcribeVoice(ctx: Context, voice: Voice, messageId: number): Promise<string> {
+export async function transcribeVoice(ctx: Context, voice: Voice): Promise<string> {
   let tempFilePath: string | null = null;
   try {
     // Download voice file from Telegram (with retry for transient network errors)
@@ -136,7 +122,7 @@ export async function transcribeVoice(ctx: Context, voice: Voice, messageId: num
     // Fetched in this process: the token-bearing URL never reaches a process
     // argument list. Through the proxy, when the bot reaches Telegram by one.
     const ext = voice.mime_type?.includes('ogg') ? '.ogg' : '.oga';
-    tempFilePath = path.join(os.tmpdir(), `telecoder_voice_${messageId}${ext}`);
+    tempFilePath = path.join(os.tmpdir(), `telecoder_voice_${randomUUID()}${ext}`);
 
     await downloadFileSecure(fileUrl, tempFilePath, { proxyUrl: telegramProxyUrl() });
 

@@ -169,21 +169,21 @@ export async function handleCommandFixCallback(ctx: Context): Promise<void> {
     // grammY finds commands by their entity, so the new token needs one.
     update.message.entities = [{ type: 'bot_command', offset: 0, length: choice.command.length + 1 }];
   }
-  // The typo's own id has been through the duplicate filter once already;
-  // the notice's never arrived as a message, so it is free.
+  // Under the notice, which says what is run, rather than under the typo.
   update.message.message_id = notice.message_id;
   // Whoever tapped sends it, under their own access.
   if (ctx.from) update.message.from = ctx.from;
   // As typed, it goes past this fallback to Claude Code.
   if (asTyped) letThrough.add(key(update.message.chat.id, update.message.message_id));
 
-  await ctx.answerCallbackQuery();
-  await editCallbackMessage(ctx, new EntityText().add('▶️ ').code(text).build())
-    .catch((err: unknown) => console.warn('[Commands] Could not update the suggestion notice:', sanitizeError(err)));
   console.log(asTyped
     ? `[Commands] Sending /${entry.fix.token} to Claude Code as typed`
     : `[Commands] Sending ${text.split(' ')[0]} for a mistyped /${entry.fix.token}`);
+  // First, so that it's on disk, and has its place ahead of whatever comes after the tap.
   void sendThrough(update).catch((err: unknown) => {
     console.error('[Commands] Sending the corrected command failed:', sanitizeError(err));
   });
+  await ctx.answerCallbackQuery();
+  await editCallbackMessage(ctx, new EntityText().add('▶️ ').code(text).build())
+    .catch((err: unknown) => console.warn('[Commands] Could not update the suggestion notice:', sanitizeError(err)));
 }

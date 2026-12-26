@@ -90,19 +90,18 @@ function stop(): void {
 export function initThreadsSetup(bot: Bot): void {
   if (!config.HOME_PROJECT) return;
   state = readJsonFile(stateFile(), stateSchema, 'ThreadsSetup') ?? {};
-  bot.use(async (ctx: Context, next: NextFunction) => {
+  bot.use((ctx: Context, next: NextFunction) => {
     if (
       !state.done && state.notifiedAt === undefined && !ctx.me.has_topics_enabled
       && ctx.chat?.type === 'private' && isAdmin(ctx.from?.id)
     ) {
       save({ notifiedAt: Date.now(), chatId: ctx.chat.id });
-      try {
-        await ctx.reply(threadsSetupSteps(ctx.me.username), {
-          reply_markup: { inline_keyboard: [[{ text: 'Open @BotFather', url: 'https://t.me/BotFather' }]] },
-        });
-      } catch (err) {
+      // Not waited for: the message behind this one would get ahead of it.
+      void ctx.reply(threadsSetupSteps(ctx.me.username), {
+        reply_markup: { inline_keyboard: [[{ text: 'Open @BotFather', url: 'https://t.me/BotFather' }]] },
+      }).catch((err: unknown) => {
         console.debug('[ThreadsSetup] Failed to send the steps:', err instanceof Error ? err.message : err);
-      }
+      });
       watch(bot);
     }
     return next();

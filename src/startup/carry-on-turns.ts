@@ -12,7 +12,7 @@ import { Context, type Bot } from 'grammy';
 import { buildSyntheticCtx } from '../claude/synthetic-ctx.js';
 import { turnWithClaude } from '../claude/sent-turn.js';
 import { countTry, journalOfTurn, settle, waitingItems, type InboxItem, type StoredTurn } from '../bot/inbox.js';
-import { askAboutLeftOver, seeThrough, takeDownAck, waitInLine, whyLeftOver } from '../bot/middleware/queued-messages.js';
+import { askAboutLeftOver, follow, takeDownAck, waitInLine, whyLeftOver } from '../bot/middleware/queued-messages.js';
 import { carryOut, giveUp, wasCutOff, whenBack } from '../bot/turns.js';
 import { sanitizeError } from '../utils/sanitize.js';
 import { allowedChatIds } from './shared.js';
@@ -63,10 +63,15 @@ async function carryOn(bot: Bot, item: TurnItem): Promise<void> {
   const back = whenBack(item);
   // In the request queue at once, so the turns of a chat go in the order they were in.
   const over = carryOut(ctx, item, turn);
+  const seeThrough = async (): Promise<void> => {
+    await over;
+    await follow(item);
+  };
   // At the front of the chat's line too, so what comes in waits behind it, as it
   // would have. A schedule's turn never was in there.
-  if (!turn.scheduled) void waitInLine(ctx, () => over.then(() => {}, () => {}));
-  seeThrough(item, () => over.then(() => true)).catch((err) => logFailure(item, err));
+  void Promise.resolve(turn.scheduled ? seeThrough() : waitInLine(ctx, seeThrough))
+    .catch((err) => logFailure(item, err))
+    .finally(() => settle(item));
   // One that was waiting for another to end does so again.
   if (wasRunning) await Promise.race([back, new Promise((resolve) => setTimeout(resolve, BACK_WITHIN_MS).unref())]);
 }

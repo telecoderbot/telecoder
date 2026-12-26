@@ -86,7 +86,8 @@ runs as the one entry of `instances.json` under `dist/launcher.js`, which starts
 and stops bots as that file changes. A bot the scenario makes may run beside it
 once the scenario calls `bot.allow(username)`; any other stops the run
 (`bot.refused()` says why). With `crashes: true` as well, `bot.crash()` crashes the
-bot, which the launcher then starts again. `bot.logText()` is everything the bot has
+bot, which the launcher then starts again. `bot.goAway()` stops the bot, with the launcher
+if it runs under one, until `bot.startAgain()`. `bot.logText()` is everything the bot has
 logged so far, and `bot.waitForLog(pattern, what, { n })` waits for the `n`th match in it.
 
 ## One-time setup (done)

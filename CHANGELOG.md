@@ -39,6 +39,10 @@ reasoning — the commit bodies are the long form, this is the index.
   back, in the order they were sent and ahead of anything new. After more than
   an hour without a bot, or a few crashes in a row, it asks about each first. A
   bot command or a button tap that was waiting its turn is carried out too.
+- **What you send while the bot is away gets to Claude too.** A message sent more
+  than half a minute before the bot was back was dropped without a word. Now it
+  goes to Claude, after what was waiting already. One sent more than an hour
+  before is asked about first.
 - **A question Claude asked survives a restart**, where Claude Code does. The
   restart used to leave it in the chat with buttons that did nothing. Now it stays
   the same question: its buttons, a typed answer and the answers already given in
@@ -88,8 +92,15 @@ reasoning — the commit bodies are the long form, this is the index.
   had set aside, or one that waited out a restart, went into the collection. The text
   of a `/steer` could be taken for the secret Claude had asked for, and so could
   what you sent right behind a `/cancel`.
+- **`/steer` and `/refocus` keep their place.** A message sent right behind a `/steer`
+  could go to Claude first, or be dropped along with what the `/steer` replaced. One
+  sent while a `/refocus` or a `/spinoff` was compacting went ahead of its task.
+- **Two groups no longer get in each other's way.** Telegram numbers the messages of
+  each group from one. When two with the same number came in within a minute, the
+  second was taken for a repeat and dropped.
 - **Editing a queued message keeps what was sent with it.** An edit to the comment
   on forwarded messages, or to the caption of an album, sent Claude that one alone.
+  An edit made at once, before the message was queued, was ignored, and now counts.
 - **The log leaves out secrets.** A failed request to Telegram could be logged with
   its URL, which has the bot's token in it.
 - **A dialog closes when its Claude Code dies.** With a permission prompt or a menu

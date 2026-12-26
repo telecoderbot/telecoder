@@ -128,7 +128,7 @@ const WAIT = { timeout: 5_000, interval: 20 };
 const HOME = process.env.TELECODER_TEST_HOME!;
 const INBOX = path.join(HOME, '.telecoder', 'inbox-123456789.json');
 const FORWARDED = { forward_origin: { type: 'hidden_user', date: 0, sender_user_name: 'Ada' } };
-const LEFT_OVER = '🔔 This was waiting for Claude when I went down';
+const LEFT_OVER = '🔔 I was gone for a while, and this was waiting for Claude.';
 const CUT_OFF = '⚠️ I was interrupted while running a task. The last action may not have completed.';
 const HOUR = 60 * 60_000;
 /** For what a bot waits for until it goes down. In here its timers go on after that. */
@@ -506,18 +506,195 @@ describe('a message waiting behind a turn when the bot goes down', () => {
     await promptsAre('second');
   });
 
-  it('is still followed by what was to follow it', async () => {
+  it('goes in place of the turn that was being stopped for it, ahead of what was sent after it', async () => {
     send('first');
     await promptsAre('first');
-    send('/refocus the task');
-    await vi.waitFor(() => expect(textsSent().some((t) => t.startsWith('⏳ Queued'))).toBe(true), WAIT);
+    fx.slowToStop = true;
+    send('/steer second');
+    send('third');
+    await vi.waitFor(() => expect(onDisk()).toEqual(['first', 'second', 'third']), WAIT);
 
+    fx.slowToStop = false;
+    await restart();
+
+    await promptsAre('second');
+    await answer('second');
+    await promptsAre('second', 'third');
+  });
+});
+
+describe('/refocus', () => {
+  const COMPACT = /^\/compact .*The task: the task$/;
+  const compacting = (n = 0) => vi.waitFor(() => {
+    expect(fx.prompts[n]).toMatch(COMPACT);
+    return fx.prompts[n]!;
+  }, WAIT);
+
+  it('compacts and then sends its task, whenever the bot goes down', async () => {
+    send('first');
+    await promptsAre('first');
+    await waitingNotice(send('/refocus the task'));
     await restart();
     await answer('first');
+    const compact = await compacting();
 
-    await vi.waitFor(() => expect(fx.prompts).toEqual([expect.stringMatching(/^\/compact .*The task: the task$/)]), WAIT);
-    await answer(fx.prompts[0]!);
-    await vi.waitFor(() => expect(fx.prompts[1]).toBe('the task'), WAIT);
+    await restart();
+    await answer(compact);
+    await promptsAre('the task');
+
+    await restart();
+    await answer('the task');
+    await vi.waitFor(() => expect(onDisk()).toEqual([]), WAIT);
+    expect(fx.prompts).toEqual([]);
+  });
+
+  it('keeps what is sent meanwhile behind its task', async () => {
+    let landed!: () => void;
+    fx.held = { text: /^🎯/, until: new Promise((resolve) => { landed = resolve; }) };
+    send('/refocus the task');
+    await vi.waitFor(() => expect(textsSent()).toContainEqual(expect.stringMatching(/^🎯/)), WAIT);
+    send('second');
+    landed();
+    const compact = await compacting();
+    send('third');
+    await vi.waitFor(() => expect(onDisk()).toEqual([compact, 'second', 'third']), WAIT);
+
+    await restart();
+    await answer(compact);
+
+    await promptsAre('the task');
+    await answer('the task');
+    await promptsAre('the task', 'second');
+    await answer('second');
+    await promptsAre('the task', 'second', 'third');
+  });
+
+  it('sends no task when the compact was stopped', async () => {
+    send('/refocus the task');
+    await compacting();
+    send('/cancel');
+    await vi.waitFor(() => expect(onDisk()).toEqual([]), WAIT);
+    await pause(700);
+
+    expect(fx.prompts).toHaveLength(1);
+  });
+});
+
+describe('a message sent while there was no bot', () => {
+  const sentAgo = (ms: number) => ({ date: Math.floor((Date.now() - ms) / 1000) });
+
+  it('goes to Claude when the bot is back', async () => {
+    await restart();
+    send('second', CHAT, sentAgo(5 * 60_000));
+
+    await promptsAre('second');
+  });
+
+  it('goes behind the turn that was under way, and /steer stops that turn, not what comes after', async () => {
+    send('first');
+    await promptsAre('first');
+
+    await restart();
+    send('/steer second');
+    send('third');
+
+    await promptsAre('second');
+    await answer('second');
+    await promptsAre('second', 'third');
+  });
+
+  it('is asked about when that was hours ago', async () => {
+    await restart();
+    const old = send('second', CHAT, sentAgo(3 * HOUR));
+    await vi.waitFor(() => expect(repliesTo(old).map((c) => c.payload.text)).toEqual([expect.stringContaining(LEFT_OVER)]), WAIT);
+    expect(fx.prompts).toEqual([]);
+
+    await tap(`queued:send:${old}`);
+    await promptsAre('second');
+  });
+
+  it('goes as it was edited meanwhile', async () => {
+    now.config.FORWARD_COMMENT_WAIT_MS = 200;
+    const second = send('fix teh bug');
+    await edit(second, 'fix the bug');
+
+    await promptsAre('fix the bug');
+  });
+});
+
+describe('a message that something was waiting for', () => {
+  /** Ask a question that takes a typed answer, as Claude does, and give the id of a message sent after it. */
+  async function askSomething(): Promise<number> {
+    const { ask } = await import('../../src/claude/ask.js');
+    const { memoryJournal } = await import('../../src/claude/journal.js');
+    const post = async () => {
+      const { message_id: messageId } = await now.bot.api.sendMessage(CHAT, 'Which one?');
+      return { chatId: CHAT, messageId, text: 'Which one?' };
+    };
+    let asked!: () => void;
+    const posted = new Promise<void>((resolve) => { asked = resolve; });
+    void ask(now.bot.api, memoryJournal(), {
+      sessionKey: String(CHAT), labels: ['This'], takesText: true, expiredNote: '', post, posted: async () => asked(),
+    });
+    await posted;
+    await pause(0);
+    return fx.nextId + 1_000;
+  }
+
+  /** Claude waits for the user to send a secret. */
+  async function askForSecret(): Promise<void> {
+    const { requestSecret } = await import('../../src/claude/secret-request.js');
+    const ctx = { chat: { id: CHAT, type: 'private' }, api: now.bot.api } as unknown as Context;
+    void requestSecret(ctx, String(CHAT), { name: 'API_KEY', purpose: '', command: 'true', source: 'paste' });
+    await vi.waitFor(() => expect(textsSent()).toContainEqual(expect.stringMatching(/^🔐/)), WAIT);
+    await pause(20);
+  }
+
+  it('is dealt with once it has the answer, before Telegram has heard of it', async () => {
+    const messageId = await askSomething();
+    fx.held = { method: 'setMessageReaction', until: new Promise(() => {}) };
+    send('the blue one', CHAT, { message_id: messageId });
+    await vi.waitFor(() => expect(callsTo('setMessageReaction')).toHaveLength(1), WAIT);
+    expect(onDisk()).toEqual([]);
+
+    fx.held = undefined;
+    await restart();
+    await pause(700);
+    expect(fx.prompts).toEqual([]);
+  });
+
+  it.each([
+    ['/cancel', ['/cancel', 'second'], 'second'],
+    ['/steer', ['/steer second'], 'second'],
+  ])('is for Claude when that was called off with %s, however slow Telegram is', async (_how, texts, prompt) => {
+    await askForSecret();
+    fx.held = { method: 'editMessageText', until: new Promise(() => {}) };
+    for (const text of texts) send(text, CHAT, { message_id: fx.nextId + 1_000 + nextMessageId++ });
+
+    await promptsAre(prompt);
+    expect(callsTo('deleteMessage')).toEqual([]);
+  });
+});
+
+describe('what the bot sends on while /collect is open', () => {
+  it('goes to Claude, and not into the collection', async () => {
+    const [second] = await waitingBehindATurn('second');
+    await tap(`queued:park:${second}`);
+    send('/collect');
+    await vi.waitFor(() => expect(textsSent()).toContainEqual(expect.stringMatching(/^📥/)), WAIT);
+    await answer('first');
+
+    await tap(`queued:send:${second}`);
+    await promptsAre('first', 'second');
+  });
+});
+
+describe('messages in two chats', () => {
+  it('are both handled when Telegram numbered them alike', async () => {
+    send('in private', CHAT, { message_id: 777 });
+    send('@probe_bot in the group', GROUP, { message_id: 777 });
+
+    await vi.waitFor(() => expect([...fx.prompts].sort()).toEqual(['in private', 'in the group']), WAIT);
   });
 });
 

@@ -20,7 +20,7 @@ vi.mock('../../src/claude/available-commands.js', () => ({
 }));
 vi.mock('../../src/claude/project-commands.js', () => ({ getProjectCommands: () => [] }));
 vi.mock('../../src/utils/resolve-claude-bin.js', () => ({ resolveClaudeBin: () => 'claude' }));
-const sendThrough = vi.fn(async (_update: unknown) => true);
+const sendThrough = vi.fn(async (_update: unknown) => {});
 vi.mock('../../src/bot/middleware/queued-messages.js', () => ({ sendThrough }));
 
 const sent: Array<{ text: string; opts: { reply_markup: { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> } } }> = [];
@@ -79,5 +79,17 @@ describe('the typo fallback', () => {
     expect(update.message.text).toBe('/shels now');
     // Coming back through the bot, the fallback lets it go to Claude Code.
     expect(await offerCommandFix(typed('/shels now', update.message.message_id), '5', '/shels now')).toBe(false);
+  });
+
+  it('has sent the corrected command by the time it answers the tap, so a restart in between loses nothing', async () => {
+    await offerCommandFix(typed('/shels now'), '5', '/shels now');
+    void handleCommandFixCallback({
+      chat: { id: 5, type: 'private' },
+      from: { id: 1 },
+      callbackQuery: { data: 'cmdfix:0', message: { chat: { id: 5 }, message_id: 901 } },
+      answerCallbackQuery: () => new Promise(() => {}),
+    } as unknown as Context);
+
+    expect(sendThrough.mock.calls[0]?.[0]).toMatchObject({ message: { text: '/shells now' } });
   });
 });
