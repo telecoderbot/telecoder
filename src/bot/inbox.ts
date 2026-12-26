@@ -96,6 +96,8 @@ const itemSchema = z.object({
   ackId: z.number().optional(),
   /** Going in place of the turn, which is being stopped for it. */
   steering: z.boolean().optional(),
+  /** It was handed to Claude with the result of this tool call, and the log has yet to show that it got there. */
+  handedOver: z.object({ log: z.string(), toolUseId: z.string() }).optional(),
   /** What's to follow it once it's handled, as /refocus's task follows its compact. */
   then: z.custom<Partial<Message>>(isRecord).optional(),
   /** The turn it became. */

@@ -15,6 +15,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Api, type Bot } from 'grammy';
 import type { Journal } from '../../src/claude/journal.js';
+import { claudeLog } from '../helpers/claude-log.js';
 
 // Every bot in here loads its modules afresh, which on a busy machine takes a while.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -386,16 +387,46 @@ describe('a message waiting behind a turn when the bot goes down', () => {
     expect(fx.prompts).toEqual([]);
   });
 
-  it('is gone when Claude was given it during the turn', async () => {
-    await waitingBehindATurn('second');
-    const { midTurnHookAnswer } = await import('../../src/claude/mid-turn-messages.js');
-    expect(JSON.stringify(midTurnHookAnswer(String(CHAT), CHAT, {}))).toContain('second');
+  describe('that was just handed to Claude with the result of a tool', () => {
+    let log: ReturnType<typeof claudeLog>;
+    beforeEach(() => { log = claudeLog(); });
+    afterEach(() => log.remove());
 
-    await restart();
-    await answer('first');
-    await pause(700);
+    /** The bot goes down right after it, and `then` is what claude does before the next one is up. */
+    async function handedOver(then: (note: string) => void, options?: Parameters<typeof restart>[0]): Promise<{ id: number; notice: number }> {
+      const [id] = await waitingBehindATurn('second');
+      const notice = await waitingNotice(id!);
+      const { midTurnHookAnswer } = await import('../../src/claude/mid-turn-messages.js');
+      log.calls('t1');
+      const answered = midTurnHookAnswer(String(CHAT), CHAT, log.hookBody('t1'));
+      expect(onDisk()).toEqual(['first', 'second']);
+      then(answered!.hookSpecificOutput.additionalContext);
+      await restart(options);
+      return { id: id!, notice };
+    }
 
-    expect(fx.prompts).toEqual([]);
+    it('is not sent again when it got there, and its notice says so', async () => {
+      const { notice } = await handedOver((note) => log.ends('t1', note));
+      await vi.waitFor(() => expect(shownIn(notice)).toMatch(/^📨 Passed to Claude/), WAIT);
+      await answer('first');
+      await vi.waitFor(() => expect(onDisk()).toEqual([]), WAIT);
+      expect(fx.prompts).toEqual([]);
+    });
+
+    it('is not asked about either, however long that was ago', async () => {
+      const { notice } = await handedOver((note) => log.ends('t1', note), { goneFor: 2 * HOUR });
+      await vi.waitFor(() => expect(shownIn(notice)).toMatch(/^📨 Passed to Claude/), WAIT);
+      expect(textsSent().some((text) => text.startsWith(LEFT_OVER))).toBe(false);
+    });
+
+    it('goes after the turn when it did not', async () => {
+      await handedOver(() => {
+        log.ends('t1');
+        log.says('Next file.');
+      });
+      await answer('first');
+      await promptsAre('second');
+    });
   });
 
   it('gets past the group gate again, which took its mention out the first time', async () => {

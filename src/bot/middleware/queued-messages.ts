@@ -80,10 +80,12 @@
  *
  * And a message doesn't always wait for the turn's end. In a terminal one
  * typed while Claude works reaches it when the tool it is running finishes,
- * and so does a plain text message here: the turn's next PostToolUse hook
- * takes it off the line and hands it to Claude (claude/mid-turn-messages.ts).
- * Its ack then says so, for good, since no reply of its own will follow. A
- * turn that calls no further tool leaves it in line, to go as the next prompt.
+ * and so does a plain text message here: it goes to Claude with the answer to
+ * the turn's next PostToolUse hook (claude/mid-turn-messages.ts). It leaves the
+ * line once Claude's log shows that it got there. Its ack then says so, for good,
+ * since no reply of its own will follow. An answer can come too late, as when the bot
+ * was restarting, and a turn that calls no further tool has none to give: then the
+ * message is still in line when the turn ends, to go as the next prompt.
  * Until Claude has it, every button on the ack still does what it says.
  *
  * What's waiting here is in the inbox as well (bot/inbox.ts), which is on disk,
@@ -107,7 +109,7 @@ import { hasSelfStartedTurn, whenRepliesSent } from '../../claude/monitor-relay.
 import { cancelRequest, clearQueue, isProcessing } from '../../claude/request-queue.js';
 import { cancelSecretRequest } from '../../claude/secret-request.js';
 import { stopTypedAnswers } from '../../claude/typed-answer.js';
-import { setMidTurnSource } from '../../claude/mid-turn-messages.js';
+import { setMidTurnSource, stepState, type ToolStep } from '../../claude/mid-turn-messages.js';
 import { turnWithClaude } from '../../claude/sent-turn.js';
 import { getPtyProvider } from '../../providers/claude-provider.js';
 import { hasGuestUsers, isAdmin } from '../../utils/admins.js';
@@ -234,7 +236,9 @@ interface QueuedMessage {
   diverting: boolean;
   /** Going in place of the turn, which is being stopped for it. */
   steering: boolean;
-  /** Handed to Claude during the turn it was waiting behind, so it has nothing left to wait for. */
+  /** The tool call it was handed to Claude with, during the turn it waits behind. That happens once. */
+  handedOver: ToolStep | undefined;
+  /** And it got there, so it has nothing left to wait for. */
   passedOn: boolean;
   /** Its place in the inbox, which outlives the bot. */
   item: InboxItem | undefined;
@@ -417,6 +421,7 @@ function noteArrival(ctx: Context, item: InboxItem | undefined): QueuedMessage |
     canBranch: forClaude && !command && ctx.chat?.type === 'private' && ctx.me?.has_topics_enabled === true,
     diverting: false,
     steering: item?.steering === true,
+    handedOver: item?.handedOver,
     passedOn: false,
     item,
     ackTimer: null,
@@ -431,6 +436,7 @@ function noteArrival(ctx: Context, item: InboxItem | undefined): QueuedMessage |
   }
   queued.set(key, entry);
   inFlight.set(entry.sessionKey, (inFlight.get(entry.sessionKey) ?? 0) + 1);
+  if (entry.handedOver) void followHandOver(entry);
   return entry;
 }
 
@@ -478,7 +484,7 @@ export function takeBackAllQueued(api: Api, sessionKey: SessionKey, kept?: Queue
   for (const entry of queued.values()) {
     if (entry === kept || entry.sessionKey !== sessionKey || entry.takenBack || entry.parked) continue;
     // Claude has it already, and stopping the turn doesn't take it back.
-    if (entry.passedOn) continue;
+    if (reachedClaude(entry)) continue;
     takeBack(api, entry, CANCELLED);
     count++;
   }
@@ -865,7 +871,7 @@ function sendAndLog(item: InboxItem): void {
  * is an answer to that prompt. Each of those goes when its turn comes.
  */
 function midTurnText(entry: QueuedMessage): string | null {
-  if (!entry.forClaude || entry.takenBack || entry.parked || entry.diverting || entry.steering) return null;
+  if (!entry.forClaude || entry.takenBack || entry.parked || entry.diverting || entry.steering || entry.handedOver) return null;
   const msg = entry.update.message;
   // A forward, or a message leading others, goes to the bundle handler, which labels it.
   if (msg.forward_origin || (msg as { bundle?: unknown }).bundle) return null;
@@ -877,9 +883,9 @@ function midTurnText(entry: QueuedMessage): string | null {
 }
 
 /**
- * Take the messages at the front of a session's line that Claude can be
- * handed now, in the order they came. The line is not jumped: the first
- * message that has to wait for the turn's end keeps everything behind it
+ * The messages at the front of a session's line that Claude can be handed now,
+ * with the result of `step`, in the order they came. The line is not jumped: the
+ * first message that has to wait for the turn's end keeps everything behind it
  * waiting too, a bot command included, since `/clear` then "now do X" means
  * something else with the order reversed.
  *
@@ -887,41 +893,78 @@ function midTurnText(entry: QueuedMessage): string | null {
  * tool calls are judged as that person's (the permission gate, auto-approve),
  * so only they and the admins may add to it; anyone else's message waits.
  */
-function takeForNextStep(sessionKey: string, startedBy: number | undefined): string[] {
-  const taken: string[] = [];
+function takeForNextStep(sessionKey: string, startedBy: number | undefined, step: ToolStep): string[] {
+  const going: { entry: QueuedMessage; text: string }[] = [];
   for (const entry of queued.values()) {
-    if (entry.sessionKey !== sessionKey || entry.takenBack || entry.parked || entry.passedOn) continue;
+    if (entry.sessionKey !== sessionKey || entry.takenBack || entry.parked || reachedClaude(entry)) continue;
     const text = midTurnText(entry);
     if (text === null) break;
     if (hasGuestUsers() && entry.senderId !== startedBy && !isAdmin(entry.senderId)) break;
-    entry.passedOn = true;
-    settle(entry.item);
-    taken.push(text);
-    notePassedOn(entry);
+    going.push({ entry, text });
   }
-  return taken;
+  if (going.length === 0) return [];
+  const state = stepState(step);
+  // Claude went on without waiting for this answer. The next tool's will do.
+  if (state !== undefined && state !== 'open') return [];
+  for (const { entry } of going) {
+    entry.handedOver = step;
+    noteOn(entry.item, { handedOver: step });
+    // A log that doesn't have the call isn't going to tell.
+    if (state === undefined) void passOn(entry);
+    else void followHandOver(entry);
+  }
+  return going.map(({ text }) => text);
+}
+
+/** Claude has the message, so there's nothing left to wait for. It leaves the inbox once its ack says so. */
+async function passOn(entry: QueuedMessage): Promise<void> {
+  entry.passedOn = true;
+  await notePassedOn(entry);
+  settle(entry.item);
+}
+
+/** Whether Claude got the message during the turn it waits behind. */
+function reachedClaude(entry: QueuedMessage): boolean {
+  if (!entry.passedOn && entry.handedOver && stepState(entry.handedOver) === 'carried') void passOn(entry);
+  return entry.passedOn;
+}
+
+/** The same, or it may be getting there right now. Then there's nothing to take back any more. */
+function withClaude(entry: QueuedMessage): boolean {
+  return reachedClaude(entry) || (entry.handedOver !== undefined && stepState(entry.handedOver) !== 'missed');
+}
+
+/** From the moment a message is handed over until it's known what came of it, so that its ack can say so. */
+async function followHandOver(entry: QueuedMessage): Promise<void> {
+  const key = entryKey(entry.chatId, entry.messageId);
+  while (queued.get(key) === entry && !entry.passedOn && withClaude(entry)) {
+    await new Promise((resolve) => setTimeout(resolve, HOLD_POLL_MS));
+  }
 }
 
 /** Say on the ack that Claude has the message, posting the ack if it wasn't due yet. */
-function notePassedOn(entry: QueuedMessage): void {
+async function notePassedOn(entry: QueuedMessage): Promise<void> {
   const api = botRef?.api;
   if (!api) return;
   if (entry.ackTimer) {
     stopAckTimer(entry);
     entry.ack = postAck(api, entry);
+    await entry.ack;
     return;
   }
-  void entry.ack
-    ?.then((ackId) => (ackId === undefined
-      ? undefined
-      : api.editMessageText(entry.chatId, ackId, PASSED_ON, { reply_markup: { inline_keyboard: [] } })))
-    .catch((err: unknown) => console.warn('[Queued] Could not update the ack:', sanitizeError(err)));
+  const ackId = await entry.ack;
+  if (ackId === undefined || ackId === null) return;
+  try {
+    await api.editMessageText(entry.chatId, ackId, PASSED_ON, { reply_markup: { inline_keyboard: [] } });
+  } catch (err) {
+    console.warn('[Queued] Could not update the ack:', sanitizeError(err));
+  }
 }
 
 /** Until nothing stands between this message and Claude, or it left the line. */
 async function waitForClaude(entry: QueuedMessage): Promise<void> {
   let ownTurnSince: number | null = null;
-  while (!entry.takenBack && !entry.parked && !entry.passedOn) {
+  while (!entry.takenBack && !entry.parked && !reachedClaude(entry)) {
     if (entry.diverting || isProcessing(entry.sessionKey)) {
       ownTurnSince = null;
     } else if (!getPtyProvider().isSessionGenerating(entry.sessionKey)) {
@@ -1038,8 +1081,8 @@ async function handleTakeBackTap(ctx: Context, key: string): Promise<void> {
   const sender = entry ?? setAside;
   if (!sender) return answerNoLongerWaiting(ctx);
 
-  if (entry?.takenBack || entry?.passedOn) {
-    await ctx.answerCallbackQuery({ text: entry.passedOn ? ALREADY_PASSED_ON : 'Already taken back.' });
+  if (entry && (entry.takenBack || withClaude(entry))) {
+    await ctx.answerCallbackQuery({ text: entry.takenBack ? 'Already taken back.' : ALREADY_PASSED_ON });
     return;
   }
 
@@ -1068,9 +1111,9 @@ async function handleParkTap(ctx: Context, key: string): Promise<void> {
   const entry = queued.get(key);
   if (!entry) return answerNoLongerWaiting(ctx);
 
-  if (entry.takenBack || entry.parked || entry.passedOn) {
+  if (entry.takenBack || entry.parked || withClaude(entry)) {
     await ctx.answerCallbackQuery({
-      text: entry.passedOn ? ALREADY_PASSED_ON : entry.takenBack ? 'Already taken back.' : 'Already set aside.',
+      text: entry.takenBack ? 'Already taken back.' : entry.parked ? 'Already set aside.' : ALREADY_PASSED_ON,
     });
     return;
   }
@@ -1112,13 +1155,13 @@ async function claimWaiting(ctx: Context, key: string): Promise<QueuedMessage | 
     await answerNoLongerWaiting(ctx);
     return undefined;
   }
-  if (entry.passedOn || entry.takenBack || entry.parked || entry.diverting || entry.steering) {
+  if (entry.takenBack || entry.parked || entry.diverting || entry.steering || withClaude(entry)) {
     await ctx.answerCallbackQuery({
-      text: entry.passedOn ? ALREADY_PASSED_ON
-        : entry.takenBack ? 'Already taken back.'
+      text: entry.takenBack ? 'Already taken back.'
         : entry.parked ? 'Already set aside.'
           : entry.diverting ? 'Already opening a branch.'
-            : 'Already stopping the turn for it.',
+            : entry.steering ? 'Already stopping the turn for it.'
+              : ALREADY_PASSED_ON,
     });
     return undefined;
   }
@@ -1331,6 +1374,8 @@ export async function seeThrough(item: InboxItem, handle: () => Promise<boolean>
 
 /** Why something from before the restart isn't gone on with unasked, if it isn't. */
 export function whyLeftOver(item: InboxItem): ParkedMessage['leftOver'] {
+  // Claude got it in time, and all that's left is to say so.
+  if (item.handedOver && stepState(item.handedOver) === 'carried') return undefined;
   if ((item.tries ?? 0) >= MAX_TRIES) return 'crashed';
   if (downForMs() <= LEFT_OVER_AFTER_MS) return undefined;
   // Claude went on with a turn it had, so what it has to say is still to come.

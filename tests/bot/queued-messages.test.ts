@@ -72,6 +72,7 @@ const { registerBotCommandName } = await import('../../src/claude/command-parser
 const { midTurnHookAnswer, midTurnNote, HOOK_ANSWER_PREFIX } = await import('../../src/claude/mid-turn-messages.js');
 const roster = await import('../../src/utils/admins.js');
 const { config } = await import('../../src/config.js');
+const { claudeLog } = await import('../helpers/claude-log.js');
 
 const CHAT = 42;
 const SENDER = 1; // In the suite's ALLOWED_USER_IDS, so an admin.
@@ -2403,5 +2404,100 @@ describe("a message Claude can read at its next step", () => {
     send('from the admin', { from: SENDER });
     await advance();
     expect(handedOver(hook({}, 77))).toContain('from the admin');
+  });
+
+  describe("going by Claude's log for whether it got there", () => {
+    const PASSED_ON = '📨 Passed to Claude, in the turn that was running.';
+    let log: ReturnType<typeof claudeLog>;
+    beforeEach(() => { log = claudeLog(); });
+    afterEach(() => log.remove());
+
+    /** 'second' waits behind the turn, and tool t1 has just finished with it as the hook's answer. */
+    async function handOver(): Promise<{ id: number; note: string }> {
+      send('first');
+      await advance();
+      const id = send('second');
+      await advance();
+      log.calls('t1');
+      const note = handedOver(hook(log.hookBody('t1')))!;
+      expect(note).toContain('second');
+      return { id, note };
+    }
+
+    it('says so only once it is there', async () => {
+      const { note } = await handOver();
+      await advance();
+      expect(edits()).not.toContain(PASSED_ON);
+
+      log.ends('t1', note);
+      await advance();
+      expect(edits()).toEqual([PASSED_ON]);
+      turns.get('first')!.release();
+      await advance();
+      expect(started).toEqual(['first']);
+    });
+
+    it('goes as the next prompt when it did not, and is offered to no other tool', async () => {
+      const { id } = await handOver();
+      log.ends('t1');
+      log.says('Next file.');
+      log.calls('t2');
+      expect(hook(log.hookBody('t2'))).toBeNull();
+      await advance();
+      expect(edits()).toEqual([]);
+
+      turns.get('first')!.release();
+      await advance();
+      expect(started).toEqual(['first', 'second']);
+      expect(acksFor(id)).toHaveLength(1);
+      expect(callsTo('deleteMessage')).toHaveLength(1);
+    });
+
+    it('is not handed to a tool Claude has already gone on from, but to the next', async () => {
+      send('first');
+      await advance();
+      send('second');
+      await advance();
+      log.calls('t1');
+      log.ends('t1');
+      // The hook of a tool that ended while the bot was away, and gave up on it.
+      expect(hook(log.hookBody('t1'))).toBeNull();
+
+      log.calls('t2');
+      expect(handedOver(hook(log.hookBody('t2')))).toContain('second');
+    });
+
+    it('keeps what comes after it behind it until that is known', async () => {
+      const { note } = await handOver();
+      send('third');
+      await advance();
+      log.calls('t2', 'msg_t1');
+      expect(hook(log.hookBody('t2'))).toBeNull();
+
+      log.ends('t1', note);
+      expect(handedOver(hook(log.hookBody('t2')))).toBe(midTurnNote(['third']));
+    });
+
+    it('is left alone by a /cancel right after it got there', async () => {
+      const { note } = await handOver();
+      log.ends('t1', note);
+      send('/cancel');
+      await advance();
+      expect(edits()).toEqual([PASSED_ON]);
+    });
+
+    it("can't be taken back while it may be getting there, and can once it didn't", async () => {
+      const { id } = await handOver();
+      await tapTakeBack(id);
+      expect(answers()).toEqual(['Claude already has it.']);
+
+      log.ends('t1');
+      log.says('Next file.');
+      await tapTakeBack(id);
+      expect(answers().at(-1)).toBe('Taken back.');
+      turns.get('first')!.release();
+      await advance();
+      expect(started).toEqual(['first']);
+    });
   });
 });
