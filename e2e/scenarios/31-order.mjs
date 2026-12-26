@@ -41,8 +41,9 @@ export default {
     await send(say('CURLEW'));
     await expectReplies(refocus, 'MARTEN', 'CURLEW');
 
-    const said = (await user.waitForQuiet({ after: away.id })).map((m) => m.text).join('\n');
-    if (!/Context compacted/.test(said)) throw new Error('No sign of the compact');
-    if (/FINISHED/.test(said)) throw new Error('The /steer let the turn go on');
+    const said = (await user.waitForQuiet({ after: away.id })).map((m) => m.text);
+    if (!said.some((text) => /Context compacted/.test(text))) throw new Error('No sign of the compact');
+    // At the start: the status line under a reply can repeat the prompt.
+    if (said.some((text) => /^FINISHED/.test(text))) throw new Error('The /steer let the turn go on');
   },
 };
