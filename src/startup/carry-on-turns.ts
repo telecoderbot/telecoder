@@ -42,13 +42,14 @@ export async function carryOnTurns(bot: Bot, notified: Set<string>): Promise<voi
 async function carryOn(bot: Bot, item: TurnItem): Promise<void> {
   const { turn, sessionKey } = item;
   const ctx = contextOf(bot, item);
-  const leftOver = allowedChatIds().has(parseSessionKey(sessionKey).chatId) ? whyLeftOver(item) : 'not-allowed';
+  const allowed = allowedChatIds().has(parseSessionKey(sessionKey).chatId);
+  const leftOver = allowed ? whyLeftOver(item) : 'not-allowed';
   if (leftOver) {
     console.log(`[Turns] ${sessionKey}: not going on with a turn from before the restart: ${leftOver}`);
     // What Claude had isn't sent twice, and a schedule sends its own again.
     if (leftOver === 'not-allowed' || turn.scheduled || turnWithClaude(journalOfTurn(item, turn))) settle(item);
     else askAboutLeftOver(item, leftOver);
-    if (leftOver !== 'not-allowed') await giveUp(ctx, item, turn).catch((err) => logFailure(item, err));
+    await giveUp(ctx, item, turn, allowed).catch((err) => logFailure(item, err));
     return;
   }
 

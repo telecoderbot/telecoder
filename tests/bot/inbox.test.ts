@@ -525,6 +525,33 @@ describe('a turn under way when the bot goes down', () => {
     expect(shownIn(live)).toBe('🛑 Cancelled');
   });
 
+  describe('in a chat that is not in .env', () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it('goes on for someone let in with /allow', async () => {
+      vi.stubEnv('ALLOWED_USER_IDS', '2,3');
+      await start();
+      (await import('../../src/utils/user-roster.js')).admitUser({ id: CHAT }, 2);
+      const live = await underWay();
+
+      await restart();
+      await answer('first');
+
+      await vi.waitFor(() => expect(shownIn(live)).toBe('answer to first'), WAIT);
+    });
+
+    it('stops looking like one that runs when the chat was let out, and nothing more is said there', async () => {
+      const live = await underWay();
+
+      vi.stubEnv('ALLOWED_USER_IDS', '2,3');
+      expect(await restart()).toEqual([]);
+
+      expect(shownIn(live)).toBe('⚠️ Interrupted');
+      expect(textsSent()).toEqual([]);
+      expect(onDisk()).toEqual([]);
+    });
+  });
+
   it('is said to be cut off when its claude is gone, with the prompt, and what waited behind it goes', async () => {
     const live = await underWay();
     await waitingNotice(send('second'));

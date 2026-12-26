@@ -88,6 +88,8 @@ reasoning — the commit bodies are the long form, this is the index.
 - **"Restarted and is ready" arrives when the last used thread was deleted.** It
   was sent to that thread all the same, and lost. It now goes to the most
   recently used thread that still exists.
+- **A restart treats people let in with `/allow` like those in `.env`.** Their
+  conversations weren't picked up at startup, and they got no recap.
 - **A button tapped long after its message was sent does what it says.** Telegram
   refuses the bot's answer to a tap after a while, and the bot then stopped
   there: a tap that waited behind a long turn did nothing.

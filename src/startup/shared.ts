@@ -10,14 +10,15 @@
 import type { Bot } from 'grammy';
 import { config } from '../config.js';
 import { sendParts, sendMarkdown } from '../telegram/send.js';
+import { allAllowedUserIds } from '../utils/user-roster.js';
 
 /** Options spread into a sendMessage call to keep a reply in its forum thread. */
 export type ThreadOpts = { message_thread_id?: number };
 
-/** Chat ids this instance is allowed to talk to — users and groups combined. */
+/** Chat ids this instance is allowed to talk to: users, those let in with /allow too, and groups. */
 export function allowedChatIds(): Set<number> {
   return new Set([
-    ...config.ALLOWED_USER_IDS,
+    ...allAllowedUserIds(),
     ...config.ALLOWED_GROUP_IDS,
   ]);
 }

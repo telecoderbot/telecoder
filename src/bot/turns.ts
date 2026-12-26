@@ -81,9 +81,9 @@ export async function wasCutOff(sessionKey: SessionKey): Promise<boolean> {
 /**
  * End a turn from before a restart without going on with it. What it left in the
  * chat stops looking like a turn that runs, and if Claude had its prompt, the chat
- * hears that it was cut off.
+ * hears that it was cut off: unless it isn't to `hear` anything from the bot any more.
  */
-export async function giveUp(ctx: Context, item: InboxItem, turn: StoredTurn): Promise<void> {
+export async function giveUp(ctx: Context, item: InboxItem, turn: StoredTurn, hear = true): Promise<void> {
   const journal = journalOfTurn(item, turn);
   await closeQuestions(ctx, item.sessionKey, turn, journal);
   if (messageSender.hasAnswer(journal)) return;
@@ -91,7 +91,7 @@ export async function giveUp(ctx: Context, item: InboxItem, turn: StoredTurn): P
     await messageSender.startStreaming(ctx, turn.prompt, journal);
     await messageSender.cancelStreaming(ctx, new TurnCutOffError());
   }
-  if (!turnWithClaude(journal)) return;
+  if (!hear || !turnWithClaude(journal)) return;
   const told = reportCutOff(ctx, item.sessionKey, turn);
   cutOff.set(item.sessionKey, told);
   await told;

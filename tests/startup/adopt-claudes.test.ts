@@ -127,6 +127,15 @@ describe('a claude that kept running', () => {
     expect(fake.spawned).toHaveLength(1);
   });
 
+  it('is taken over for someone let in with /allow too', async () => {
+    const pty = await leftRunning((k) => { k.sessionKey = '77'; });
+    sessions.byKey.set('77', sessions.byKey.get(KEY)!);
+    const { provider, adopt } = await bot();
+    (await import('../../src/utils/user-roster.js')).admitUser({ id: 77 }, Number(KEY));
+    await adopt();
+    expect(provider.getSessionPid('77')).toBe(pty.pid);
+  });
+
   it.each<[string, { tries?: number }[], boolean]>([
     ['goes on', [{ tries: 1 }], true],
     ["isn't there any more, so that the rest is claude's own", [], false],
