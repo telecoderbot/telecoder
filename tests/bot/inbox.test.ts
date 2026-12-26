@@ -42,8 +42,8 @@ const fx = vi.hoisted(() => {
     nextId: 5000,
     /** Whether Claude is waiting for the user to send a secret. */
     secretAsked: false,
-    /** Messages that don't land until `until` resolves. */
-    held: undefined as { text: RegExp; until: Promise<void> } | undefined,
+    /** Calls to Telegram, by the text in them or their method, that don't land until `until` resolves. */
+    held: undefined as { text?: RegExp; method?: string; until: Promise<void> } | undefined,
     /** What opens a branch, in place of the real thing. */
     openBranch: undefined as BranchOpener | undefined,
     /** Claude Code's /btw, for the tests that ask it something: what was asked, and the answer it gives. */
@@ -179,7 +179,7 @@ async function start(): Promise<Running> {
     if (method === 'getMe') return { ok: true, result: bot.botInfo } as never;
     const call: (typeof fx.calls)[number] = { method, payload: payload as Record<string, unknown> };
     fx.calls.push(call);
-    if (fx.held?.text.test(String(call.payload.text))) await fx.held.until;
+    if (fx.held && (fx.held.method === method || fx.held.text?.test(String(call.payload.text)))) await fx.held.until;
     if (method === 'sendMessage') {
       call.sentId = fx.nextId++;
       return { ok: true, result: { message_id: call.sentId, date: 0, chat: { id: CHAT, type: 'private' } } } as never;
@@ -439,6 +439,34 @@ describe('a message waiting behind a turn when the bot goes down', () => {
       await answer('first');
       await promptsAre('second');
     });
+  });
+
+  it('goes as it was edited while it was set aside, once it has its place back', async () => {
+    fx.slowToStop = true;
+    const [second] = await waitingBehindATurn('second');
+    await tap(`queued:park:${second}`);
+    await edit(second!, 'second, but better');
+    void tap(`queued:steer:${second}`);
+    await vi.waitFor(() => expect(onDisk()).toEqual(['first', 'second, but better']), WAIT);
+
+    fx.slowToStop = false;
+    await restart();
+
+    await promptsAre('second, but better');
+  });
+
+  it('has its notice taken down by the next bot when its turn started just before', async () => {
+    const [second] = await waitingBehindATurn('second');
+    const notice = await waitingNotice(second!);
+    fx.held = { method: 'deleteMessage', until: new Promise(() => {}) };
+    await answer('first');
+    await promptsAre('first', 'second');
+
+    fx.held = undefined;
+    await restart();
+
+    await vi.waitFor(() => expect(callsTo('deleteMessage').map((c) => c.payload.message_id)).toEqual([notice]), WAIT);
+    await answer('second');
   });
 
   it('goes in a branch when that was being opened for it, and not in the running conversation', async () => {
@@ -704,6 +732,22 @@ describe('messages still being gathered when the bot goes down', () => {
     expect(onDisk()).toHaveLength(1);
   });
 
+  it('stay together when the one leading them is edited while they wait', async () => {
+    now.config.FORWARD_COMMENT_WAIT_MS = 100;
+    send('first');
+    await promptsAre('first');
+    const comment = send('these two');
+    send('it is 4', CHAT, FORWARDED);
+    await waitingNotice(comment);
+
+    await edit(comment, 'is this right?');
+    await answer('first');
+
+    await vi.waitFor(() => expect(fx.prompts).toHaveLength(2), WAIT);
+    expect(fx.prompts[1]).toContain('is this right?');
+    expect(fx.prompts[1]).toContain('it is 4');
+  });
+
   it('go as they were once in line, and are not gathered with each other', async () => {
     now.config.FORWARD_COMMENT_WAIT_MS = 100;
     commentWaitMs = 100;
@@ -779,6 +823,25 @@ describe('what is said in a group', () => {
     await restart();
 
     await promptsAre('second');
+  });
+});
+
+describe('a voice note that is being transcribed when the bot goes down', () => {
+  it('is transcribed by the next one, which takes down the message that says so', async () => {
+    vi.stubEnv('GROQ_API_KEY', 'test');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    await start();
+    const transcribing = () => callsTo('sendMessage').find((c) => c.payload.text === '🎤 Transcribing...')?.sentId;
+    fx.held = { method: 'getFile', until: new Promise(() => {}) };
+    send('', CHAT, { text: undefined, entities: undefined, voice: { file_id: 'v', file_unique_id: 'v', duration: 3 } });
+    await vi.waitFor(() => expect(callsTo('getFile')).toHaveLength(1), WAIT);
+    const before = transcribing();
+
+    await restart();
+
+    await vi.waitFor(() => expect(callsTo('getFile')).toHaveLength(1), WAIT);
+    expect(callsTo('deleteMessage').map((c) => c.payload.message_id)).toEqual([before]);
+    expect(transcribing()).not.toBe(before);
   });
 });
 
@@ -873,6 +936,19 @@ describe('a side question', () => {
     await restart();
     await pause(100);
     expect(textsSent()).toEqual([]);
+  });
+
+  it('is not asked again after hours, and its notice says so', async () => {
+    await withBtw();
+    send('/btw which fruit?');
+    await vi.waitFor(() => expect(fx.btw!.asked).toEqual(['which fruit?']), WAIT);
+    const notice = callsTo('sendMessage').find((c) => ASKING.test(String(c.payload.text)))!.sentId!;
+
+    fx.btw = { asked: [], answer: never };
+    await restart({ goneFor: 2 * HOUR });
+
+    await vi.waitFor(() => expect(shownIn(notice)).toMatch(/^⌛ No longer waiting/), WAIT);
+    expect(fx.btw.asked).toEqual([]);
   });
 
   it('is not asked again when only its answer was still to be posted', async () => {

@@ -11,6 +11,7 @@ import type { Context } from 'grammy';
 import type { ToolResultEvent } from '../../src/providers/types.js';
 
 const { ActionLogger } = await import('../../src/telegram/action-logger.js');
+const { memoryJournal } = await import('../../src/claude/journal.js');
 
 const SESSION = '111';
 
@@ -71,6 +72,26 @@ describe('ActionLogger.startNewMessage', () => {
     // The turn is still running, and the new log says what for.
     expect(second).toContain('⏳');
     expect(second).toContain('fix the build');
+  });
+
+  it('leaves the closed log alone after a restart, also when an edit of it landed late', async () => {
+    const logger = new ActionLogger();
+    const { ctx, api } = fakeChat();
+    const journal = memoryJournal();
+    await logger.initialize(ctx, SESSION, undefined, 'fix the build', journal);
+    await logger.addToolResult(SESSION, bash('ls'), 20, 2000);
+    expect(journal.get('log')).toMatchObject({ messageId: 100 });
+
+    let land!: (landed: true) => void;
+    api.editMessageText.mockReturnValueOnce(new Promise((resolve) => { land = resolve; }));
+    await logger.addToolResult(SESSION, bash('cat a'), 20, 2000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api.editMessageText).toHaveBeenCalledTimes(1);
+    logger.startNewMessage(SESSION);
+    land(true);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(journal.get('log')).toBeUndefined();
   });
 
   it('closes the new log, not the closed one again, when the turn ends', async () => {

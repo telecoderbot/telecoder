@@ -70,6 +70,8 @@ reasoning — the commit bodies are the long form, this is the index.
   to be forgotten with it.
 - **A turn cancelled before Claude wrote anything ends as *🛑 Cancelled*.** Its live
   message was left as just `…`.
+- **Editing a queued message keeps what was sent with it.** An edit to the comment
+  on forwarded messages, or to the caption of an album, sent Claude that one alone.
 - **The log leaves out secrets.** A failed request to Telegram could be logged with
   its URL, which has the bot's token in it.
 - **A dialog closes when its Claude Code dies.** With a permission prompt or a menu

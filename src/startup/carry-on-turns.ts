@@ -12,7 +12,7 @@ import { Context, type Bot } from 'grammy';
 import { buildSyntheticCtx } from '../claude/synthetic-ctx.js';
 import { turnWithClaude } from '../claude/sent-turn.js';
 import { countTry, journalOfTurn, settle, waitingItems, type InboxItem, type StoredTurn } from '../bot/inbox.js';
-import { askAboutLeftOver, seeThrough, waitInLine, whyLeftOver } from '../bot/middleware/queued-messages.js';
+import { askAboutLeftOver, seeThrough, takeDownAck, waitInLine, whyLeftOver } from '../bot/middleware/queued-messages.js';
 import { carryOut, giveUp, wasCutOff, whenBack } from '../bot/turns.js';
 import { sanitizeError } from '../utils/sanitize.js';
 import { allowedChatIds } from './shared.js';
@@ -47,13 +47,18 @@ async function carryOn(bot: Bot, item: TurnItem): Promise<void> {
   if (leftOver) {
     console.log(`[Turns] ${sessionKey}: not going on with a turn from before the restart: ${leftOver}`);
     // What Claude had isn't sent twice, and a schedule sends its own again.
-    if (leftOver === 'not-allowed' || turn.scheduled || turnWithClaude(journalOfTurn(item, turn))) settle(item);
-    else askAboutLeftOver(item, leftOver);
+    if (leftOver === 'not-allowed' || turn.scheduled || turnWithClaude(journalOfTurn(item, turn))) {
+      void takeDownAck(bot.api, item);
+      settle(item);
+    } else {
+      askAboutLeftOver(item, leftOver);
+    }
     await giveUp(ctx, item, turn, allowed).catch((err) => logFailure(item, err));
     return;
   }
 
   countTry(item);
+  void takeDownAck(bot.api, item);
   const wasRunning = item.started;
   const back = whenBack(item);
   // In the request queue at once, so the turns of a chat go in the order they were in.

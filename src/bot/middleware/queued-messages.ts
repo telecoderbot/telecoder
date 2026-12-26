@@ -463,6 +463,18 @@ async function changeAck(entry: QueuedMessage, change: (ackId: number) => Promis
   }
 }
 
+/** Take down the ack of something that went on, for the bot before this one, which didn't get to it. */
+export async function takeDownAck(api: Api, item: InboxItem): Promise<void> {
+  const { ackId, sessionKey } = item;
+  if (ackId === undefined) return;
+  noteOn(item, { ackId: undefined });
+  try {
+    await api.deleteMessage(parseSessionKey(sessionKey).chatId, ackId);
+  } catch (err) {
+    console.warn('[Queued] Could not take down the ack:', sanitizeError(err));
+  }
+}
+
 /** The wait is over and the message is going through, so the ack has served. */
 function release(api: Api, entry: QueuedMessage): void {
   const key = entryKey(entry.chatId, entry.messageId);
@@ -1058,6 +1070,9 @@ export async function handleEditedMessage(ctx: Context): Promise<void> {
   if (config.GROUP_REQUIRE_MENTION) stripBotMention(edited, ctx.me);
   // As did /later's handler, which an edit doesn't reach either.
   if (setAside?.command) stripCommand(edited, LATER_COMMAND);
+  // What was gathered into it still goes with it.
+  const { album, bundle } = waiting.update.message as { album?: Message[]; bundle?: Message[] };
+  Object.assign(edited, album && { album }, bundle && { bundle });
   waiting.update.message = edited;
   if (setAside) saveParked();
   else noteEdited(queued.get(key)?.item);

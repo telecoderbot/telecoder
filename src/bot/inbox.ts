@@ -97,7 +97,7 @@ const itemSchema = z.object({
   update: z.custom<Update>((value) => isRecord(value) && (isRecord(value.message) || isRecord(value.callback_query))),
   /** It had joined the line: gathered, checked, and rewritten where that's needed. */
   inLine: z.boolean().optional(),
-  /** The "⏳ Queued" notice in the chat. */
+  /** The message in the chat that says it's waiting, or being worked on. It comes down with that. */
   ackId: z.number().optional(),
   /** Going in place of the turn, which is being stopped for it. */
   steering: z.boolean().optional(),
@@ -263,11 +263,12 @@ export function keep(sessionKey: SessionKey, update: Update, state: ItemState = 
   return item;
 }
 
-/** Back in, for a message that left the line and then got its place in it back. */
+/** Back in, for a message that left the line and then got its place in it back. It may have been edited meanwhile. */
 export function putBack(item: InboxItem | undefined, changes: ItemState): void {
   if (!item) return;
   items.set(item.key, item);
   byUpdate.set(item.update, item);
+  copies.set(item, structuredClone(item.update));
   noteOn(item, changes);
 }
 

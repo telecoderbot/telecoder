@@ -18,7 +18,7 @@
  */
 
 import { GrammyError, type Api, type Context } from 'grammy';
-import { memoryJournal, uninterrupted, type Journal } from '../claude/journal.js';
+import { finish, memoryJournal, uninterrupted, type Journal } from '../claude/journal.js';
 import { EntityText, type EntityMessage } from './entities.js';
 import { promptLabel, cutLabel } from './prompt-label.js';
 import { isMessageGone } from './send.js';
@@ -400,9 +400,10 @@ export class ActionLogger {
     }
   }
 
-  /** Note the log as it is in the chat now, for the next bot. */
+  /** Note the log as it is in the chat now, for the next bot. Not one that another has taken over from meanwhile. */
   private keepLog(state: ActionLogState): void {
     const { messageId, entries, total } = state;
+    if (this.logStates.get(state.sessionKey) !== state) return;
     if (messageId !== null) state.journal.set('log', { messageId, entries, total } satisfies KeptLog);
   }
 
@@ -653,7 +654,9 @@ export class ActionLogger {
       const view: LogView = { live: false };
       const { text, entities } = this.renderActionLog(state, this.entriesThatFit(state, view), view);
       if (JSON.stringify({ text, entities }) === state.lastDrawn) return;
-      await state.api.editMessageText(state.chatId, state.messageId, text, { entities });
+      const { messageId } = state;
+      // Nobody would close it after this bot.
+      await finish(() => state.api.editMessageText(state.chatId, messageId, text, { entities }));
     } catch (error) {
       if (error instanceof GrammyError) {
         const msg = error.message.toLowerCase();

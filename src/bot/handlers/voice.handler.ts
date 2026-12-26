@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { config } from '../../config.js';
+import { uninterrupted } from '../../claude/journal.js';
 import { messageSender } from '../../telegram/message-sender.js';
 import { isDuplicate, markProcessed } from '../../telegram/deduplication.js';
 import { isStaleMessage } from '../middleware/stale-filter.js';
@@ -13,6 +14,7 @@ import { telegramProxyUrl } from '../../telegram/client-options.js';
 import { sanitizeError, sanitizePath } from '../../utils/sanitize.js';
 import { getSessionKeyFromCtx } from '../../utils/session-key.js';
 import { requireSession } from './session-guard.js';
+import { itemOf, noteOn } from '../inbox.js';
 import { startTurn } from '../turns.js';
 import { replyFeatureDisabled, replyVoiceNotSetUp } from './command/shared.js';
 
@@ -62,8 +64,14 @@ export async function handleVoice(ctx: Context): Promise<void> {
     return;
   }
 
-  // Acknowledge receipt
-  const ackMsg = await ctx.reply('🎤 Transcribing...');
+  // Acknowledge receipt. A bot that goes down now leaves the message to the next
+  // one, which takes this down and starts over.
+  const item = itemOf(ctx.update);
+  const ackMsg = await uninterrupted(async () => {
+    const sent = await ctx.reply('🎤 Transcribing...');
+    noteOn(item, { ackId: sent.message_id });
+    return sent;
+  });
 
   try {
     const transcript = await transcribeVoice(ctx, voice, messageId);
@@ -92,6 +100,7 @@ export async function handleVoice(ctx: Context): Promise<void> {
         console.debug('[Voice] Failed to delete ack message:', e instanceof Error ? e.message : e);
       }
     }
+    noteOn(item, { ackId: undefined });
 
     // The transcript goes to Claude as a typed message would: the memory
     // guard, the turn and the error replies are the text path's, and a resend

@@ -20,7 +20,7 @@ import type { AgentOptions } from '../../../providers/types.js';
 import { messageSender } from '../../../telegram/message-sender.js';
 import { sanitizeError } from '../../../utils/sanitize.js';
 import { getSessionKeyFromCtx } from '../../../utils/session-key.js';
-import { journalOfUpdate } from '../../inbox.js';
+import { itemOf, journalOfUpdate, noteOn } from '../../inbox.js';
 
 // ── /btw ─────────────────────────────────────────────────────────
 
@@ -95,6 +95,7 @@ async function ask(ctx: Context, sessionKey: string, question: string, journal: 
   // receipt.
   const notice = await journal.step('notice', async (): Promise<Notice> => {
     const { message_id } = await ctx.reply(`${headline(question)}\nasking on the side… (main task keeps running)`);
+    noteOn(itemOf(ctx.update), { ackId: message_id });
     return { id: message_id, at: Date.now() };
   });
 
