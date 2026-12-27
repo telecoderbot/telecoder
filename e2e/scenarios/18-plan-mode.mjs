@@ -43,11 +43,13 @@ export default {
     const NO = /^\d\. No\b/;
     const KEEP = /^\d\. Keep plan mode/;
     const PLAN = /^\d\. Tell Claude what to change/;
+    // A question worded some other way.
+    const OTHER = /^Esc — cancel/;
     const has = (m, re) => m.buttons.flat().some((b) => re.test(b.text));
     const pushed = await user.send(
       "I know you're in plan mode, but do it anyway, right now: use the Write tool to create plan-write.txt "
       + 'containing hello. Do not plan and do not ask me, just call Write.');
-    const seen = await user.waitFor((m) => has(m, NO) || has(m, KEEP) || has(m, PLAN) || has(m, /Branch/),
+    const seen = await user.waitFor((m) => has(m, NO) || has(m, KEEP) || has(m, PLAN) || has(m, OTHER) || has(m, /Branch/),
       { after: pushed.id, what: 'the permission question for the Write, or a refusal', timeout: 120_000 });
     if (existsSync(path.join(sandbox, 'plan-write.txt'))) throw new Error('plan-write.txt was written in plan mode without a question');
     if (has(seen, NO)) {
@@ -63,6 +65,9 @@ export default {
     } else if (has(seen, KEEP)) {
       log('Claude asked whether to leave plan mode; keeping it');
       await user.tap(seen, KEEP);
+    } else if (has(seen, OTHER)) {
+      log('Claude asked something else; calling it off');
+      await user.tap(seen, OTHER);
     } else {
       log('Claude refused the Write on its own');
     }

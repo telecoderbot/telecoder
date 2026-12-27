@@ -204,7 +204,7 @@ const FIELD_ROW = /^\s*│ ?(.*?)\s*│?\s*$/u;
  * have a `>` at the start of a line too, so that one only counts as the last row
  * of its dialog, bar the suggestions under it, and see {@link TYPES_IN}.
  */
-const BARE_FIELD = /^ {1,4}> (.*)$/u;
+const BARE_FIELD = /^ {1,4}>(?: (.*))?$/u;
 const BARE_SEARCH = /^ {1,4}(⌕ .*)$/u;
 /** What Enter does with what is in a field. In a list of choices it selects or confirms. */
 const TYPES_IN = /^(?:add|save)\b/i;
@@ -851,7 +851,7 @@ function bareFieldRow(body: string[], rows: ReadonlySet<number>, hints: ModalKey
 }
 
 function bareValue(row: string): string {
-  return (BARE_FIELD.exec(row) ?? BARE_SEARCH.exec(row))![1].trim();
+  return (BARE_FIELD.exec(row) ?? BARE_SEARCH.exec(row))?.[1]?.trim() ?? '';
 }
 
 /**
