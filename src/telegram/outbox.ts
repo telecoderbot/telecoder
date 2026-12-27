@@ -57,7 +57,13 @@ export function isRefusedForNow(error: unknown): error is GrammyError {
   return error instanceof GrammyError && error.error_code === 429;
 }
 
-function mustWait(chatId: number): boolean {
+/** Telegram will never take this: it says no to the message or the chat, whenever it's sent. */
+export function isRefusedForGood(error: unknown): error is GrammyError {
+  return error instanceof GrammyError && error.error_code !== 429 && error.error_code < 500;
+}
+
+/** Nothing can go to this chat yet: Telegram refuses it, or what it refused before is still to go first. */
+export function takesNothingYet(chatId: number): boolean {
   return blockedUntil(chatId) > Date.now() || held().some((h) => h.payload.chat_id === chatId);
 }
 
@@ -85,7 +91,7 @@ export async function sendOrHold<T extends { message_id: number }>(
   send: () => Promise<T>,
 ): Promise<number | null> {
   let retryAfter: number | undefined;
-  if (!mustWait(payload.chat_id)) {
+  if (!takesNothingYet(payload.chat_id)) {
     try {
       return (await send()).message_id;
     } catch (error) {
@@ -173,7 +179,7 @@ async function deliver(api: Api, { method, payload }: Held): Promise<void> {
       await call({ ...payload, entities: [] });
     }
   } catch (error) {
-    if (!(error instanceof GrammyError) || error.error_code === 429 || error.error_code >= 500) throw error;
+    if (!isRefusedForGood(error)) throw error;
     console.warn(`[Outbox] ${payload.chat_id}: Telegram won't take a ${method} that waited:`, sanitizeError(error));
   }
 }

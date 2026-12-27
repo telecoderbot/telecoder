@@ -7,6 +7,7 @@
  */
 
 import { Context } from 'grammy';
+import type { Message } from 'grammy/types';
 import * as fs from 'fs';
 import * as path from 'path';
 import { execFile } from 'child_process';
@@ -18,9 +19,10 @@ import { getModel } from '../../../providers/provider-router.js';
 import { getPtyProvider } from '../../../providers/claude-provider.js';
 import { claudesOutliveRestart } from '../../../claude/pty-backend.js';
 import { readMemory } from '../../../utils/memory-pressure.js';
-import { EntityText, type EntityMessage } from '../../../telegram/entities.js';
+import { EntityText, plain, type EntityMessage } from '../../../telegram/entities.js';
 import { messageSender } from '../../../telegram/message-sender.js';
-import { replyFormatted, replyParts } from '../../../telegram/send.js';
+import { inThreadOf, replyOrHold } from '../../../telegram/outbox.js';
+import { replyFormatted, replyParts, type Formatted } from '../../../telegram/send.js';
 import { getSessionKeyFromCtx } from '../../../utils/session-key.js';
 import { PROJECT_ROOT } from './shared.js';
 import { continueLastSession, handleClear } from './session.js';
@@ -58,6 +60,8 @@ import {
   updateCommand,
 } from '../../../utils/npm-version.js';
 import { describeClaudeVersion } from '../../../claude/tested-cli-version.js';
+import { sanitizeError } from '../../../utils/sanitize.js';
+import { withoutStatusMessage } from '../../../restart-when-idle.js';
 
 /** Write the reload marker so autoResumeAfterReload picks up sessions on restart. */
 export function writeReloadMarker(): void {
@@ -77,12 +81,28 @@ export function writeReloadMarker(): void {
 }
 
 /**
- * Say something about a restart or a build. The answer of a turn that is running
- * goes below it: up in its live message, above these, it would be easy to miss.
+ * Say that a restart or a build is under way. It goes ahead whether or not this gets
+ * through: Telegram can refuse all the bot sends for hours, and that's no reason not
+ * to restart. The message, if it did get through.
+ *
+ * The answer of a turn that is running goes below it: up in its live message, above
+ * these, it would be easy to miss.
  */
-async function announce(ctx: Context, text: string): Promise<void> {
-  await ctx.reply(text);
-  messageSender.noteInterveningPost(getSessionKeyFromCtx(ctx)?.sessionKey);
+async function announce(ctx: Context, text: Formatted): Promise<Message.TextMessage | undefined> {
+  try {
+    const sent = await replyFormatted(ctx, text);
+    messageSender.noteInterveningPost(getSessionKeyFromCtx(ctx)?.sessionKey);
+    return sent;
+  } catch (err) {
+    console.warn('[Restart] Going ahead without the message that says so:', sanitizeError(err));
+    return undefined;
+  }
+}
+
+/** Say why a restart or a build didn't happen: later, when Telegram takes nothing now. */
+async function reportFailure(ctx: Context, text: Formatted): Promise<void> {
+  const message = typeof text === 'string' ? plain(text) : text;
+  await replyOrHold(ctx, message.text, { entities: message.entities });
 }
 
 /** Offer to bring the conversation back, unless that happens by itself: Claude Code keeps running, or the recap comes. */
@@ -548,15 +568,15 @@ async function performRestart(ctx: Context, scope: RestartScope): Promise<void> 
   // Single-instance mode — the supervisor restarts us once we exit
   const planned = await planRestart();
   if ('error' in planned) {
-    await replyFormatted(ctx, new EntityText().add('❌ Cannot restart.').newline(2).append(planned.error).build());
+    await reportFailure(ctx, new EntityText().add('❌ Cannot restart.').newline(2).append(planned.error).build());
     return;
   }
 
   if (config.AUTO_RESTORE_SESSION) {
-    await ctx.reply('🔁 Restarting bot.\n\n⏳ Session will be restored automatically.');
+    await announce(ctx, '🔁 Restarting bot.\n\n⏳ Session will be restored automatically.');
     writeReloadMarker();
   } else {
-    await replyFormatted(
+    await announce(
       ctx,
       new EntityText()
         .add('🔁 Restarting bot.')
@@ -604,9 +624,9 @@ async function askFullRestart(ctx: Context): Promise<void> {
 
 async function performFullRestart(ctx: Context): Promise<void> {
   if (config.AUTO_RESTORE_SESSION) {
-    await ctx.reply('♻️ Restarting TeleCoder completely.\n\n⏳ Sessions will be restored automatically.');
+    await announce(ctx, '♻️ Restarting TeleCoder completely.\n\n⏳ Sessions will be restored automatically.');
   } else {
-    await ctx.reply('♻️ Restarting TeleCoder completely.\n\n⏳ Please wait ~20 seconds.');
+    await announce(ctx, '♻️ Restarting TeleCoder completely.\n\n⏳ Please wait ~20 seconds.');
     await sendRestoreButtons(ctx);
   }
   requestFullRestart(config.AUTO_RESTORE_SESSION);
@@ -790,7 +810,7 @@ async function performRebuild(ctx: Context, scope: RebuildScope): Promise<void> 
     await runBuild();
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
-    await ctx.reply(`❌ Build failed. Aborting reload.\n\n${message.slice(-500).slice(0, 400)}`);
+    await reportFailure(ctx, `❌ Build failed. Aborting reload.\n\n${message.slice(-500).slice(0, 400)}`);
     return;
   }
 
@@ -823,7 +843,7 @@ async function performRebuild(ctx: Context, scope: RebuildScope): Promise<void> 
   // still alive to say it.
   const planned = await planRestart();
   if ('error' in planned) {
-    await replyFormatted(
+    await reportFailure(
       ctx,
       new EntityText()
         .add('✅ Build succeeded, but the bot cannot restart itself.')
@@ -849,12 +869,12 @@ async function performRebuild(ctx: Context, scope: RebuildScope): Promise<void> 
 async function restartAllWhenIdle(ctx: Context, warning: string): Promise<void> {
   const chatId = ctx.chat?.id;
   if (chatId === undefined) return;
-  const status = await ctx.reply('✅ Build succeeded. Restarting each instance once it has nothing left to finish...');
+  const status = await announce(ctx, '✅ Build succeeded. Restarting each instance once it has nothing left to finish...');
 
   const names = await requestRestartAllWhenIdle({
     autoResume: config.AUTO_RESTORE_SESSION,
     chatId,
-    messageId: status.message_id,
+    messageId: status?.message_id ?? withoutStatusMessage(inThreadOf(ctx).message_thread_id),
     note: warning || undefined,
   });
   if (names !== null) return;
@@ -864,11 +884,8 @@ async function restartAllWhenIdle(ctx: Context, warning: string): Promise<void> 
   const text = '✅ Build succeeded, but the launcher did not take the restart — it is running code from '
     + `before "when idle" existed, so nothing is restarting. To pick it up, ${launcherRestartHint()}; that drops `
     + 'every live session. /botrebuild all restarts the instances now instead.';
-  try {
-    await ctx.api.editMessageText(chatId, status.message_id, text);
-  } catch {
-    await ctx.reply(text);
-  }
+  const said = status && await ctx.api.editMessageText(chatId, status.message_id, text).then(() => true, () => false);
+  if (!said) await reportFailure(ctx, text);
 }
 
 /**
@@ -904,7 +921,7 @@ export async function handleBotRebuild(ctx: Context): Promise<void> {
         : rest === 'idle' || rest === 'all idle' ? 'idle'
           : undefined;
   if (scope) {
-    if (lead) await replyFormatted(ctx, lead);
+    if (lead) await announce(ctx, lead);
     await performRebuild(ctx, scope);
     return;
   }
@@ -962,23 +979,23 @@ async function sendRebuildMenu(ctx: Context, lead: EntityMessage | undefined, of
  */
 async function pullForRebuild(ctx: Context): Promise<EntityMessage | undefined> {
   const chatId = ctx.chat?.id;
-  const ack = await ctx.reply('⬇️ Pulling…');
+  const ack = await announce(ctx, '⬇️ Pulling…');
   let result: PullResult;
   try {
     result = await pullTrackedBranch(PROJECT_ROOT);
   } finally {
-    if (chatId !== undefined) await ctx.api.deleteMessage(chatId, ack.message_id).catch(() => {});
+    if (chatId !== undefined && ack) await ctx.api.deleteMessage(chatId, ack.message_id).catch(() => {});
   }
 
   switch (result.kind) {
     case 'untracked':
-      await ctx.reply("⚠️ This checkout isn't on a branch that tracks a remote, so there's nothing to pull. Nothing was built.");
+      await reportFailure(ctx, "⚠️ This checkout isn't on a branch that tracks a remote, so there's nothing to pull. Nothing was built.");
       return undefined;
     case 'failed': {
       const what = result.step === 'pull'
         ? `❌ Couldn't pull ${result.ref}, so nothing was built. Only a fast-forward is done here: a pull that needs a merge, or would overwrite uncommitted changes, is left to you.`
         : `❌ Pulled ${result.ref}, but npm install failed, so nothing was built. The pulled code is on disk; the running bot is unchanged.`;
-      await replyParts(ctx, new EntityText().add(what).newline(2).pre(result.message.slice(-1500)).build());
+      await reportFailure(ctx, new EntityText().add(what).newline(2).pre(result.message.slice(-1500)).build());
       return undefined;
     }
     case 'up-to-date':

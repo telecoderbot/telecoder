@@ -144,7 +144,8 @@ export function requestFullRestart(autoResume = false): boolean {
 
 /**
  * Ask the launcher to restart every worker once each has nothing left to
- * finish, reporting progress by editing `messageId` in `chatId`. Resolves
+ * finish, reporting progress by editing `messageId` in `chatId`, or what
+ * withoutStatusMessage (restart-when-idle.ts) gives when there is none. Resolves
  * with the instances it is waiting on, or null when the launcher doesn't
  * answer — one that predates this request never will.
  */

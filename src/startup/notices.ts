@@ -21,6 +21,7 @@ import { sanitizeError } from '../utils/sanitize.js';
 import { isThreadForgotten, isThreadGoneError } from '../bot/deleted-threads.js';
 import { tellCutOff } from '../bot/turns.js';
 import { messageSender } from '../telegram/message-sender.js';
+import { sendOrHold } from '../telegram/outbox.js';
 import { allowedChatIds, threadOpts } from './shared.js';
 
 const cutOffSchema = z.object({
@@ -91,8 +92,11 @@ export async function notifyRestartComplete(bot: Bot, notified: Set<string>): Pr
     }
     const { chatId, threadId } = parseSessionKey(sessionKey);
     try {
-      // Plain text, no formatting to carry.
-      await bot.api.sendMessage(chatId, text, threadOpts(threadId));
+      // Plain text, no formatting to carry. When Telegram takes nothing now it goes
+      // out later: nothing else has said that the restart went ahead.
+      const opts = threadOpts(threadId);
+      const id = await sendOrHold(bot.api, { chat_id: chatId, text, ...opts }, () => bot.api.sendMessage(chatId, text, opts));
+      if (id === null) return;
       // The answer of a turn that went on over the restart goes below this.
       messageSender.noteInterveningPost(sessionKey);
       console.log(`[Restart] Confirmed restart to ${sessionKey}`);

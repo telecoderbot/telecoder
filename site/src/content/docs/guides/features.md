@@ -64,8 +64,9 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
   back, together with those you sent meanwhile
 - When Telegram refuses the bot for a while because it sent too much, Claude goes on
   working. Its answers are kept, also over a restart, and go out in order as soon as
-  Telegram takes them. In a long or busy turn the live message is updated less often, so
-  that it rarely comes to that
+  Telegram takes them. A restart or rebuild goes ahead too, as long as you say which bots
+  (`/botrestart one`, `/botrebuild idle`), since the menu can't get through either. In a
+  long or busy turn the live message is updated less often, so that it rarely comes to that
 - Chats carry on by themselves after a restart, and with several bots (or one in an
   `instances.json`) Claude Code [keeps running through it](multiple-bots.md): the turn it is
   on goes on in the same live message, and so do its background tasks

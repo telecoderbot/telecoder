@@ -8,7 +8,8 @@
  * restarts it the way it restarts any worker. The bot that ran the command
  * shows the launcher's tally in one message, edited as instances go
  * ('drain_render') — whichever incarnation of that bot is live by then, since
- * it may well have restarted first.
+ * it may well have restarted first. When Telegram refused that message, the
+ * restart goes ahead without one, and how it ended is said in the end.
  *
  * "Nothing left" is several things, because no one of them sees everything:
  *  - updates still in the middleware chain, such as a bot command that is under
@@ -37,6 +38,7 @@ import { sessionsWithBackgroundShell, sessionsWithOnlyBackgroundShell } from './
 import { sessionsWithPendingWakeup } from './claude/session-wakeups.js';
 import { topicCallsInFlight } from './claude/auto-topic-haiku.js';
 import { taskTracker } from './telegram/task-tracker.js';
+import { hold, isRefusedForNow, sendOrHold } from './telegram/outbox.js';
 import { renamesOutstanding } from './telegram/thread-titles.js';
 
 /** How often a draining worker looks again. */
@@ -147,6 +149,36 @@ export const IDLE_RESTART_BUTTONS = [
 ];
 
 /**
+ * What goes to the launcher for the id of a status message that Telegram refused:
+ * the thread it was for, as a negative number, or 0 without one. The launcher hands
+ * it back with the tally as it does an id, also to the bot that comes after this one,
+ * which can tell from it where to say how the restart ended.
+ */
+export function withoutStatusMessage(threadId: number | undefined): number {
+  return threadId ? -threadId : 0;
+}
+
+/**
+ * Show the launcher's tally. When Telegram takes nothing now, or refused the status
+ * message to begin with, only how it ended is worth keeping for later.
+ */
+async function showTally(api: Api, chatId: number, messageId: number, text: string, waiting: boolean): Promise<void> {
+  if (messageId <= 0) {
+    if (waiting) return;
+    const thread = messageId < 0 ? { message_thread_id: -messageId } : {};
+    await sendOrHold(api, { chat_id: chatId, text, ...thread }, () => api.sendMessage(chatId, text, thread));
+    return;
+  }
+  const reply_markup = { inline_keyboard: waiting ? IDLE_RESTART_BUTTONS : [] };
+  try {
+    await api.editMessageText(chatId, messageId, text, { reply_markup });
+  } catch (error) {
+    if (waiting || !isRefusedForNow(error)) throw error;
+    hold(api, 'editMessageText', { chat_id: chatId, message_id: messageId, text, reply_markup }, error.parameters.retry_after);
+  }
+}
+
+/**
  * Listen for the launcher's drain messages and say we can take them. Called
  * once the bot is up; a no-op outside multi-instance mode.
  *
@@ -209,9 +241,7 @@ export function initRestartWhenIdle(api: Api): void {
       pp.postMessage({ type: 'work_report', requestId: msg.requestId, detail: workEndedByFullRestart() ?? undefined });
     } else if (msg?.type === 'drain_render') {
       if (msg.chatId === undefined || msg.messageId === undefined || !msg.text) return;
-      api.editMessageText(msg.chatId, msg.messageId, msg.text, {
-        reply_markup: { inline_keyboard: msg.buttons ? IDLE_RESTART_BUTTONS : [] },
-      }).catch((err: unknown) => {
+      showTally(api, msg.chatId, msg.messageId, msg.text, !!msg.buttons).catch((err: unknown) => {
         const message = err instanceof Error ? err.message : String(err);
         if (message.includes('message is not modified')) return;
         console.warn('[IdleRestart] Could not update the status message:', message);

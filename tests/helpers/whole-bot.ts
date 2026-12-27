@@ -44,6 +44,8 @@ const fx = vi.hoisted(() => {
     held: undefined as { text?: RegExp; method?: string; until: Promise<void> } | undefined,
     /** Until when Telegram refuses whatever is sent, edited or deleted, because the bot sent too much. */
     refusesUntil: 0,
+    /** What it refused in that time. */
+    refused: [] as { method: string; payload: Record<string, unknown> }[],
     /** What opens a branch, in place of the real thing. */
     openBranch: undefined as BranchOpener | undefined,
     /** Claude Code's /btw, for the tests that ask it something: what was asked, and the answer it gives. */
@@ -178,6 +180,7 @@ export async function start(): Promise<Running> {
     if (method === 'getMe') return { ok: true, result: bot.botInfo } as never;
     const refusedFor = Math.ceil((fx.refusesUntil - Date.now()) / 1000);
     if (refusedFor > 0 && /^(send|edit|delete)/.test(method)) {
+      fx.refused.push({ method, payload: payload as Record<string, unknown> });
       const description = `Too Many Requests: retry after ${refusedFor}`;
       return { ok: false, error_code: 429, description, parameters: { retry_after: refusedFor } } as never;
     }
@@ -190,6 +193,9 @@ export async function start(): Promise<Running> {
     }
     return { ok: true, result: true } as never;
   });
+  // The stand-in above never gets to what createBot put there. This has to see what
+  // Telegram refuses, so it goes round the stand-in once more.
+  (await import('../../src/telegram/live-pace.js')).watchPace(bot);
   for (const chat of [CHAT, GROUP]) sessionManager.createSession(String(chat), HOME);
   if (fx.btw) sessionManager.setClaudeSessionId(String(CHAT), 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
   now = { bot, queue, turns, closing, config };
@@ -370,6 +376,7 @@ export function useWholeBot(): void {
     fx.ends.clear();
     fx.held = undefined;
     fx.refusesUntil = 0;
+    fx.refused.length = 0;
     fx.btw = undefined;
     fx.openBranch = undefined;
     fx.busy = undefined;

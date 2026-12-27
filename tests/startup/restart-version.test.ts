@@ -32,6 +32,7 @@ const { notifyInterruptedSessions, notifyRestartComplete } = await import('../..
 const { getStateDir } = await import('../../src/utils/json-store.js');
 const { queueRequest } = await import('../../src/claude/request-queue.js');
 const { forgetThread } = await import('../../src/bot/deleted-threads.js');
+const { takesNothingYet } = await import('../../src/telegram/outbox.js');
 const { handleBotStatus } = await import('../../src/bot/handlers/command/admin.js');
 
 /** A subject with what markdown would read as formatting. */
@@ -145,6 +146,25 @@ describe('the restart confirmation', () => {
     await notifyRestartComplete(bot, new Set());
 
     expect(sentTexts()).toEqual(['✅ TeleCoder restarted and is ready.']);
+  });
+
+  it('waits when Telegram takes nothing for now', async () => {
+    recentChat('2:21');
+    sendMessage.mockRejectedValueOnce(new GrammyError(
+      'failed',
+      { ok: false, error_code: 429, description: 'Too Many Requests: retry after 2552', parameters: { retry_after: 2552 } },
+      'sendMessage',
+      {},
+    ));
+
+    await notifyRestartComplete(bot, new Set());
+
+    expect(takesNothingYet(2)).toBe(true);
+    const { held } = JSON.parse(fs.readFileSync(path.join(getStateDir(), `outbox-${BOT_ID}.json`), 'utf-8')) as { held: unknown[] };
+    expect(held).toEqual([expect.objectContaining({
+      method: 'sendMessage',
+      payload: { chat_id: 2, message_thread_id: 21, text: `✅ TeleCoder restarted and is ready.\nVersion: ${BUILD}` },
+    })]);
   });
 
   describe('when the last used thread was deleted', () => {

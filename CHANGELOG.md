@@ -77,6 +77,14 @@ reasoning — the commit bodies are the long form, this is the index.
   chat, which slows down with what the chat had in the past hour and day and with each
   refusal. An answer that is refused is kept on disk and sent when Telegram takes it.
   A prompt sent meanwhile still reaches Claude.
+- **A restart or rebuild goes ahead when Telegram refuses the bot's messages**, when it
+  says which bots: `/botrestart one`, `/botrebuild idle`. The bot first says what it is
+  about to do, and when Telegram refused that, it did nothing, or it built and then
+  restarted nothing. What it says afterwards, such as why a build failed, is now kept and
+  sent when Telegram takes it.
+- **The question about a message set aside comes after all.** When Telegram refused it
+  because the bot had sent too much, or was down for a moment, the bot didn't ask again
+  until its next restart. Now it asks as soon as Telegram takes it, below the answer.
 - **A vote in Claude's poll reaches Claude.** Every vote was turned away as coming
   from nobody, since Telegram doesn't say in which chat it was given, so each poll
   ran out of time. In a private chat your vote counts, in a group that of anyone

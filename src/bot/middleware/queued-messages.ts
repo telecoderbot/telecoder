@@ -106,7 +106,7 @@
 
 import * as path from 'path';
 import { sequentialize } from '@grammyjs/runner';
-import { GrammyError, type Api, type Bot, type Context, type MiddlewareFn } from 'grammy';
+import type { Api, Bot, Context, MiddlewareFn } from 'grammy';
 import type { Message, Update } from 'grammy/types';
 import { z } from 'zod';
 import { BOT_ID, config } from '../../config.js';
@@ -154,6 +154,7 @@ import {
 } from '../inbox.js';
 import { sanitizeError } from '../../utils/sanitize.js';
 import { forceReplyFlow } from '../../telegram/force-reply-tracker.js';
+import { isRefusedForGood, takesNothingYet } from '../../telegram/outbox.js';
 import { getSessionKeyFromCtx, parseSessionKey, type SessionKey } from '../../utils/session-key.js';
 import { albumParts, allIn, bundleParts, firstWords, leading, wasSplit } from './gathered.js';
 import { stripBotMention } from './group-mention.middleware.js';
@@ -345,7 +346,7 @@ export function setBranchOpener(open: BranchOpener | undefined): void {
 }
 let reminderTimer: NodeJS.Timeout | null = null;
 let reminding = false;
-/** Messages whose chat refused the question. Tried again after a restart. */
+/** Messages whose chat refused the question for good. Tried again after a restart. */
 const unreachable = new Set<string>();
 
 function entryKey(chatId: number, messageId: number): string {
@@ -701,8 +702,9 @@ async function postReminder(api: Api, key: string, message: ParkedMessage): Prom
   } catch (err) {
     console.warn(`[Queued] Could not ask about message ${message.messageId}:`, sanitizeError(err));
     // Telegram said no, so asking again every poll won't help. Anything else has
-    // been through auto-retry already, and the next poll is one more try.
-    if (err instanceof GrammyError) unreachable.add(key);
+    // been through auto-retry already, and the next poll is one more try, once
+    // Telegram takes messages again.
+    if (isRefusedForGood(err)) unreachable.add(key);
   }
 }
 
@@ -737,6 +739,8 @@ async function remindWhereIdle(): Promise<void> {
         if (!message.repost) continue;
       }
       if (!sessionIsIdle(message.sessionKey)) continue;
+      // Refused now, or still to come below an answer that was: ask later.
+      if (takesNothingYet(message.chatId)) continue;
       // A turn Claude started itself is only over once its reply is in the chat,
       // and the question belongs below that.
       await whenRepliesSent(message.sessionKey);

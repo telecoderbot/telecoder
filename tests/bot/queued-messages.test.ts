@@ -974,8 +974,19 @@ describe('setting a message aside', () => {
     expect(remindersFor(id)).toHaveLength(2);
   });
 
-  it('keeps asking through a network failure', async () => {
-    fx.sendFailure = { text: REMINDER, error: new Error('socket hang up') };
+  it.each([
+    ['a network failure', new Error('socket hang up')],
+    ['an outage of Telegram', new GrammyError(
+      'Bad Gateway', { ok: false, error_code: 502, description: 'Bad Gateway' }, 'sendMessage', {},
+    )],
+    ['a refusal that is only for now', new GrammyError(
+      'Too Many Requests',
+      { ok: false, error_code: 429, description: 'Too Many Requests: retry after 2552', parameters: { retry_after: 2552 } },
+      'sendMessage',
+      {},
+    )],
+  ])('keeps asking through %s', async (_what, error) => {
+    fx.sendFailure = { text: REMINDER, error };
     const id = await setAside();
 
     turns.get('first')!.release();
