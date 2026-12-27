@@ -107,8 +107,11 @@ keys. Where a question takes your own words, type them in the message box.
 The answer goes to the bot as a tap in Telegram does, so the question closes there as well, and
 one you answer in Telegram goes away in the app. What you answered shows in the conversation.
 
-A poll, a question in a group and a message the bot set aside are still answered in Telegram. The
-app says so, with a link to the thread.
+A message you set aside with [`/later`](working-while-claude-works.md#set-an-idea-aside-later)
+shows here too once Claude is done, with **📤 Send** and **🗑 Drop**.
+
+A poll and a question in a group are still answered in Telegram. The app says so, with a link to
+the thread.
 
 ## The status bar
 

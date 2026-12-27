@@ -50,7 +50,7 @@ export class Questions {
     if (thread?.key !== this.key) this.settle('');
     this.key = thread?.key;
     const questions = thread?.questions ?? [];
-    // What Telegram has to be opened for: a poll, a group, a message that was set aside.
+    // What Telegram has to be opened for: a poll, a group.
     const elsewhere = thread?.state === 'waiting' && questions.length === 0 ? thread : undefined;
     const now = JSON.stringify([questions, elsewhere?.detail, elsewhere?.link]);
     if (now !== this.shown) {

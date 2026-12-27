@@ -18,9 +18,11 @@ import { getPtyProvider } from '../providers/claude-provider.js';
 import { getActiveProviderName, getEffort, getModel } from '../providers/provider-router.js';
 import { questionMessagesOf, type QuestionMessage } from '../telegram/question-messages.js';
 import { taskTracker } from '../telegram/task-tracker.js';
+import { parseSessionKey } from '../utils/session-key.js';
 import { isThreadForgotten } from './deleted-threads.js';
 import { getBgProcesses } from './handlers/command/tasks.js';
 import { MAX_JUDGED, threadState } from './handlers/command/threads.js';
+import { questionsAboutSetAside } from './middleware/queued-messages.js';
 
 /** Whether somebody still waits for an answer from this button. */
 function isAwaited(sessionKey: string, data: string): boolean {
@@ -30,7 +32,10 @@ function isAwaited(sessionKey: string, data: string): boolean {
 
 /** The questions of a session that can be answered with a button now. */
 export function openQuestions(sessionKey: string): QuestionMessage[] {
-  return questionMessagesOf(sessionKey).filter((question) => isAwaited(sessionKey, question.rows[0]![0]!.data));
+  return [
+    ...questionMessagesOf(sessionKey).filter((question) => isAwaited(sessionKey, question.rows[0]![0]!.data)),
+    ...questionsAboutSetAside(sessionKey),
+  ];
 }
 
 function survey(): { threads: ThreadStatus[]; unjudged: JudgeItem[] } {
@@ -40,7 +45,8 @@ function survey(): { threads: ThreadStatus[]; unjudged: JudgeItem[] } {
     if (isThreadForgotten(key)) continue;
     const { state, detail, since } = threadState(key);
     if (state === 'waiting' || state === 'working') {
-      const questions = state === 'waiting'
+      // In a group, everybody should see who answered, so that is done in Telegram.
+      const questions = state === 'waiting' && parseSessionKey(key).chatId > 0
         ? openQuestions(key).map(({ messageId, text, entities, rows, plan }) => ({ id: messageId, text, entities, rows, plan })) : [];
       threads.push({ key, state, ...(detail ? { detail } : {}), ...(since ? { since } : {}), ...(questions.length > 0 ? { questions } : {}) });
     } else if (entry.lastAssistantPreview) {

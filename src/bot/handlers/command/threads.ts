@@ -36,7 +36,7 @@ import { hasImplicitName, threadDisplayName, threadName } from '../../../telegra
 import { getSessionKeyFromCtx, parseSessionKey } from '../../../utils/session-key.js';
 import { sanitizeError } from '../../../utils/sanitize.js';
 import { isThreadForgotten } from '../../deleted-threads.js';
-import { pendingWork } from '../../middleware/queued-messages.js';
+import { pendingWork, questionsAboutSetAside } from '../../middleware/queued-messages.js';
 import { formatSpan, startCleanup } from './cleanup.js';
 import { parseCallback } from './shared.js';
 
@@ -82,8 +82,11 @@ export function threadState(sessionKey: string): { state: ThreadState; detail?: 
     return { state: 'waiting', detail, since: wait.since };
   }
   const work = pendingWork(sessionKey);
-  if (work === 'message set aside') return { state: 'waiting', detail: work };
-  if (work) return { state: 'working', detail: work === 'working' ? undefined : work };
+  // Until the bot asks about it, there is nothing for the user to do. That can take
+  // for ever: one set aside while Claude is idle waits for the next turn.
+  const setAside = work === 'message set aside';
+  if (setAside && questionsAboutSetAside(sessionKey).length > 0) return { state: 'waiting', detail: work };
+  if (work && !setAside) return { state: 'working', detail: work === 'working' ? undefined : work };
   if (hasRunningTasks(sessionKey)) return { state: 'working', detail: 'background task' };
   return { state: 'unchecked' };
 }

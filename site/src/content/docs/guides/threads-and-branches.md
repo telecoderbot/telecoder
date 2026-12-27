@@ -206,7 +206,8 @@ TeleCoder has noticed (see below).
 
 - **❓ Waiting on you**: a question, permission prompt, Claude Code dialog, secret request or
   poll is open, or timed out and you haven't been back to the thread since, or a message set
-  aside with `/later` asks whether to send it. The longest wait comes first.
+  aside with `/later` asks whether to send it. Before it asks, a message set aside doesn't
+  count. The longest wait comes first.
 - **⏳ Working**: a turn is running, messages wait for one, or a background task runs.
 - **🔸 Loose ends** and **✅ Done**: the thread has finished. Haiku reads the end of each, as
   for `/threadcleanup`, to tell finished work from a question you didn't answer or a next

@@ -156,6 +156,7 @@ import { sanitizeError } from '../../utils/sanitize.js';
 import { forceReplyFlow } from '../../telegram/force-reply-tracker.js';
 import { isRefusedForGood, takesNothingYet } from '../../telegram/outbox.js';
 import { getSessionKeyFromCtx, parseSessionKey, type SessionKey } from '../../utils/session-key.js';
+import type { QuestionMessage } from '../../telegram/question-messages.js';
 import { albumParts, allIn, bundleParts, firstWords, leading, wasSplit } from './gathered.js';
 import { stripBotMention } from './group-mention.middleware.js';
 import { isSecondPass, markSecondPass } from './second-pass.js';
@@ -669,6 +670,34 @@ function questionFor(message: ParkedMessage): string {
   return message.leftOver ? LEFT_OVER : REMINDER;
 }
 
+function reminderButtons({ messageId }: ParkedMessage): { text: string; callback_data: string }[] {
+  return [
+    { text: '📤 Send', callback_data: `${CALLBACK_PREFIX}send:${messageId}` },
+    { text: '🗑 Drop', callback_data: `${CALLBACK_PREFIX}drop:${messageId}` },
+  ];
+}
+
+/**
+ * The session's questions about a message set aside that are in the chat now, for
+ * the web app. In Telegram the question is a reply to the message, which is what
+ * shows what it's about. Here the message is quoted below it.
+ */
+export function questionsAboutSetAside(sessionKey: SessionKey): QuestionMessage[] {
+  return [...parked.values()].flatMap((message) => {
+    if (message.sessionKey !== sessionKey || message.reminderId === undefined) return [];
+    const asks = `${questionFor(message).split('\n')[0]}\n`;
+    const about = wordsOf(message);
+    return [{
+      sessionKey,
+      chatId: message.chatId,
+      messageId: message.reminderId,
+      text: asks + about,
+      entities: [{ type: 'blockquote' as const, offset: asks.length, length: about.length }],
+      rows: [reminderButtons(message).map(({ text, callback_data: data }) => ({ text, data }))],
+    }];
+  });
+}
+
 /** Post the question, or post it again below a newer reply. */
 async function postReminder(api: Api, key: string, message: ParkedMessage): Promise<void> {
   const again = message.reminderId !== undefined;
@@ -679,12 +708,7 @@ async function postReminder(api: Api, key: string, message: ParkedMessage): Prom
       // The message it hangs off is what shows what's being asked about, and
       // stays right if that message is edited.
       reply_parameters: { message_id: message.messageId, allow_sending_without_reply: true },
-      reply_markup: {
-        inline_keyboard: [[
-          { text: '📤 Send', callback_data: `${CALLBACK_PREFIX}send:${message.messageId}` },
-          { text: '🗑 Drop', callback_data: `${CALLBACK_PREFIX}drop:${message.messageId}` },
-        ]],
-      },
+      reply_markup: { inline_keyboard: [reminderButtons(message)] },
       ...(again ? { disable_notification: true } : {}),
       ...(message.threadId !== undefined ? { message_thread_id: message.threadId } : {}),
     });
@@ -831,17 +855,18 @@ function firstLine(text: string): string {
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
 }
 
+/** What the message says, or what it is when it has no words. */
+function wordsOf({ update: { message } }: ParkedMessage): string {
+  return firstWords(message)?.trim()
+    ?? (message.voice ? '🎤 voice note' : message.photo ? '🖼 photo' : message.document ? '📎 file' : 'message');
+}
+
 /** One line of the list: what the message says, and what it's waiting for. */
 function describeSetAside(message: ParkedMessage): string {
-  const msg = message.update.message;
-  const words = firstWords(msg);
-  const what = words !== undefined
-    ? firstLine(words)
-    : msg.voice ? '🎤 voice note' : msg.photo ? '🖼 photo' : msg.document ? '📎 file' : 'message';
   const state = message.reminderId !== undefined ? 'asked, see below the reply'
     : message.awaitsTurn ? "after Claude's next turn"
       : 'when Claude is done';
-  return `${what} · ${state}`;
+  return `${firstLine(wordsOf(message))} · ${state}`;
 }
 
 async function listSetAside(ctx: Context, sessionKey: SessionKey): Promise<void> {

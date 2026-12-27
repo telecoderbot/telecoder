@@ -18,7 +18,11 @@ vi.mock('../../src/claude/session-history.js', () => ({
   },
 }));
 const pendingWork = vi.fn((_key: string): string | undefined => undefined);
-vi.mock('../../src/bot/middleware/queued-messages.js', () => ({ pendingWork }));
+const askedAbout = new Set<string>();
+vi.mock('../../src/bot/middleware/queued-messages.js', () => ({
+  pendingWork,
+  questionsAboutSetAside: (key: string) => (askedAbout.has(key) ? [{ messageId: 1 }] : []),
+}));
 const hasRunningTasks = vi.fn((_key: string) => false);
 vi.mock('../../src/telegram/background-activity-card.js', () => ({ hasRunningTasks }));
 vi.mock('../../src/claude/scheduler.js', () => ({ scheduler: { listSchedules: () => [] } }));
@@ -72,6 +76,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
   history.clear();
+  askedAbout.clear();
   resetWaitingForTest();
   pendingWork.mockImplementation(() => undefined);
   hasRunningTasks.mockImplementation(() => false);
@@ -108,13 +113,15 @@ describe('/threads', () => {
     expect(urls).toContain('https://t.me/my_bot/2');
   });
 
-  it('counts a message set aside as waiting on the user, and a background task as working', () => {
-    pendingWork.mockImplementation((key) => (key === keyOf(2) ? 'message set aside' : undefined));
+  it('counts a message set aside as waiting on the user once the bot asked about it, and a background task as working', () => {
+    pendingWork.mockImplementation((key) => (key === keyOf(2) || key === keyOf(6) ? 'message set aside' : undefined));
+    askedAbout.add(keyOf(2));
     hasRunningTasks.mockImplementation((key) => key === keyOf(3));
 
     expect(threads.threadState(keyOf(2))).toEqual({ state: 'waiting', detail: 'message set aside' });
     expect(threads.threadState(keyOf(3))).toEqual({ state: 'working', detail: 'background task' });
     expect(threads.threadState(keyOf(4))).toEqual({ state: 'unchecked' });
+    expect(threads.threadState(keyOf(6))).toEqual({ state: 'unchecked' });
 
     startWaiting(keyOf(5), 'dialog', NOW - 20 * MIN)(true);
     expect(threads.threadState(keyOf(5))).toEqual({ state: 'waiting', detail: 'Claude Code dialog, timed out', since: NOW - 20 * MIN });

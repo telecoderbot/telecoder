@@ -1,7 +1,7 @@
 /** What is pressed in the web app, through the whole bot: it has to do what the same tap in Telegram does. */
 
 import { describe, expect, it, vi } from 'vitest';
-import { CHAT, GROUP, WAIT, answer, askForSecret, callsTo, now, pause, promptsAre, restart, send, useWholeBot } from '../helpers/whole-bot.js';
+import { CHAT, GROUP, WAIT, answer, askForSecret, callsTo, now, pause, promptsAre, repliesTo, restart, send, useWholeBot } from '../helpers/whole-bot.js';
 
 useWholeBot();
 
@@ -80,6 +80,37 @@ describe('a button pressed in the web app', () => {
     await askForSecret();
     await (await press('Cancel')).handled;
     await vi.waitFor(async () => expect(await open()).toEqual([]), WAIT);
+  });
+
+  it('sends or drops a message that was set aside, once the bot asks about it', async () => {
+    const { threadState } = await import('../../src/bot/handlers/command/threads.js');
+    send('first');
+    await promptsAre('first');
+    for (const idea of ['second', 'third']) {
+      const id = send(`/later ${idea}`);
+      await vi.waitFor(() => expect(repliesTo(id)).toHaveLength(1), WAIT);
+    }
+    expect(await open()).toEqual([]);
+    now.queue.armReminders();
+    await answer('first');
+    await vi.waitFor(async () => expect(await open()).toHaveLength(2), WAIT);
+    expect(threadState(KEY)).toEqual({ state: 'waiting', detail: 'message set aside' });
+    const [second, third] = await open();
+    expect(second!.text).toBe('🔔 You set this aside. Still want to send it?\nsecond');
+    expect(second!.entities).toEqual([{ type: 'blockquote', offset: second!.text.indexOf('second'), length: 6 }]);
+
+    await press('Send');
+    await promptsAre('first', 'second');
+    expect(callsTo('editMessageText').some(({ payload }) => payload.message_id === second!.messageId)).toBe(true);
+    // Long enough for the bot to see the turn, which it looks for every second.
+    await pause(1_200);
+    await answer('second');
+    // Asked again below the new answer.
+    await vi.waitFor(async () => expect((await open()).map((one) => one.messageId)).not.toContain(third!.messageId), WAIT);
+    await (await press('Drop')).handled;
+    expect(await open()).toEqual([]);
+    expect(threadState(KEY).state).not.toBe('waiting');
+    await promptsAre('first', 'second');
   });
 
   it('is turned down for what is closed, for another button, in a group, and by a bot on its way out', async () => {
