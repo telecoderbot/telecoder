@@ -15,6 +15,7 @@ import { PACKAGE_ROOT } from '../../utils/install-mode.js';
 import { ensureStateDir, getStateDir } from '../../utils/json-store.js';
 import { createWebServer } from '../../web/server.js';
 import { writeStarterShortcuts } from '../../web/shortcuts-file.js';
+import { webToken } from '../../web/token.js';
 
 export const WEB_SOCKET_NAME = 'web.sock';
 const TUNNEL_PORT = 8722;
@@ -32,12 +33,23 @@ export function usage(): string[] {
     '',
     `  ${tunnelCommand()}`,
     '',
-    `and open http://localhost:${TUNNEL_PORT}`,
+    'and open the link that "telecoder web" prints. It holds the key to the app, which your',
+    `browser keeps: after that, http://localhost:${TUNNEL_PORT} will do.`,
   ];
 }
 
+/**
+ * `localhost:` keeps the port to the computer the browser is on, whatever its
+ * GatewayPorts says. And ssh stops when the port is taken, so that what
+ * answers on it is never something else.
+ */
 export function tunnelCommand(socket = path.join(getStateDir(), WEB_SOCKET_NAME)): string {
-  return `ssh -N -C -L ${TUNNEL_PORT}:${socket} ${os.userInfo().username}@SERVER`;
+  return `ssh -N -C -o ExitOnForwardFailure=yes -L localhost:${TUNNEL_PORT}:${socket} ${os.userInfo().username}@SERVER`;
+}
+
+/** The app's address with the key to it, which the app takes out of the address bar and keeps. */
+export function appLink(token: string): string {
+  return `http://localhost:${TUNNEL_PORT}/#${token}`;
 }
 
 function answers(socket: string): Promise<boolean> {
@@ -65,13 +77,16 @@ export async function run(args: string[], io: CliIo): Promise<CommandResult> {
   if (await answers(socket)) {
     io.err('telecoder web is running already. To reach it:');
     io.err(`  ${tunnelCommand(socket)}`);
+    io.err(`and open ${appLink(webToken(dir))}`);
     return 1;
   }
   fs.rmSync(socket, { force: true });
   writeStarterShortcuts(dir);
+  const token = webToken(dir);
 
   const web = createWebServer({
     appDir,
+    token,
     botNames: () => new Map(listAllBots().map((bot) => [bot.botId, bot.name])),
   });
   await new Promise<void>((resolve, reject) => {
@@ -85,7 +100,10 @@ export async function run(args: string[], io: CliIo): Promise<CommandResult> {
   io.out('');
   io.out(`  ${tunnelCommand(socket)}`);
   io.out('');
-  io.out(`and open http://localhost:${TUNNEL_PORT}. Ctrl+C here stops it.`);
+  io.out(`and open ${appLink(token)}`);
+  io.out('');
+  io.out('The link holds the key to the app. Your browser keeps it, so from then on');
+  io.out(`http://localhost:${TUNNEL_PORT} will do. Ctrl+C here stops the app.`);
 
   await new Promise<void>((resolve) => {
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => resolve());

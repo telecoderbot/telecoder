@@ -6,11 +6,13 @@ import * as path from 'path';
 import { setStatusSource, startWatchServer, stopWatchServer, type ThreadStatus } from '../../src/claude/pty-watch.js';
 import { createWebServer, isLocalHost, TAIL_ITEMS, type WebServer } from '../../src/web/server.js';
 import type { ItemsMessage, ThreadsMessage } from '../../src/web/protocol.js';
+import { TOKEN_FILE_NAME, webToken } from '../../src/web/token.js';
 import { BOT, makeFixture, reply, user, type Fixture } from './fixture.js';
 
 let fixture: Fixture;
 let web: WebServer;
 let socketPath: string;
+const TOKEN = 'k'.repeat(43);
 const threads = [
   { id: 1, title: 'Long', records: Array.from({ length: 200 }, (_, i) => (i % 2 ? reply(`r${i}`) : user(`u${i}`))) },
   { id: 2, title: 'Short', records: [user('hi'), reply('hello')] },
@@ -21,7 +23,7 @@ beforeEach(async () => {
   fixture = makeFixture(threads);
   socketPath = path.join(fixture.dir, 'web.sock');
   web = createWebServer({
-    appDir: path.join(fixture.dir, 'app'), stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch'), botNames: () => new Map([[BOT, 'Kitchen']]),
+    appDir: path.join(fixture.dir, 'app'), token: TOKEN, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch'), botNames: () => new Map([[BOT, 'Kitchen']]),
   });
   await new Promise<void>((resolve) => web.server.listen(socketPath, resolve));
 });
@@ -36,7 +38,7 @@ function request(url: string, { method = 'GET', body, headers = {} }: { method?:
   return new Promise<{ status: number; headers: http.IncomingHttpHeaders; text: string }>((resolve, reject) => {
     const sent = http.request({
       socketPath, path: url, method, agent: false,
-      headers: { host: 'localhost:8722', ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
+      headers: { host: 'localhost:8722', authorization: `Bearer ${TOKEN}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
     }, (response) => {
       let text = '';
       response.on('data', (data) => { text += data; });
@@ -52,7 +54,7 @@ const post = async <T>(url: string, body: unknown) => JSON.parse((await request(
 async function listen(client: string) {
   const messages: Array<{ event: string; data: any }> = [];
   let text = '';
-  const sent = http.request({ socketPath, path: `/api/events?client=${client}`, agent: false, headers: { host: 'localhost' } });
+  const sent = http.request({ socketPath, path: `/api/events?client=${client}&token=${TOKEN}`, agent: false, headers: { host: 'localhost' } });
   sent.end();
   sent.on('error', () => {});
   const response = await new Promise<http.IncomingMessage>((resolve) => sent.on('response', resolve));
@@ -92,12 +94,47 @@ describe('the web server', () => {
     expect((await request('/api/open', { ...open, headers: { 'content-type': 'text/plain' } })).status).toBe(415);
   });
 
+  it('gives data only to who has the key', async () => {
+    const open = { method: 'POST', body: { key: key(2) } };
+    const none = await request('/api/open', { ...open, headers: { authorization: '' } });
+    expect(none.status).toBe(401);
+    expect(none.text).not.toContain('hello');
+    for (const authorization of ['Bearer wrong', `Bearer ${TOKEN}x`, `Bearer ${TOKEN.slice(1)}`, TOKEN, `Basic ${TOKEN}`]) {
+      expect((await request('/api/open', { ...open, headers: { authorization } })).status).toBe(401);
+    }
+    // In the address it opens the stream of events and nothing else.
+    expect((await request(`/api/open?token=${TOKEN}`, { ...open, headers: { authorization: '' } })).status).toBe(401);
+    expect((await request('/api/events?client=abcdefgh&token=wrong', { headers: { authorization: '' } })).status).toBe(401);
+    expect((await request('/api/events?client=abcdefgh', { headers: { authorization: '' } })).status).toBe(401);
+    // What the app asks to find out whether its key still fits.
+    expect((await request('/api/check')).status).toBe(204);
+    expect((await request('/api/check', { headers: { authorization: 'Bearer old' } })).status).toBe(401);
+  });
+
+  it('keeps one key between runs, in a file only its user can read', () => {
+    const token = webToken(fixture.dir);
+    expect(token).toMatch(/^[\w-]{43}$/);
+    expect(webToken(fixture.dir)).toBe(token);
+    const file = path.join(fixture.dir, TOKEN_FILE_NAME);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    // Not a key: a new one takes its place, closed again.
+    fs.writeFileSync(file, 'short\n');
+    fs.chmodSync(file, 0o644);
+    const next = webToken(fixture.dir);
+    expect(next).not.toBe(token);
+    expect(next).toMatch(/^[\w-]{43}$/);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    fs.rmSync(file);
+    expect(webToken(fixture.dir)).not.toBe(next);
+  });
+
   it('serves the app\'s files and nothing else', async () => {
     fs.mkdirSync(path.join(fixture.dir, 'app', 'app'), { recursive: true });
     fs.mkdirSync(path.join(fixture.dir, 'app', 'static'));
     fs.writeFileSync(path.join(fixture.dir, 'app', 'app', 'main.js'), 'js');
     fs.writeFileSync(path.join(fixture.dir, 'app', 'static', 'index.html'), 'page');
-    const page = await request('/');
+    // Without the key too: the page has to load to take the key from its link.
+    const page = await request('/', { headers: { authorization: '' } });
     expect(page.text).toBe('page');
     expect(page.headers['content-security-policy']).toContain("default-src 'none'");
     expect((await request('/app/main.js')).text).toBe('js');

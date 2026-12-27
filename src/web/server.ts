@@ -13,6 +13,11 @@
  * app's own pages, and a content security policy keeps what a transcript
  * holds from running.
  *
+ * Other programs and users of that computer can reach the port as well, and
+ * they send what headers they like. So the data also takes a key (token.ts),
+ * which only the link `telecoder web` prints and the browser that opened it
+ * have.
+ *
  * Nothing here writes to a bot, a conversation or a project.
  */
 
@@ -26,6 +31,7 @@ import { sanitizeError } from '../utils/sanitize.js';
 import { BotStatusReader } from './bot-status.js';
 import type { BotsMessage, ItemsMessage, ThreadInfo, ThreadsMessage } from './protocol.js';
 import { readShortcuts } from './shortcuts-file.js';
+import { tokenCheck } from './token.js';
 import { ThreadStore, type StoredThread } from './threads.js';
 import { Transcript } from './transcript.js';
 
@@ -85,6 +91,8 @@ interface Client {
 export interface WebServerOptions {
   /** Where the compiled app is: `app/` with its modules and `static/`. */
   appDir: string;
+  /** The key every request for data has to carry (token.ts). */
+  token: string;
   stateDir?: string;
   watchDir?: string;
   /** The bots' names, by bot id. */
@@ -127,6 +135,7 @@ async function readBody(request: http.IncomingMessage): Promise<unknown> {
 export function createWebServer(options: WebServerOptions): WebServer {
   const stateDir = options.stateDir ?? getStateDir();
   const store = new ThreadStore(stateDir);
+  const rightToken = tokenCheck(options.token);
   const clients = new Map<string, Client>();
   /** By file, the one used longest ago first. */
   const transcripts = new Map<string, Transcript>();
@@ -308,8 +317,15 @@ export function createWebServer(options: WebServerOptions): WebServer {
     }
     const site = request.headers['sec-fetch-site'];
     if (site !== undefined && site !== 'same-origin') throw new HttpError(403, 'Only for the app itself');
+    // A stream of events can't send a header, so that one request has it in its address.
+    const given = /^Bearer (.+)$/.exec(request.headers.authorization ?? '')?.[1]
+      ?? (url.pathname === '/api/events' ? url.searchParams.get('token') : undefined);
+    if (!rightToken(given)) throw new HttpError(401, 'Open the link that "telecoder web" printed');
 
-    if (request.method === 'GET' && url.pathname === '/api/events') {
+    if (request.method === 'GET' && url.pathname === '/api/check') {
+      response.writeHead(204, { ...HEADERS, 'Cache-Control': 'no-store' });
+      response.end();
+    } else if (request.method === 'GET' && url.pathname === '/api/events') {
       const id = url.searchParams.get('client') ?? '';
       if (!/^[\w-]{8,64}$/.test(id)) throw new HttpError(400, 'No client id');
       events(request, response, id);

@@ -23,7 +23,8 @@ interface Listeners {
   /** The open thread's conversation changed. */
   items: (key: string) => void;
   shortcuts: (message: ShortcutsMessage) => void;
-  connection: (connected: boolean) => void;
+  /** `locked`: the server wants a key this browser doesn't have. */
+  connection: (state: 'up' | 'down' | 'locked') => void;
   bots: (message: BotsMessage) => void;
 }
 
@@ -34,9 +35,21 @@ interface Saved {
 
 const clientId = crypto.randomUUID();
 
+/** Where the browser keeps the key to the app, which every request for data carries. */
+export const TOKEN_KEY = 'telecoder:token';
+const TOKEN = /^[\w-]{32,}$/;
+let token = localStorage.getItem(TOKEN_KEY) ?? '';
+
+const withKey = (key = token) => ({ Authorization: `Bearer ${key}` });
+
+/** What the server makes of a key. Undefined when it can't be asked. */
+function keyFits(key: string): Promise<boolean | undefined> {
+  return fetch('/api/check', { headers: withKey(key) }).then((response) => response.status !== 401, () => undefined);
+}
+
 async function post<T>(path: string, body: unknown): Promise<T> {
   const response = await fetch(path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...withKey() }, body: JSON.stringify(body),
   });
   if (!response.ok) throw new Error(`${path}: ${response.status}`);
   return response.json() as Promise<T>;
@@ -100,16 +113,39 @@ export class Store {
     }
   }
 
+  /**
+   * Take the key from the link `telecoder web` printed, when the page was
+   * opened with it, and take it out of the address bar.
+   */
+  async unlock(): Promise<void> {
+    const given = location.hash.slice(1);
+    if (!TOKEN.test(given)) return;
+    history.replaceState(null, '', location.pathname + location.search);
+    // Any page can link here with a key of its own making, so one that works isn't given up for one that doesn't.
+    if (given === token || (token && !(await keyFits(given)))) return;
+    token = given;
+    localStorage.setItem(TOKEN_KEY, given);
+  }
+
   connect(): void {
-    const events = new EventSource(`/api/events?client=${clientId}`);
+    if (!token) {
+      this.tell.connection('locked');
+      return;
+    }
+    const events = new EventSource(`/api/events?client=${clientId}&token=${encodeURIComponent(token)}`);
     events.onopen = () => {
-      this.tell.connection(true);
+      this.tell.connection('up');
       if (this.openKey) void this.open(this.openKey);
     };
     events.onerror = () => {
-      this.tell.connection(false);
+      this.tell.connection('down');
       // The browser tries again by itself, unless the server answered with an error.
-      if (events.readyState === EventSource.CLOSED) setTimeout(() => this.connect(), 2000);
+      if (events.readyState !== EventSource.CLOSED) return;
+      // With the wrong key the answer stays the same: that waits for the link, not for a next try.
+      void keyFits(token).then((fits) => {
+        if (fits === false) this.tell.connection('locked');
+        else setTimeout(() => this.connect(), 2000);
+      });
     };
     const listen = <T>(name: string, handle: (message: T) => void) => {
       events.addEventListener(name, (event) => handle(JSON.parse((event as MessageEvent<string>).data) as T));

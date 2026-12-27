@@ -60,7 +60,8 @@ reasoning — the commit bodies are the long form, this is the index.
   browser, read-only: which wait on you and which are working, a search that finds
   deleted threads too, and the conversations. It's made to be fast and for the keyboard,
   with shortcuts you can change. It only runs when you start it, on a socket only your
-  user can open, which you reach over SSH.
+  user can open, which you reach over SSH. The link it prints holds a key, so nothing
+  else on your computer reads along through the tunnel.
 
 ### Changed
 

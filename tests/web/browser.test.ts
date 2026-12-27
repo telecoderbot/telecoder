@@ -14,6 +14,7 @@ import { BOT, makeFixture, reply, tool, user, type Fixture } from './fixture.js'
 
 /** The target. It is what a person takes for "at once". */
 const SWITCH_MS = 50;
+const TOKEN = 'k'.repeat(43);
 const THREADS = 25;
 
 const paragraph = 'The **parser** now reads `config.json` once and keeps it, so [the docs](https://example.com) are right again. '.repeat(4);
@@ -38,9 +39,9 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     fixture = makeFixture([...threads, { id: 90, title: 'Lost and found', records: [user('where is it')], deleted: true }]);
     const appDir = path.join(fixture.dir, 'app');
     execFileSync(process.execPath, ['scripts/build-web.mjs', appDir]);
-    web = createWebServer({ appDir, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch') });
+    web = createWebServer({ appDir, token: TOKEN, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch') });
     await new Promise<void>((resolve) => web.server.listen(0, '127.0.0.1', resolve));
-    page = await openChrome(`http://localhost:${(web.server.address() as AddressInfo).port}/`);
+    page = await openChrome(`http://localhost:${(web.server.address() as AddressInfo).port}/#${TOKEN}`);
     await page.until(`document.querySelectorAll('.row').length === ${THREADS} && document.querySelector('.item')`);
   }, 60_000);
   afterAll(async () => {
@@ -156,4 +157,31 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     await page.until('document.getElementById("offline").hidden', 15_000);
     expect(page.errors.filter((error) => !error.includes('ERR_BLOCKED_BY_CLIENT'))).toEqual([]);
   }, 30_000);
+
+  it('keeps the key from its link, and gets nothing from the server without the right one', async () => {
+    const kept = () => page.evaluate<string>('localStorage.getItem("telecoder:token")');
+    const asked = (path: string) => `performance.getEntriesByType("resource").filter((entry) => entry.name.endsWith("${path}"))`;
+    const origin = await page.evaluate<string>('location.origin');
+    // Out of the address bar, where it would end up in the history and in what is shared of the screen.
+    expect(await page.evaluate<string>('location.href')).toBe(`${origin}/`);
+    expect(await kept()).toBe(TOKEN);
+
+    // A link with a made-up key, as any page can have, doesn't take the place of the one that works.
+    await page.evaluate(`location.hash = "${'x'.repeat(43)}"`);
+    await page.until(`location.hash === "" && ${asked('/api/check')}.some((entry) => entry.responseStatus === 401)`);
+    await page.until(`${asked('/api/open')}.some((entry) => entry.responseStatus === 200)`);
+    expect(await kept()).toBe(TOKEN);
+
+    // An old key: the app says so, and no conversation comes.
+    await page.evaluate(`localStorage.setItem("telecoder:token", "${'y'.repeat(43)}")`);
+    await page.send('Page.reload');
+    await page.until('document.getElementById("offline")?.hidden === false && document.getElementById("offline").textContent.includes("key")', 15_000);
+    expect(await page.evaluate<boolean>(`${asked('/api/open')}.every((entry) => entry.responseStatus === 401)`)).toBe(true);
+
+    // And the link lets it in again.
+    await page.evaluate(`location.hash = "${TOKEN}"`);
+    await page.until(`location.hash === "" && ${asked('/api/open')}.some((entry) => entry.responseStatus === 200)`, 15_000);
+    expect(await kept()).toBe(TOKEN);
+    expect(await page.evaluate<boolean>('document.getElementById("offline").hidden')).toBe(true);
+  }, 60_000);
 });

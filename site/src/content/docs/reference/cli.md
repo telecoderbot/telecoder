@@ -124,8 +124,9 @@ telecoder web
 ```
 
 It listens on the socket `~/.telecoder/web.sock`, which only your user can open, and prints the
-SSH command that takes the browser on your own computer there. [The web app](../guides/web-app.md)
-has the rest.
+SSH command that takes the browser on your own computer there, with the link to open. That
+link holds the key to the app, kept in `~/.telecoder/web-token`.
+[The web app](../guides/web-app.md) has the rest.
 
 ## Where the config lives
 

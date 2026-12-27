@@ -17,15 +17,19 @@ The app listens on a socket on the server that only your user can open. SSH take
 browser there. On the computer your browser is on, run:
 
 ```bash
-ssh -t -C -L 8722:/home/you/.telecoder/web.sock you@server telecoder web
+ssh -t -C -o ExitOnForwardFailure=yes -L localhost:8722:/home/you/.telecoder/web.sock you@server telecoder web
 ```
 
-and open <http://localhost:8722>. Ctrl+C stops both the app and the tunnel. `telecoder web` on
-the server prints the exact path of the socket.
+and open the link it prints, `http://localhost:8722/#…`. What follows the `#` is the key to the
+app. Your browser keeps it, so after the first time <http://localhost:8722> is enough. Ctrl+C
+stops both the app and the tunnel. `telecoder web` on the server prints the exact path of the
+socket.
 
 In Chrome or Chromium, install the page as an app (the menu, then *Cast, save and share*, then
 *Install page as app*), or start it with `google-chrome --app=http://localhost:8722`. It then
-has its own window. In a normal tab, Chrome keeps keys like Ctrl+Tab for itself.
+has its own window. In a normal tab, Chrome keeps keys like Ctrl+Tab for itself. Open the link
+with the key in a normal tab of the same Chrome first: the app's window has no address bar, and
+it uses the key that tab kept.
 
 ## The list
 
@@ -75,8 +79,16 @@ that does nothing there is one your browser or desktop keeps for itself.
 ## Who can see it
 
 Whoever can open the app can read all your conversations, so it never listens on a network
-port. On the server only your own user can open the socket. While the tunnel is up, programs
-on your computer can reach it, and websites can't.
+port. On the server only your own user can open the socket.
 
-Your browser keeps a copy of the thread list and the end of recent threads, which is why they
-open at once. Clear the site data of `localhost:8722` to remove it.
+On your computer the tunnel is a port. `localhost:` in the command keeps it to that computer,
+and with `ExitOnForwardFailure` ssh stops when something else has the port already. Websites
+can't get at it. Other programs and users of your computer can reach the port, but every
+request for data needs the key, which only the link has and the browser you opened it in.
+
+The key is in `~/.telecoder/web-token` on the server and stays the same between runs. For a
+new one, delete that file and start `telecoder web` again. The app then says it has an old key,
+until you open the new link.
+
+Your browser keeps the key, and a copy of the thread list and the end of recent threads, which
+is why they open at once. Clear the site data of `localhost:8722` to remove them.

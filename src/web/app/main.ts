@@ -5,7 +5,7 @@ import { DEFAULT_KEYS, on, run, type ActionName } from './actions.js';
 import { byId, setText } from './dom.js';
 import { bind, isTyping, namesOf } from './keys.js';
 import { Overlay } from './overlay.js';
-import { Store } from './store.js';
+import { Store, TOKEN_KEY } from './store.js';
 import { ThreadList } from './thread-list.js';
 import { ThreadView } from './thread-view.js';
 
@@ -33,7 +33,9 @@ const store = new Store({
     const problem = message.error ?? bindings.problems[0];
     notice('shortcuts-problem', problem && `Shortcuts file: ${problem}`);
   },
-  connection: (connected) => notice('offline', connected ? undefined : 'Not connected. Is the SSH tunnel up, and "telecoder web" running?'),
+  connection: (state) => notice('offline', state === 'up' ? undefined
+    : state === 'locked' ? 'This browser has no key to the app, or an old one. Open the link that "telecoder web" printed.'
+    : 'Not connected. Is the SSH tunnel up, and "telecoder web" running?'),
   bots: ({ silent }) => notice('silent', silent.length === 0 ? undefined
     : `No live status from ${silent.length === 1 ? `@${silent[0]}` : `${silent.length} bots`}: they run an older build. /botrebuild updates them.`),
 });
@@ -198,5 +200,9 @@ document.addEventListener('click', (event) => {
 
 setInterval(() => list.render(), TIMES_MS);
 document.body.classList.toggle('no-sidebar', localStorage.getItem(SIDEBAR) === 'hidden');
-await store.restore();
+// The link with the key was opened here, or in another tab: start again with it.
+window.addEventListener('hashchange', () => { if (location.hash.length > 1) location.reload(); });
+window.addEventListener('storage', (event) => { if (event.key === TOKEN_KEY) location.reload(); });
+
+await Promise.all([store.restore(), store.unlock()]);
 store.connect();
