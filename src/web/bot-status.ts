@@ -1,6 +1,10 @@
 /**
  * What the running bots' threads are doing, from each bot's watch socket
  * (claude/pty-watch.ts). A bot that restarts is found again by itself.
+ *
+ * It also has the bots look at which finished threads have loose ends. That
+ * starts a claude, so it's one bot at a time, and not before a bot's threads
+ * have held still for a moment.
  */
 
 import * as fs from 'fs';
@@ -9,23 +13,35 @@ import * as path from 'path';
 import type { ThreadStatus } from '../claude/pty-watch.js';
 
 const LOOK_MS = 2000;
+const SETTLE_MS = 5000;
+/** A bot that couldn't judge its threads isn't asked again for this long. */
+const JUDGE_AGAIN_MS = 10 * 60_000;
+const JUDGE_REST_MS = 60_000;
+const JUDGE_TIMEOUT_MS = 90_000;
 /** A status is a few lines. More than this without a newline is something else. */
 const MAX_LINE = 4 * 1024 * 1024;
 
 export interface BotStatus {
   username: string;
   threads: Map<string, ThreadStatus>;
+  /** How many finished threads nobody has looked at. */
+  unjudged: number;
+  changedAt: number;
 }
 
 export class BotStatusReader {
   /** By bot id. */
-  readonly statuses = new Map<string, BotStatus>();
+  readonly statuses = new Map<string, BotStatus & { socket: net.Socket }>();
   private readonly sockets = new Map<string, net.Socket>();
   /** Bots that answered that they don't know the question: they run an older build. */
   private readonly silent = new Set<string>();
   private timer: NodeJS.Timeout | undefined;
+  /** The bot that is judging its threads now. */
+  private judging: { botId: string; until: number } | undefined;
+  /** By bot id: not to be asked to judge before then. */
+  private readonly judgeAfter = new Map<string, number>();
 
-  constructor(private readonly dir: string, private readonly onChange: () => void) {}
+  constructor(private readonly dir: string, private readonly onChange: () => void, private readonly settleMs = SETTLE_MS) {}
 
   start(): void {
     this.look();
@@ -39,6 +55,7 @@ export class BotStatusReader {
     this.sockets.clear();
     this.statuses.clear();
     this.silent.clear();
+    this.judging = undefined;
   }
 
   /** The bots that run but can't say what their threads are doing. */
@@ -52,6 +69,19 @@ export class BotStatusReader {
       names = fs.readdirSync(this.dir).filter((name) => name.endsWith('.sock'));
     } catch { /* no bot has run yet */ }
     for (const name of names) if (!this.sockets.has(name)) this.follow(name);
+    this.judgeNext();
+  }
+
+  private judgeNext(now = Date.now()): void {
+    if (this.judging && now < this.judging.until) return;
+    this.judging = undefined;
+    for (const [botId, { unjudged, changedAt, socket }] of this.statuses) {
+      if (unjudged === 0 || now - changedAt < this.settleMs || now < (this.judgeAfter.get(botId) ?? 0)) continue;
+      this.judging = { botId, until: now + JUDGE_TIMEOUT_MS };
+      this.judgeAfter.set(botId, now + JUDGE_AGAIN_MS);
+      socket.write('{"op":"judge"}\n');
+      return;
+    }
   }
 
   private follow(name: string): void {
@@ -64,6 +94,7 @@ export class BotStatusReader {
     socket.on('connect', () => socket.write('{"op":"status"}\n'));
     socket.on('error', () => socket.destroy());
     socket.on('close', () => {
+      if (this.judging?.botId === botId) this.judging = undefined;
       if (this.sockets.get(name) !== socket) return;
       this.sockets.delete(name);
       const known = this.silent.delete(bot);
@@ -75,7 +106,7 @@ export class BotStatusReader {
       while ((newline = buffered.indexOf('\n')) !== -1) {
         const line = buffered.slice(0, newline);
         buffered = buffered.slice(newline + 1);
-        let message: { type?: string; bot?: string; botId?: string; threads?: ThreadStatus[] };
+        let message: { type?: string; bot?: string; botId?: string; threads?: ThreadStatus[]; unjudged?: number; ok?: boolean };
         try {
           message = JSON.parse(line);
         } catch {
@@ -86,8 +117,19 @@ export class BotStatusReader {
           this.statuses.set(botId, {
             username: message.bot ?? bot,
             threads: new Map((message.threads ?? []).map((thread) => [thread.key, thread])),
+            unjudged: message.unjudged ?? 0,
+            changedAt: Date.now(),
+            socket,
           });
           this.onChange();
+        } else if (message.type === 'judged') {
+          if (this.judging?.botId === botId) this.judging = undefined;
+          // All of them have a verdict: the next one that finishes needn't wait.
+          // Otherwise one finished meanwhile, or Haiku skipped one.
+          if (botId && message.ok) {
+            if (this.statuses.get(botId)?.unjudged === 0) this.judgeAfter.delete(botId);
+            else this.judgeAfter.set(botId, Date.now() + JUDGE_REST_MS);
+          }
         } else if (message.type === 'error') {
           this.silent.add(bot);
           this.onChange();

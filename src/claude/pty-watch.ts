@@ -17,9 +17,10 @@
  *                              ← {"type":"data","data"} …
  *                              ← {"type":"end"}            (claude exited)
  *                              ← {"type":"error","message"}
- *   → {"op":"status"}          ← {"type":"status","bot","botId","threads":[…]}, and again on every change
+ *   → {"op":"status"}          ← {"type":"status","bot","botId","threads":[…],"unjudged"}, and again on every change
+ *   → {"op":"judge"}           ← {"type":"judged","ok"}, once Haiku has read the finished threads
  *
- * `status` is for `telecoder web`: which threads work or wait on their user.
+ * The last two are for `telecoder web`: how each thread is doing.
  */
 
 import * as fs from 'fs';
@@ -47,11 +48,11 @@ export interface WatchSessionInfo {
   lastActiveAt: number;
 }
 
-/** A thread that is doing something. One that isn't listed is idle. */
+/** How a thread is doing. One that isn't listed is idle, and nobody has looked at whether it is finished. */
 export interface ThreadStatus {
   /** The bot's session key. */
   key: string;
-  state: 'waiting' | 'working';
+  state: 'waiting' | 'working' | 'asks' | 'open' | 'done';
   detail?: string;
   /** When the wait started. */
   since?: number;
@@ -59,7 +60,9 @@ export interface ThreadStatus {
 
 export interface StatusSource {
   botId: string;
-  read: () => ThreadStatus[];
+  /** `unjudged` counts the finished threads that `judge` would look at. */
+  read: () => { threads: ThreadStatus[]; unjudged: number };
+  judge: () => Promise<boolean>;
 }
 
 interface Watcher {
@@ -173,18 +176,18 @@ export function setStatusSource(source: StatusSource | null): void {
 
 function tellStatus(): void {
   if (!statusSource) return;
-  let threads: ThreadStatus[];
+  let status: ReturnType<StatusSource['read']>;
   try {
-    threads = statusSource.read();
+    status = statusSource.read();
   } catch (err) {
     console.debug('[Watch] Could not read the threads\' status:', err instanceof Error ? err.message : err);
     return;
   }
-  const now = JSON.stringify(threads);
+  const now = JSON.stringify(status);
   for (const [socket, told] of statusFollowers) {
     if (told === now) continue;
     statusFollowers.set(socket, now);
-    send(socket, { type: 'status', bot: botName, botId: statusSource.botId, threads });
+    send(socket, { type: 'status', bot: botName, botId: statusSource.botId, ...status });
   }
 }
 
@@ -195,6 +198,16 @@ function followStatus(socket: net.Socket): void {
   if (statusTimer) return;
   statusTimer = setInterval(tellStatus, STATUS_POLL_MS);
   statusTimer.unref();
+}
+
+/** One at a time: whoever asks while Haiku is reading gets that answer. */
+let judging: Promise<boolean> | null = null;
+
+async function judge(socket: net.Socket): Promise<void> {
+  judging ??= statusSource!.judge().catch(() => false).finally(() => { judging = null; });
+  const ok = await judging;
+  tellStatus();
+  send(socket, { type: 'judged', ok });
 }
 
 function unfollowStatus(socket: net.Socket): void {
@@ -238,6 +251,8 @@ function onConnection(socket: net.Socket): void {
         watcher = subscribe(socket, request.key);
       } else if (request?.op === 'status' && statusSource) {
         followStatus(socket);
+      } else if (request?.op === 'judge' && statusSource) {
+        void judge(socket);
       } else {
         send(socket, { type: 'error', message: 'Unknown request.' });
       }

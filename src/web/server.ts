@@ -97,6 +97,8 @@ export interface WebServerOptions {
   watchDir?: string;
   /** The bots' names, by bot id. */
   botNames?: () => Map<string, string>;
+  /** How long a bot's threads hold still before Haiku looks at them, for tests. */
+  settleMs?: number;
 }
 
 export interface WebServer {
@@ -146,7 +148,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
   let toldBots = '';
   let timers: NodeJS.Timeout[] = [];
 
-  const status = new BotStatusReader(options.watchDir ?? getWatchDir(), () => update());
+  const status = new BotStatusReader(options.watchDir ?? getWatchDir(), () => update(), options.settleMs);
 
   // ── Telling the apps ───────────────────────────────────────────────────
 

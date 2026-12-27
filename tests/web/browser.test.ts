@@ -27,7 +27,7 @@ const exchange = (i: number) => [
 /** How far the open thread is from its end. */
 const TO_END = '(() => { const s = document.querySelector(".scroller:not(.away)"); return s.scrollHeight - s.clientHeight - s.scrollTop; })()';
 const threads = Array.from({ length: THREADS }, (_, t) => ({
-  id: t + 1, title: `Thread ${t + 1}`, records: Array.from({ length: 100 }, (_, i) => exchange(i)).flat(),
+  id: t + 1, title: `Thread ${t + 1}`, project: t < 15 ? '/work/mealplan' : t < 20 ? '/work/sjs-ops' : '/old/mealplan', records: Array.from({ length: 100 }, (_, i) => exchange(i)).flat(),
 }));
 
 describe.skipIf(!CHROME)('the web app in a browser', () => {
@@ -42,7 +42,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     web = createWebServer({ appDir, token: TOKEN, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch') });
     await new Promise<void>((resolve) => web.server.listen(0, '127.0.0.1', resolve));
     page = await openChrome(`http://localhost:${(web.server.address() as AddressInfo).port}/#${TOKEN}`);
-    await page.until(`document.querySelectorAll('.row').length === ${THREADS} && document.querySelector('.item')`);
+    await page.until(`document.querySelectorAll('.row').length === 15 && document.querySelector('.item')`);
   }, 60_000);
   afterAll(async () => {
     await page?.close();
@@ -61,6 +61,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
   it(`switches threads within ${SWITCH_MS} ms`, async () => {
     // Let what is fetched ahead arrive, as it has by the time a person starts.
     await settle(2000);
+    await page.press('0', ['alt'], 'Digit0');
     await page.evaluate('performance.clearMeasures()');
     for (let i = 0; i < THREADS * 2; i++) {
       await page.press('ArrowDown', ['alt']);
@@ -76,6 +77,32 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     // A busy machine makes a few slow; a slow app makes them all slow.
     expect(slow).toBeLessThan(SWITCH_MS * 2);
   }, 30_000);
+
+  it('goes through projects, and back to the thread you had open in each', async () => {
+    const project = () => page.evaluate<string>('document.getElementById("project").textContent');
+    const tiles = 'JSON.stringify([...document.querySelectorAll(".tile")].map((t) => t.querySelector(".icon").textContent + " " + t.querySelector(".label").textContent))';
+    expect(JSON.parse(await page.evaluate(tiles))).toEqual(['∗ All', 'Me old/mealplan', 'SO sjs-ops', 'Me work/mealplan']);
+    await page.press('2', ['ctrl'], 'Digit2');
+    expect(await project()).toBe('sjs-ops');
+    expect(await page.evaluate('document.querySelectorAll(".row").length')).toBe(5);
+    await page.press('3', ['alt'], 'Digit3');
+    expect(await title()).toBe('Thread 18');
+    await page.press('Tab', ['ctrl']);
+    expect(await project()).toBe('work/mealplan');
+    // Past the last one it starts over, and so do the threads in a project.
+    await page.press('Tab', ['ctrl']);
+    expect(await project()).toBe('old/mealplan');
+    await page.press('1', ['alt'], 'Digit1');
+    expect(await title()).toBe('Thread 21');
+    await page.press('Tab', ['ctrl', 'alt', 'shift']);
+    expect(await title()).toBe('Thread 25');
+    await page.press('Tab', ['ctrl']);
+    expect([await project(), await title()]).toEqual(['sjs-ops', 'Thread 18']);
+    await page.press('ArrowUp', ['alt', 'shift']);
+    expect(JSON.parse(await page.evaluate(tiles)).slice(1, 3)).toEqual(['SO sjs-ops', 'Me old/mealplan']);
+    await page.press('0', ['alt'], 'Digit0');
+    expect(await title()).toBe('Thread 18');
+  });
 
   it('shows what is added at the end, and holds your place when you read further up', async () => {
     await page.press('1', ['alt'], 'Digit1');

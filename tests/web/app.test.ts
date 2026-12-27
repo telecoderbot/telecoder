@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { ACTION_NAMES, DEFAULT_KEYS } from '../../src/web/app/actions.js';
 import { applyItems, prependItems } from '../../src/web/app/conversation.js';
 import { bind, isTyping, namesOf, normalizeKeys, showKeys } from '../../src/web/app/keys.js';
-import { orderThreads, searchThreads } from '../../src/web/app/search.js';
+import { abbreviate, colourProjects, moveProject, nameProjects, projectsOf } from '../../src/web/app/projects.js';
+import { describeState, orderThreads, searchThreads, wantYou } from '../../src/web/app/search.js';
 import type { Item, ItemsMessage, ThreadInfo } from '../../src/web/protocol.js';
 
 describe('keys', () => {
@@ -86,10 +87,45 @@ describe('conversation', () => {
   });
 });
 
-describe('threads in the list', () => {
-  const thread = (name: string, extra: Partial<ThreadInfo> = {}): ThreadInfo => ({
-    key: name, name, project: 'mealplan', projectPath: '/w', botId: '1', bot: 'TeleCoder', state: 'idle', lastActivity: 0, prompt: '', reply: '', ...extra,
+const thread = (name: string, extra: Partial<ThreadInfo> = {}): ThreadInfo => ({
+  key: name, name, project: 'mealplan', projectPath: '/w', botId: '1', bot: 'TeleCoder', state: 'idle', lastActivity: 0, prompt: '', reply: '', ...extra,
+});
+
+describe('projects', () => {
+  it('are directories, so two checkouts of one are two, told apart by where they are', () => {
+    expect([...nameProjects(['/dev/shop', '/dev/old/shop', '/dev/blog', '/x/old/shop']).values()]).toEqual(['dev/shop', 'dev/old/shop', 'blog', 'x/old/shop']);
+    expect(projectsOf([thread('a', { projectPath: '/a/shop' }), thread('b', { projectPath: '/b/shop' }), thread('c', { projectPath: '/a/shop' })])
+      .map((project) => project.name)).toEqual(['a/shop', 'b/shop']);
   });
+
+  it('have two letters and a colour of their own', () => {
+    expect(['telecoder', 'sjs-ops', 'agent-browser', 'a/myShop', 'x', '.dotfiles', '3d_print', '--'].map(abbreviate))
+      .toEqual(['Te', 'SO', 'AB', 'MS', 'X', 'Do', '3P', '?']);
+    const paths = Array.from({ length: 12 }, (_, i) => `/dev/project-${i}`);
+    expect(new Set(colourProjects(paths).values()).size).toBe(12);
+    expect(colourProjects([...paths].reverse())).toEqual(new Map([...colourProjects(paths)]));
+    expect(colourProjects([...paths, '/z']).size).toBe(13);
+  });
+
+  it('say what goes on in them', () => {
+    const [blog, shop] = projectsOf([
+      thread('a', { projectPath: '/shop', state: 'asks' }), thread('b', { projectPath: '/shop', state: 'waiting' }), thread('c', { projectPath: '/blog', state: 'working' }),
+      thread('d', { projectPath: '/blog', state: 'open' }),
+    ]);
+    expect(blog).toMatchObject({ name: 'blog', needsYou: 0, stopped: false, working: true });
+    expect(shop).toMatchObject({ name: 'shop', needsYou: 2, stopped: true, working: false });
+  });
+
+  it('keep the order you put them in, with new ones after', () => {
+    const threads = ['/a', '/b', '/c'].map((projectPath) => thread(projectPath, { projectPath }));
+    const order = moveProject(projectsOf(threads), '/c', -1);
+    expect(order).toEqual(['/a', '/c', '/b']);
+    expect(moveProject(projectsOf(threads), '/a', -1)).toEqual(['/a', '/b', '/c']);
+    expect(projectsOf([...threads, thread('n', { projectPath: '/aa' })], order).map((project) => project.path)).toEqual(['/a', '/c', '/b', '/aa']);
+  });
+});
+
+describe('threads in the list', () => {
   const names = (threads: ThreadInfo[]) => threads.map((t) => t.name);
 
   it('finds every word anywhere, names first', () => {
@@ -106,5 +142,15 @@ describe('threads in the list', () => {
       thread('old', { lastActivity: 1 }), thread('new', { lastActivity: 9 }),
       thread('w2', { state: 'waiting', since: 5 }), thread('w1', { state: 'waiting', since: 3 }),
     ]))).toEqual(['w1', 'w2', 'new', 'old']);
+  });
+
+  it('knows which want something from you, the ones that are stuck without it first', () => {
+    expect(names(wantYou([
+      thread('asked', { state: 'asks', lastActivity: 9 }), thread('stuck', { state: 'waiting' }), thread('done', { state: 'done' }),
+      thread('gone', { state: 'asks', deleted: true }),
+    ]))).toEqual(['stuck', 'asked']);
+    expect(describeState({ state: 'waiting', detail: 'question' })).toBe('Waits on you: question');
+    expect(describeState({ state: 'done' })).toBe('Finished');
+    expect(describeState({ state: 'idle' })).toBe('');
   });
 });

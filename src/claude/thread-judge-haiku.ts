@@ -10,8 +10,17 @@
  * The guess only decides which threads start ticked. The user reads the list
  * and confirms, so a wrong guess costs a tap. Any failure (timeout, a reply
  * out of format) gives no guess, and /threadcleanup says so.
+ *
+ * /threads and the web app (bot/web-status.ts) show the same guess. The web app
+ * also tells apart the loose end that is a question to the user. Verdicts are
+ * kept on disk: a restart of every bot would otherwise ask about every thread
+ * again.
  */
 
+import * as path from 'path';
+import { z } from 'zod';
+import { BOT_ID } from '../config.js';
+import { ensureStateDir, getStateDir, readJsonFile, writeJsonFile } from '../utils/json-store.js';
 import { sideCallText } from './side-call-options.js';
 
 const JUDGE_TIMEOUT_MS = 45_000;
@@ -19,6 +28,8 @@ const MAX_USER_CHARS = 300;
 const MAX_REPLY_CHARS = 600;
 
 export type ThreadVerdict = 'done' | 'open';
+/** `asks` is an open one whose last reply asks the user something. */
+export type ExactVerdict = ThreadVerdict | 'asks';
 
 export interface ThreadSummary {
   topic?: string;
@@ -28,11 +39,14 @@ export interface ThreadSummary {
 
 const INSTRUCTIONS =
   'Each numbered item below is a chat thread between a user and a coding agent: its topic, the user\'s last ' +
-  'message and the end of the agent\'s last reply. For each, decide whether the work looks finished (DONE) or ' +
-  'has loose ends the user may still want to come back to (OPEN): the agent asked a question or offered a next ' +
-  'step that wasn\'t taken up, work was left half done, something failed, or a plan was agreed but not carried out.\n' +
-  'When in doubt, answer OPEN.\n' +
-  'Output one line per item, nothing else, in the form "<number>: DONE" or "<number>: OPEN".\n\n';
+  'message and the end of the agent\'s last reply. Give each one of three verdicts:\n' +
+  'ASKS: the agent\'s last reply puts something to the user and it is their turn: a question, a choice, an offer ' +
+  'of a next step ("Want me to commit this?"), or something only they can do before the work can go on.\n' +
+  'OPEN: it asks nothing, but there are loose ends the user may still want to come back to: work was left half ' +
+  'done, something failed, or a plan was agreed but not carried out.\n' +
+  'DONE: the work looks finished.\n' +
+  'When in doubt between DONE and OPEN, answer OPEN.\n' +
+  'Output one line per item, nothing else, in the form "<number>: ASKS", "<number>: OPEN" or "<number>: DONE".\n\n';
 
 function clip(text: string | undefined, max: number, fromEnd = false): string {
   const flat = (text ?? '').replace(/\s+/g, ' ').trim();
@@ -51,19 +65,19 @@ export function buildJudgePrompt(threads: ThreadSummary[]): string {
 }
 
 /** The verdicts in a reply, by item; an item Haiku skipped stays undefined. */
-export function parseVerdicts(reply: string, count: number): Array<ThreadVerdict | undefined> {
-  const verdicts: Array<ThreadVerdict | undefined> = new Array(count).fill(undefined);
+export function parseVerdicts(reply: string, count: number): Array<ExactVerdict | undefined> {
+  const verdicts: Array<ExactVerdict | undefined> = new Array(count).fill(undefined);
   for (const line of reply.split('\n')) {
-    const m = /^\s*(\d+)\s*[:.)-]\s*\**\s*(DONE|OPEN)\b/i.exec(line);
+    const m = /^\s*(\d+)\s*[:.)-]\s*\**\s*(DONE|OPEN|ASKS)\b/i.exec(line);
     if (!m) continue;
     const index = Number(m[1]) - 1;
-    if (index >= 0 && index < count) verdicts[index] = m[2]!.toLowerCase() as ThreadVerdict;
+    if (index >= 0 && index < count) verdicts[index] = m[2]!.toLowerCase() as ExactVerdict;
   }
   return verdicts;
 }
 
 /** A verdict per thread, or undefined when Haiku gave none at all. */
-export async function judgeThreads(threads: ThreadSummary[]): Promise<Array<ThreadVerdict | undefined> | undefined> {
+export async function judgeThreads(threads: ThreadSummary[]): Promise<Array<ExactVerdict | undefined> | undefined> {
   if (threads.length === 0) return [];
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), JUDGE_TIMEOUT_MS);
@@ -87,7 +101,26 @@ export async function judgeThreads(threads: ThreadSummary[]): Promise<Array<Thre
 
 /** Verdicts kept per thread, for as long as the thread hasn't moved on. */
 const MAX_CACHED_VERDICTS = 500;
-const verdictCache = new Map<string, { stamp: string; verdict: ThreadVerdict }>();
+const keptSchema = z.object({
+  verdicts: z.array(z.tuple([z.string(), z.object({ stamp: z.string(), verdict: z.enum(['done', 'open', 'asks']) })])),
+});
+/** Loaded on first use. */
+let kept: Map<string, { stamp: string; verdict: ExactVerdict }> | undefined;
+
+function verdictFile(): string {
+  return path.join(getStateDir(), `thread-verdicts-${BOT_ID}.json`);
+}
+
+function verdictCache(): NonNullable<typeof kept> {
+  kept ??= new Map(readJsonFile(verdictFile(), keptSchema, 'ThreadJudge')?.verdicts ?? []);
+  return kept;
+}
+
+/** Haiku's verdict on a thread, if it gave one since the thread last changed. */
+export function keptVerdict(sessionKey: string, stamp: string): ExactVerdict | undefined {
+  const hit = verdictCache().get(sessionKey);
+  return hit?.stamp === stamp ? hit.verdict : undefined;
+}
 
 export interface JudgeItem {
   sessionKey: string;
@@ -105,30 +138,32 @@ export async function judgeThreadsCached(
   items: JudgeItem[],
   judge: typeof judgeThreads = judgeThreads,
 ): Promise<{ verdicts: Array<ThreadVerdict | undefined>; failed: boolean }> {
-  const verdicts = items.map((item) => {
-    const hit = verdictCache.get(item.sessionKey);
-    return hit?.stamp === item.stamp ? hit.verdict : undefined;
-  });
+  // For who only wants to know whether it's finished, a question is a loose end.
+  const plain = (verdict: ExactVerdict | undefined): ThreadVerdict | undefined => (verdict === 'asks' ? 'open' : verdict);
+  const verdicts = items.map((item) => plain(keptVerdict(item.sessionKey, item.stamp)));
   const ask = items.flatMap((item, i) => (verdicts[i] === undefined ? [i] : []));
   if (ask.length === 0) return { verdicts, failed: false };
 
   const fresh = await judge(ask.map((i) => items[i]!.summary));
   if (!fresh) return { verdicts, failed: true };
+  const cache = verdictCache();
   ask.forEach((i, n) => {
     const verdict = fresh[n];
     if (!verdict) return;
-    verdicts[i] = verdict;
+    verdicts[i] = plain(verdict);
     const item = items[i]!;
-    verdictCache.delete(item.sessionKey);
-    verdictCache.set(item.sessionKey, { stamp: item.stamp, verdict });
+    cache.delete(item.sessionKey);
+    cache.set(item.sessionKey, { stamp: item.stamp, verdict });
   });
-  while (verdictCache.size > MAX_CACHED_VERDICTS) {
-    verdictCache.delete(verdictCache.keys().next().value!);
+  while (cache.size > MAX_CACHED_VERDICTS) {
+    cache.delete(cache.keys().next().value!);
   }
+  ensureStateDir(getStateDir(), 'ThreadJudge');
+  writeJsonFile(verdictFile(), { verdicts: [...cache] }, 'ThreadJudge');
   return { verdicts, failed: false };
 }
 
-/** Test hook: forget every kept verdict. */
-export function resetVerdictCacheForTest(): void {
-  verdictCache.clear();
+/** Test hook: forget every kept verdict; `reload` leaves the ones on disk to be read again. */
+export function resetVerdictCacheForTest({ reload = false } = {}): void {
+  kept = reload ? undefined : new Map();
 }

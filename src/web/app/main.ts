@@ -1,16 +1,23 @@
 /** The TeleCoder web app: puts the list, the open thread and the keys together. */
 
-import type { ShortcutsMessage, ThreadInfo } from '../protocol.js';
+import type { ShortcutsMessage } from '../protocol.js';
 import { DEFAULT_KEYS, on, run, type ActionName } from './actions.js';
 import { byId, setText } from './dom.js';
 import { bind, isTyping, namesOf } from './keys.js';
 import { Overlay } from './overlay.js';
 import { Store, TOKEN_KEY } from './store.js';
+import { ProjectRail } from './project-rail.js';
+import { moveProject, projectsOf, type Project } from './projects.js';
+import { describeState, wantYou } from './search.js';
 import { ThreadList } from './thread-list.js';
 import { ThreadView } from './thread-view.js';
 
 const OPEN_THREAD = 'telecoder:open';
 const SIDEBAR = 'telecoder:sidebar';
+const PROJECT = 'telecoder:project';
+const PROJECT_ORDER = 'telecoder:project-order';
+/** The thread last open in each project. */
+const LAST_THREADS = 'telecoder:last-threads';
 const TIMES_MS = 30_000;
 
 const search = byId<HTMLInputElement>('search');
@@ -19,6 +26,17 @@ const telegram = byId<HTMLAnchorElement>('telegram');
 let bindings = bind(DEFAULT_KEYS, []);
 let shortcuts: ShortcutsMessage | undefined;
 let previousKey: string | undefined;
+let projects: Project[] = [];
+let projectOrder = readSetting<string[]>(PROJECT_ORDER, []);
+const lastThreads = readSetting<Record<string, string>>(LAST_THREADS, {});
+
+function readSetting<T>(name: string, otherwise: T): T {
+  try {
+    return JSON.parse(localStorage.getItem(name) ?? '') as T;
+  } catch {
+    return otherwise;
+  }
+}
 
 const store = new Store({
   threads: () => {
@@ -44,6 +62,7 @@ const view = new ThreadView(byId('pane'), {
   conversation: (key) => store.conversation(key),
   older: (key, limit) => store.older(key, limit),
 });
+const rail = new ProjectRail(byId('projects'), showProject);
 const overlay = new Overlay(() => {});
 
 function notice(id: string, text: string | undefined): void {
@@ -58,30 +77,48 @@ function open(key: string): void {
     previousKey = list.openKey;
     list.openKey = key;
     view.show(key);
+    const path = store.threads.get(key)?.projectPath;
+    // With all projects in the list, it stays that way.
+    if (path && list.project) list.project = path;
     list.render();
     renderAround();
     localStorage.setItem(OPEN_THREAD, key);
+    if (path) {
+      lastThreads[path] = key;
+      localStorage.setItem(LAST_THREADS, JSON.stringify(lastThreads));
+    }
+    rememberProject();
     void store.open(key);
     // Until the browser has drawn it: a frame's callback runs ahead of drawing, a task after it comes behind.
     requestAnimationFrame(() => setTimeout(() => performance.measure('switch', 'switch')));
   }
   byId('list').querySelector('.open')?.scrollIntoView({ block: 'nearest' });
+  rail.showChosen();
 }
 
 /** The thread that was open the last time, or else the top one. */
 function openFirst(): void {
   const last = localStorage.getItem(OPEN_THREAD);
-  const key = last && store.threads.has(last) ? last : list.shown[0]?.key;
-  if (key) open(key);
+  const thread = store.threads.get(last ?? '') ?? list.shown[0];
+  if (!thread) return;
+  // The first time there is no choice yet: start in a project.
+  list.project = localStorage.getItem(PROJECT) === '' ? undefined : thread.projectPath;
+  open(thread.key);
 }
 
 /** Everything that says something about the open thread or the list as a whole. */
 function renderAround(): void {
   const thread = list.openKey ? store.threads.get(list.openKey) : undefined;
   setText(byId('title'), thread?.name ?? '');
+  projects = projectsOf(list.listed(), projectOrder);
+  rail.render(projects, list.project);
+  const project = projects.find((other) => other.path === list.project);
+  setText(byId('project'), project?.name ?? 'All projects');
+  setText(byId('project-path'), project?.path ?? '');
+
   setText(byId('where'), thread ? [thread.projectPath, thread.bot, thread.deleted ? 'deleted in Telegram' : ''].filter(Boolean).join(' · ') : '');
   const state = byId('state');
-  setText(state, !thread || thread.state === 'idle' ? '' : thread.state === 'waiting' ? `waits on you: ${thread.detail ?? 'an answer'}` : thread.detail ?? 'working');
+  setText(state, thread ? describeState(thread) : '');
   state.className = thread?.state ?? '';
   telegram.hidden = !thread?.link;
   if (thread?.link) telegram.href = thread.link;
@@ -89,23 +126,49 @@ function renderAround(): void {
   const waiting = [...store.threads.values()].filter((other) => other.state === 'waiting').length;
   const title = `${waiting > 0 ? `(${waiting}) ` : ''}${thread ? `${thread.name} · ` : ''}TeleCoder`;
   if (document.title !== title) document.title = title;
-  setText(byId('bot'), list.bots().find((bot) => bot.id === list.botId)?.name ?? 'All bots');
 }
 
-function showBot(id: string | undefined): void {
-  list.botId = id;
+function rememberProject(): void {
+  localStorage.setItem(PROJECT, list.project ?? '');
+}
+
+/** Go to a project, to the thread that was open there the last time, or to the threads of them all. */
+function showProject(path: string | undefined): void {
+  list.project = path;
+  list.query = search.value = '';
   list.render();
+  if (path && store.threads.get(list.openKey ?? '')?.projectPath !== path) {
+    const last = list.shown.find((thread) => thread.key === lastThreads[path]) ?? list.shown[0];
+    if (last) open(last.key);
+  }
   renderAround();
+  rememberProject();
+  rail.showChosen();
 }
 
-function stepBot(by: 1 | -1): void {
-  const ids = [undefined, ...list.bots().map((bot) => bot.id)];
-  showBot(ids[(ids.indexOf(list.botId) + by + ids.length) % ids.length]);
+function stepProject(by: 1 | -1): void {
+  const at = projects.findIndex((project) => project.path === list.project);
+  const next = projects[at === -1 ? (by === 1 ? 0 : projects.length - 1) : (at + by + projects.length) % projects.length];
+  if (next) showProject(next.path);
 }
 
-function step(by: 1 | -1, only?: (thread: ThreadInfo) => boolean): void {
-  const key = list.neighbour(by, only);
+function shiftProject(by: 1 | -1): void {
+  if (!list.project) return;
+  projectOrder = moveProject(projects, list.project, by);
+  localStorage.setItem(PROJECT_ORDER, JSON.stringify(projectOrder));
+  renderAround();
+  rail.showChosen();
+}
+
+function step(by: 1 | -1): void {
+  const key = list.neighbour(by);
   if (key) open(key);
+}
+
+function nextWaiting(): void {
+  const threads = wantYou(store.threads.values());
+  const next = threads[(threads.findIndex((thread) => thread.key === list.openKey) + 1) % threads.length];
+  if (next) open(next.key);
 }
 
 function endSearch(): void {
@@ -117,15 +180,21 @@ function endSearch(): void {
 
 on('next_thread', () => step(1));
 on('previous_thread', () => step(-1));
-on('next_waiting', () => step(1, (thread) => thread.state === 'waiting'));
+on('next_waiting', nextWaiting);
 on('last_thread', () => { if (previousKey && store.threads.has(previousKey)) open(previousKey); });
-on('next_bot', () => stepBot(1));
-on('previous_bot', () => stepBot(-1));
-on('all_bots', () => showBot(undefined));
+on('next_project', () => stepProject(1));
+on('previous_project', () => stepProject(-1));
+on('all_projects', () => showProject(undefined));
+on('move_project_up', () => shiftProject(-1));
+on('move_project_down', () => shiftProject(1));
 for (let i = 1; i <= 9; i++) {
   on(`thread_${i}` as ActionName, () => {
     const thread = list.shown[i - 1];
     if (thread) open(thread.key);
+  });
+  on(`project_${i}` as ActionName, () => {
+    const project = projects[i - 1];
+    if (project) showProject(project.path);
   });
 }
 on('search', () => {
@@ -147,6 +216,7 @@ on('toggle_tools', () => view.toggleTools());
 on('toggle_deleted', () => {
   list.showDeleted = !list.showDeleted;
   list.render();
+  renderAround();
 });
 on('toggle_sidebar', () => {
   const hidden = document.body.classList.toggle('no-sidebar');

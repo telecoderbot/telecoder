@@ -9,7 +9,12 @@
  * with the server.
  */
 
-export type ThreadState = 'waiting' | 'working' | 'idle';
+/**
+ * `waiting`: stopped until the user answers. `asks`: finished its turn with a
+ * question to the user. `open` and `done`: finished, with loose ends or
+ * without. `idle`: finished, and nobody has looked at it.
+ */
+export type ThreadState = 'waiting' | 'working' | 'asks' | 'open' | 'done' | 'idle';
 
 export interface ThreadInfo {
   /** `<bot id>/<session key>`. */

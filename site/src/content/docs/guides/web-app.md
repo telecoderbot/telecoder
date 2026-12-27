@@ -1,10 +1,10 @@
 ---
 title: The web app
-description: The threads of all your bots in a browser, fast and keyboard-driven, with their live status, search and your own shortcuts.
+description: The threads of all your projects in a browser, fast and keyboard-driven, with their live status, search and your own shortcuts.
 ---
 
-`telecoder web` shows the threads of all your bots in a browser on your computer: a list with
-their live status, search, and the conversations themselves. It's made for the keyboard, and
+`telecoder web` shows the threads of all your bots in a browser on your computer: your projects,
+the threads in each with their live status, search, and the conversations themselves. It's made for the keyboard, and
 threads open at once.
 
 It's a prototype and **read-only**: you still send messages and answer questions in Telegram.
@@ -31,19 +31,51 @@ has its own window. In a normal tab, Chrome keeps keys like Ctrl+Tab for itself.
 with the key in a normal tab of the same Chrome first: the app's window has no address bar, and
 it uses the key that tab kept.
 
-## The list
+## Projects
 
-- Threads that wait on you are on top, the longest wait first. The rest follow by when they
-  were last used.
-- A dot marks a thread that waits on you, a ring one that is working, and the line below its
-  name says on what.
-- Search looks at a thread's name, project and bot, and at the start of your last message and
-  Claude's last reply. It doesn't look through whole conversations.
-- Search finds threads you deleted in Telegram too, as long as Claude Code still has the
-  conversation. Alt+D lists them all.
+Down the left side are your projects, each with an icon and its name. A project is a
+directory, so two checkouts of the same repository are two projects, and the name then says
+which is which (`old/shop`, `dev/shop`). Going to a project opens the thread you last had
+open there.
 
-The live status comes from the bots, so it needs `PTY_WATCH` on (the
+- A number on a project says how many of its threads want something from you. It's filled in
+  when Claude is stopped until you answer.
+- A ring around the icon means Claude is working there.
+- *All* at the top lists the threads of every project together.
+
+Projects are in order of their names. Alt+Shift+↑ and Alt+Shift+↓ move the one you're in, and
+your browser remembers the order.
+
+## Threads and their status
+
+Next to the projects are the threads of the one you're in, each with how it's doing:
+
+| Status | Meaning |
+|---|---|
+| Waits on you | Claude stopped halfway for a question, a permission prompt or another dialog |
+| Asked you something | Its turn is over, and it ended with a question or something only you can do |
+| Working | A turn or a background task is running |
+| Unfinished | Its turn is over, with loose ends |
+| Finished | Its turn is over, and the work looks done |
+
+Threads that wait on you are on top, the longest wait first. The rest follow by when they were
+last used.
+
+*Asked you something*, *Unfinished* and *Finished* are Haiku's guess from the end of the
+conversation, as in [`/threads`](threads-and-branches.md), so it can be wrong. While the app
+is open, each bot has Haiku read the threads that changed, which takes a little of your Claude
+usage. A bot's 40 most recently used threads get a verdict.
+
+The status comes from the bots, so it needs `PTY_WATCH` on (the
 [default](../reference/configuration.md)) and bots that run this version.
+
+## Search
+
+Search looks in every project, at a thread's name, project and bot, and at the start of your
+last message and Claude's last reply. It doesn't look through whole conversations.
+
+It finds threads you deleted in Telegram too, as long as Claude Code still has the
+conversation. Alt+D lists them all.
 
 ## Keyboard shortcuts
 
@@ -51,11 +83,12 @@ Press `?` for every command and its keys. These are the ones to start with:
 
 | Keys | What it does |
 |---|---|
-| Alt+↓, Alt+↑ | Next and previous thread. Also Ctrl+Alt+Tab, with Shift for the previous one |
-| Alt+W | Next thread that waits on you |
-| Alt+Q | Back to the thread before this one |
+| Ctrl+Tab, Ctrl+Shift+Tab | Next and previous project. Also Alt+PgDn and Alt+PgUp |
+| Ctrl+Alt+Tab, Ctrl+Alt+Shift+Tab | Next and previous thread in the project. Also Alt+↓ and Alt+↑ |
+| Ctrl+1 to Ctrl+9 | That project. Alt+0 is all of them |
 | Alt+1 to Alt+9 | That thread in the list |
-| Ctrl+Tab, Ctrl+Shift+Tab | Only the threads of the next or previous bot. Also Alt+PgDn and Alt+PgUp |
+| Alt+W | Next thread that wants something from you, in any project |
+| Alt+Q | Back to the thread before this one |
 | Ctrl+K or `/` | Search |
 | Ctrl+Shift+P or F1 | Command palette |
 | `n`, `p` | Next and previous prompt of yours in the thread |

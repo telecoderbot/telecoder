@@ -31,3 +31,18 @@ export function orderThreads(threads: ThreadInfo[]): ThreadInfo[] {
     return b.lastActivity - a.lastActivity;
   });
 }
+
+/** The threads that want something from you: the ones that can't go on without it, then the ones that asked. */
+export function wantYou(threads: Iterable<ThreadInfo>): ThreadInfo[] {
+  const all = orderThreads([...threads].filter((thread) => !thread.deleted));
+  return [...all.filter((thread) => thread.state === 'waiting'), ...all.filter((thread) => thread.state === 'asks')];
+}
+
+const STATE_NAMES: Record<ThreadInfo['state'], string> = {
+  waiting: 'Waits on you', working: 'Working', asks: 'Asked you something', open: 'Unfinished', done: 'Finished', idle: '',
+};
+
+/** How a thread is doing, in words: `Waits on you: question`. */
+export function describeState({ state, detail }: Pick<ThreadInfo, 'state' | 'detail'>): string {
+  return [STATE_NAMES[state], detail].filter(Boolean).join(': ');
+}

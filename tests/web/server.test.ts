@@ -23,7 +23,7 @@ beforeEach(async () => {
   fixture = makeFixture(threads);
   socketPath = path.join(fixture.dir, 'web.sock');
   web = createWebServer({
-    appDir: path.join(fixture.dir, 'app'), token: TOKEN, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch'), botNames: () => new Map([[BOT, 'Kitchen']]),
+    appDir: path.join(fixture.dir, 'app'), token: TOKEN, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch'), botNames: () => new Map([[BOT, 'Kitchen']]), settleMs: 0,
   });
   await new Promise<void>((resolve) => web.server.listen(socketPath, resolve));
 });
@@ -186,7 +186,7 @@ describe('the web server', () => {
 
   it('shows what the bots say their threads are doing', async () => {
     let busy: ThreadStatus[] = [{ key: '5:2', state: 'waiting', detail: 'question', since: 7 }];
-    setStatusSource({ botId: BOT, read: () => busy });
+    setStatusSource({ botId: BOT, read: () => ({ threads: busy, unjudged: 0 }), judge: async () => true });
     await startWatchServer('kitchen_bot', path.join(fixture.dir, 'watch'));
     const app = await listen('client-one');
     const has = (state: string) => (data: ThreadsMessage) => (data.changed ?? data.all)!.some((thread) => thread.key === key(2) && thread.state === state);
@@ -198,6 +198,22 @@ describe('the web server', () => {
     await app.next('threads', has('working'));
     stopWatchServer();
     await app.next('threads', has('idle'));
+    app.close();
+  });
+
+  it('has a bot judge its finished threads, once', async () => {
+    let unjudged = 1;
+    let asked = 0;
+    setStatusSource({
+      botId: BOT,
+      read: () => ({ threads: unjudged ? [] : [{ key: '5:2', state: 'asks' }], unjudged }),
+      judge: async () => { asked++; unjudged = 0; return true; },
+    });
+    await startWatchServer('kitchen_bot', path.join(fixture.dir, 'watch'));
+    const app = await listen('client-one');
+    // It looks every two seconds.
+    await app.next('threads', (data: ThreadsMessage) => !!data.changed?.some((thread) => thread.key === key(2) && thread.state === 'asks'));
+    expect(asked).toBe(1);
     app.close();
   });
 
@@ -223,14 +239,14 @@ describe('the web server', () => {
 describe('the status request on the watch socket', () => {
   it('is answered at once, and again only on a change', async () => {
     let busy: ThreadStatus[] = [];
-    setStatusSource({ botId: BOT, read: () => busy });
+    setStatusSource({ botId: BOT, read: () => ({ threads: busy, unjudged: 0 }), judge: async () => true });
     const file = await startWatchServer('kitchen_bot', path.join(fixture.dir, 'watch'));
     const socket = net.createConnection(file!);
     let text = '';
     socket.on('data', (data) => { text += data; });
     socket.write('{"op":"status"}\n');
     await new Promise((resolve) => setTimeout(resolve, 1200));
-    expect(text.trim().split('\n').map((line) => JSON.parse(line))).toEqual([{ type: 'status', bot: 'kitchen_bot', botId: BOT, threads: [] }]);
+    expect(text.trim().split('\n').map((line) => JSON.parse(line))).toEqual([{ type: 'status', bot: 'kitchen_bot', botId: BOT, threads: [], unjudged: 0 }]);
     busy = [{ key: '5:1', state: 'working' }];
     await new Promise((resolve) => setTimeout(resolve, 700));
     expect(text.trim().split('\n')).toHaveLength(2);

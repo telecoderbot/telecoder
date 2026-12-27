@@ -54,7 +54,7 @@ import { warnIfClaudeNotLoggedIn } from './claude/claude-auth.js';
 import { loadsUserSetup } from './claude/pty-spawn-config.js';
 import { redactSecrets, sanitizeError } from './utils/sanitize.js';
 import { setStatusSource, startWatchServer, stopWatchServer } from './claude/pty-watch.js';
-import { busyThreads } from './bot/busy-threads.js';
+import { judgeForWeb, webStatus } from './bot/web-status.js';
 
 export { requestRestart, requestSiblingRestart, requestRestartAll } from './worker-restart.js';
 
@@ -257,7 +257,7 @@ async function main() {
   console.log(`✅ Bot started as @${bot.botInfo.username}`);
   resumeThreadsSetup(bot);
   if (config.PTY_WATCH) {
-    setStatusSource({ botId: BOT_ID, read: busyThreads });
+    setStatusSource({ botId: BOT_ID, read: webStatus, judge: judgeForWeb });
     // Never worth failing the start over: the bot works the same without it.
     await startWatchServer(bot.botInfo.username).catch((err) => {
       console.warn(`[Watch] "telecoder watch" is unavailable: ${sanitizeError(err)}`);

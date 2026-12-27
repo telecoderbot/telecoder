@@ -23,8 +23,10 @@ const hasRunningTasks = vi.fn((_key: string) => false);
 vi.mock('../../src/telegram/background-activity-card.js', () => ({ hasRunningTasks }));
 vi.mock('../../src/claude/scheduler.js', () => ({ scheduler: { listSchedules: () => [] } }));
 const judgeThreads = vi.fn();
+const keptVerdicts = new Map<string, string>();
 vi.mock('../../src/claude/thread-judge-haiku.js', () => ({
   judgeThreads,
+  keptVerdict: (key: string) => keptVerdicts.get(key),
   judgeThreadsCached: async (items: Array<{ summary: unknown }>) => {
     const verdicts = await judgeThreads(items.map((i) => i.summary));
     return verdicts ? { verdicts, failed: false } : { verdicts: items.map(() => undefined), failed: true };
@@ -39,7 +41,7 @@ vi.mock('../../src/telegram/thread-titles.js', () => ({
 }));
 
 const threads = await import('../../src/bot/handlers/command/threads.js');
-const { busyThreads } = await import('../../src/bot/busy-threads.js');
+const { judgeForWeb, webStatus } = await import('../../src/bot/web-status.js');
 const { startWaiting, resetWaitingForTest } = await import('../../src/claude/waiting-on-user.js');
 
 const CHAT = 37620077;
@@ -154,18 +156,31 @@ describe('/threads', () => {
   });
 });
 
-describe('busyThreads', () => {
-  it('lists only the threads that work or wait, for the web app', () => {
+describe('webStatus', () => {
+  it('says how each thread is doing, and only counts the ones Haiku has yet to read', async () => {
     history.clear();
     resetWaitingForTest();
-    for (const id of [1, 2, 3]) thread(id, id);
+    for (const id of [1, 2, 3, 4, 5]) thread(id, id);
+    history.get(keyOf(5))!.lastAssistantPreview = undefined;
     startWaiting(keyOf(1), 'question', NOW);
     pendingWork.mockImplementation((key) => (key === keyOf(2) ? 'working' : undefined));
-    expect(busyThreads()).toEqual([
-      { key: keyOf(1), state: 'waiting', detail: 'question', since: NOW },
-      { key: keyOf(2), state: 'working' },
-    ]);
+    keptVerdicts.set(keyOf(3), 'asks');
+    judgeThreads.mockReset().mockResolvedValue(['done']);
+    expect(webStatus()).toEqual({
+      threads: [
+        { key: keyOf(1), state: 'waiting', detail: 'question', since: NOW },
+        { key: keyOf(2), state: 'working' },
+        { key: keyOf(3), state: 'asks' },
+      ],
+      unjudged: 1,
+    });
+    expect(judgeThreads).not.toHaveBeenCalled();
+    expect(await judgeForWeb()).toBe(true);
+    expect(judgeThreads).toHaveBeenCalledWith([{ topic: 'topic 4', lastUserMessage: 'asked 4', lastReply: 'answered 4' }]);
+    judgeThreads.mockResolvedValue(undefined);
+    expect(await judgeForWeb()).toBe(false);
     pendingWork.mockReset();
+    keptVerdicts.clear();
     resetWaitingForTest();
   });
 });

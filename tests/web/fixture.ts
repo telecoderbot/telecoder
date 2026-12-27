@@ -28,6 +28,8 @@ export interface FixtureThread {
   records: object[];
   minutesAgo?: number;
   deleted?: boolean;
+  /** Its directory, instead of PROJECT. */
+  project?: string;
 }
 
 export interface Fixture {
@@ -41,30 +43,33 @@ export interface Fixture {
 export function makeFixture(threads: FixtureThread[]): Fixture {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telecoder-web-'));
   const session = (id: number) => `session-${path.basename(dir)}-${id}`;
-  const file = (id: number) => sessionJsonlPath(PROJECT, session(id));
+  const projects = new Map(threads.map((thread) => [thread.id, thread.project ?? PROJECT]));
+  const file = (id: number) => sessionJsonlPath(projects.get(id) ?? PROJECT, session(id));
   const write = (all: FixtureThread[]) => {
     const now = Date.now();
     fs.writeFileSync(path.join(dir, `sessions-${BOT}.json`), JSON.stringify({
       sessions: Object.fromEntries(all.map((thread) => [`5:${thread.id}`, [{
         conversationId: `conv-${thread.id}`,
         claudeSessionId: session(thread.id),
-        projectPath: PROJECT,
-        projectName: 'mealplan',
+        projectPath: thread.project ?? PROJECT,
+        projectName: path.basename(thread.project ?? PROJECT),
         lastMessagePreview: `prompt of ${thread.title}`,
         createdAt: new Date(now).toISOString(),
         lastActivity: new Date(now - (thread.minutesAgo ?? thread.id) * 60_000).toISOString(),
       }]])),
     }));
     fs.writeFileSync(path.join(dir, `thread-titles-${BOT}.json`), JSON.stringify({
-      threads: Object.fromEntries(all.map((thread) => [`5:${thread.id}`, { owner: 'bot', name: `mealplan · ${thread.title}` }])),
+      threads: Object.fromEntries(all.map((thread) => [`5:${thread.id}`, { owner: 'bot', name: `${path.basename(thread.project ?? PROJECT)} · ${thread.title}` }])),
     }));
     fs.writeFileSync(path.join(dir, `deleted-threads-${BOT}.json`), JSON.stringify({
       threads: all.filter((thread) => thread.deleted).map((thread) => `5:${thread.id}`),
     }));
   };
   write(threads);
-  fs.mkdirSync(path.dirname(file(0)), { recursive: true });
-  for (const thread of threads) fs.writeFileSync(file(thread.id), lines(thread.records));
+  for (const thread of threads) {
+    fs.mkdirSync(path.dirname(file(thread.id)), { recursive: true });
+    fs.writeFileSync(file(thread.id), lines(thread.records));
+  }
   return {
     dir,
     file,

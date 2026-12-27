@@ -45,4 +45,15 @@ describe('judgeThreadsCached', () => {
     const result = await judgeThreadsCached([a, { sessionKey: '1:2', stamp: 't1', summary: {} }], async () => undefined);
     expect(result).toEqual({ verdicts: ['done', undefined], failed: true });
   });
+
+  it('tells a question apart, keeps it over a restart, and calls it a loose end elsewhere', async () => {
+    const { judgeThreadsCached, keptVerdict, parseVerdicts: parse, resetVerdictCacheForTest } = await import('../../src/claude/thread-judge-haiku.js');
+    resetVerdictCacheForTest();
+    expect(parse('1: ASKS\n2: DONE', 2)).toEqual(['asks', 'done']);
+    const item = { sessionKey: '1:9', stamp: 't1', summary: {} };
+    expect(await judgeThreadsCached([item], async () => ['asks'])).toEqual({ verdicts: ['open'], failed: false });
+    resetVerdictCacheForTest({ reload: true });
+    expect(keptVerdict('1:9', 't1')).toBe('asks');
+    expect(keptVerdict('1:9', 't2')).toBeUndefined();
+  });
 });
