@@ -17,6 +17,12 @@ The tests need no Telegram bot, no Claude login and no `.env`: `vitest.config.ts
 dummy values and keeps the suite away from any real `.env`. To run the bot itself, follow
 the [Quick Start](README.md#quick-start).
 
+`npm run test:random` is for changes to how messages, turns and restarts are handled. For
+some ten minutes it has a made-up user do random things while the bot restarts and
+crashes, and checks that nothing gets lost, doubled or out of order. It is no part of
+`npm test`: a report can also be a mistake of that made-up user, so each needs a look
+(`scripts/random-test.mjs`).
+
 [`e2e/`](e2e/README.md) holds end-to-end tests: a Telegram account drives a bot built from
 the working tree, with a real Claude behind it. They need the maintainer's test account and
 bot, so they run locally, not in CI.

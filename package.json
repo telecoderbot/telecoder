@@ -27,6 +27,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:random": "node scripts/random-test.mjs",
     "test:coverage": "vitest run --coverage",
     "tui:capture": "tsx scripts/tui-capture.ts"
   },
