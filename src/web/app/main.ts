@@ -3,7 +3,8 @@
 import type { ShortcutsMessage } from '../protocol.js';
 import { DEFAULT_KEYS, on, run, type ActionName } from './actions.js';
 import { byId, setText } from './dom.js';
-import { bind, isTyping, namesOf } from './keys.js';
+import { Composer } from './composer.js';
+import { bind, isForBox, isTyping, namesOf } from './keys.js';
 import { Overlay } from './overlay.js';
 import { Store, TOKEN_KEY } from './store.js';
 import { ProjectRail } from './project-rail.js';
@@ -21,6 +22,7 @@ const LAST_THREADS = 'telecoder:last-threads';
 const TIMES_MS = 30_000;
 
 const search = byId<HTMLInputElement>('search');
+const box = byId<HTMLTextAreaElement>('message');
 const telegram = byId<HTMLAnchorElement>('telegram');
 
 let bindings = bind(DEFAULT_KEYS, []);
@@ -45,6 +47,7 @@ const store = new Store({
     if (!list.openKey) openFirst();
   },
   items: (key) => view.update(key),
+  pending: (key) => view.updateTail(key),
   shortcuts: (message) => {
     shortcuts = message;
     bindings = bind(DEFAULT_KEYS, message.shortcuts);
@@ -61,9 +64,16 @@ const list = new ThreadList(byId('list'), () => store.threads.values(), open);
 const view = new ThreadView(byId('pane'), {
   conversation: (key) => store.conversation(key),
   older: (key, limit) => store.older(key, limit),
+  pending: (key) => store.pending.of(key),
+  isWorking: (key) => store.threads.get(key)?.state === 'working',
+}, byId('to-end'));
+const composer = new Composer(box, byId<HTMLButtonElement>('send'), (key, text) => {
+  store.send(key, text);
+  // You want to see it, wherever you were reading.
+  view.toEnd();
 });
 const rail = new ProjectRail(byId('projects'), showProject);
-const overlay = new Overlay(() => {});
+const overlay = new Overlay(() => composer.focus());
 
 function notice(id: string, text: string | undefined): void {
   const element = byId(id);
@@ -92,6 +102,7 @@ function open(key: string): void {
     // Until the browser has drawn it: a frame's callback runs ahead of drawing, a task after it comes behind.
     requestAnimationFrame(() => setTimeout(() => performance.measure('switch', 'switch')));
   }
+  composer.focus();
   byId('list').querySelector('.open')?.scrollIntoView({ block: 'nearest' });
   rail.showChosen();
 }
@@ -110,6 +121,10 @@ function openFirst(): void {
 function renderAround(): void {
   const thread = list.openKey ? store.threads.get(list.openKey) : undefined;
   setText(byId('title'), thread?.name ?? '');
+  if (thread) {
+    composer.show(thread.key, thread.deleted ? 'This thread was deleted in Telegram' : undefined);
+    view.updateTail(thread.key);
+  }
   projects = projectsOf(list.listed(), projectOrder);
   rail.render(projects, list.project);
   const project = projects.find((other) => other.path === list.project);
@@ -176,6 +191,7 @@ function endSearch(): void {
   list.query = '';
   search.blur();
   list.render();
+  composer.focus();
 }
 
 on('next_thread', () => step(1));
@@ -204,6 +220,8 @@ on('search', () => {
 });
 on('command_palette', () => overlay.palette(bindings));
 on('show_shortcuts', () => overlay.shortcuts(bindings, shortcuts));
+on('send_message', () => composer.submit());
+on('new_line', () => { if (document.activeElement === box) composer.newLine(); });
 on('scroll_down', () => view.scroll('line', 1));
 on('scroll_up', () => view.scroll('line', -1));
 on('page_down', () => view.scroll('page', 1));
@@ -247,13 +265,26 @@ function searchKey(event: KeyboardEvent): boolean {
 window.addEventListener('keydown', (event) => {
   if (event.isComposing) return;
   const inField = event.target instanceof HTMLInputElement;
+  const inBox = event.target === box;
   const plain = !event.ctrlKey && !event.altKey && !event.metaKey;
   if (overlay.isOpen ? overlay.key(event) : inField && plain && searchKey(event)) {
     event.preventDefault();
     return;
   }
   if (overlay.isOpen) return;
-  if (inField && isTyping(event, event.getModifierState('AltGraph'))) return;
+  const altGraph = event.getModifierState('AltGraph');
+  if (inField && isTyping(event, altGraph)) return;
+  if (inBox && isForBox(event, composer.isEmpty, altGraph)) return;
+  if (!inField && !inBox) {
+    // Enter and the like on a button is for the button.
+    if (plain && /^(Enter| |Tab)$/.test(event.key) && event.target !== document.body) return;
+    // Typing goes in the box wherever you clicked last, and so does what you paste.
+    const paste = (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'v';
+    if (paste || (isTyping(event, altGraph) && [...event.key].length === 1)) {
+      composer.focus();
+      return;
+    }
+  }
   for (const name of namesOf(event)) {
     const command = bindings.commands.get(name);
     if (!command) continue;
@@ -266,7 +297,24 @@ window.addEventListener('keydown', (event) => {
 document.addEventListener('click', (event) => {
   const action = (event.target as Element).closest<HTMLElement>('[data-action]')?.dataset.action;
   if (action) run(action as ActionName);
+  const pending = (event.target as Element).closest<HTMLElement>('[data-pending]')?.dataset;
+  if (pending?.id) actOnPending(pending.pending!, pending.id);
+  // Back to typing, unless you clicked to select something, or in a field.
+  if (document.getSelection()?.isCollapsed !== false) composer.focus();
 });
+// The browser puts the focus back where it was, which can be nowhere.
+window.addEventListener('focus', () => composer.focus());
+
+function actOnPending(action: string, id: string): void {
+  if (action === 'again') {
+    store.sendAgain(id);
+    return;
+  }
+  const message = store.pending.drop(id);
+  if (!message) return;
+  if (action === 'edit') composer.giveBack(message.text);
+  view.updateTail(message.key);
+}
 
 setInterval(() => list.render(), TIMES_MS);
 document.body.classList.toggle('no-sidebar', localStorage.getItem(SIDEBAR) === 'hidden');

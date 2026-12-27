@@ -1,5 +1,5 @@
 /**
- * `telecoder web` — the threads of every bot in a browser, read-only.
+ * `telecoder web` — the threads of every bot in a browser.
  *
  * Runs until Ctrl+C, in a process of its own: a bot neither starts it nor
  * waits for it, so it can't slow one down, and it's off unless you run it.
@@ -25,7 +25,8 @@ export function usage(): string[] {
     'Usage: telecoder web',
     '',
     'Shows the threads of all your bots in a browser: a fast, keyboard-driven list with their',
-    'live status, search and the conversations. Read-only for now, so you still answer in Telegram.',
+    'live status, search and the conversations. You can send messages from it. Buttons and',
+    'files are for Telegram.',
     'Runs until Ctrl+C.',
     '',
     'It listens on a socket only your user can open, never on a port. Reach it over SSH, from',

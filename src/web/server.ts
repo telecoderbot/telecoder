@@ -18,7 +18,9 @@
  * which only the link `telecoder web` prints and the browser that opened it
  * have.
  *
- * Nothing here writes to a bot, a conversation or a project.
+ * It writes nothing itself. What the user types goes to the bot whose thread it
+ * is (send.ts), which treats it as a message from Telegram. So whoever has the
+ * key can have Claude do things, and not only read.
  */
 
 import * as fs from 'fs';
@@ -29,7 +31,8 @@ import { getWatchDir } from '../claude/pty-watch.js';
 import { getStateDir } from '../utils/json-store.js';
 import { sanitizeError } from '../utils/sanitize.js';
 import { BotStatusReader } from './bot-status.js';
-import type { BotsMessage, ItemsMessage, ThreadInfo, ThreadsMessage } from './protocol.js';
+import type { BotsMessage, HandledMessage, ItemsMessage, SendAnswer, ThreadInfo, ThreadsMessage } from './protocol.js';
+import { BotAwayError, MessageRefusedError, sendToBot } from './send.js';
 import { readShortcuts } from './shortcuts-file.js';
 import { tokenCheck } from './token.js';
 import { ThreadStore, type StoredThread } from './threads.js';
@@ -45,7 +48,8 @@ export const TAIL_ITEMS = 120;
 const MAX_OLDER_ITEMS = 5000;
 /** Conversations kept parsed for the next time they are opened. */
 const MAX_TRANSCRIPTS = 60;
-const MAX_BODY_BYTES = 64 * 1024;
+const MAX_BODY_BYTES = 256 * 1024;
+const MAX_MESSAGE_CHARS = 50_000;
 /** A browser this far behind is let go; it connects again by itself. */
 const MAX_BACKLOG_BYTES = 32 * 1024 * 1024;
 
@@ -73,6 +77,12 @@ const openSchema = z.object({
   conversation: z.string().optional(),
   last: z.number().int().nonnegative().optional(),
   lastId: z.string().optional(),
+});
+const sendSchema = z.object({
+  id: z.string().regex(/^[\w-]{8,64}$/),
+  key: z.string(),
+  text: z.string().max(MAX_MESSAGE_CHARS).refine((text) => text.trim() !== ''),
+  client: z.string().optional(),
 });
 const olderSchema = z.object({
   key: z.string(),
@@ -336,6 +346,23 @@ export function createWebServer(options: WebServerOptions): WebServer {
       if (!asked.success) throw new HttpError(400, 'Not a request to open a thread');
       const client = asked.data.client === undefined ? undefined : clients.get(asked.data.client);
       json(response, await open(asked.data.key, client, asked.data));
+    } else if (request.method === 'POST' && url.pathname === '/api/send') {
+      const asked = sendSchema.safeParse(await readBody(request));
+      if (!asked.success) throw new HttpError(400, `A message can have ${MAX_MESSAGE_CHARS.toLocaleString('en')} characters at most`);
+      const { id, key, text, client } = asked.data;
+      const { info } = threadOr404(key);
+      const socket = status.socketOf(info.botId);
+      if (!socket) throw new HttpError(503, `${info.bot} isn't running, or runs an older build`);
+      try {
+        json(response, await sendToBot(socket, { id, key: key.slice(info.botId.length + 1), text }, () => {
+          const following = client === undefined ? undefined : clients.get(client);
+          if (following) send(following, 'handled', { id } satisfies HandledMessage);
+        }) satisfies SendAnswer);
+      } catch (err) {
+        if (err instanceof MessageRefusedError) throw new HttpError(409, err.message);
+        if (err instanceof BotAwayError) throw new HttpError(503, `${info.bot} isn't answering`);
+        throw err;
+      }
     } else if (request.method === 'POST' && url.pathname === '/api/older') {
       const asked = olderSchema.safeParse(await readBody(request));
       if (!asked.success) throw new HttpError(400, 'Not a request for older items');

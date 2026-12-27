@@ -12,6 +12,7 @@
 import type { Item } from '../protocol.js';
 import type { Conversation } from './conversation.js';
 import { el } from './dom.js';
+import { describePending, type PendingMessage } from './pending.js';
 
 /** Items drawn when a thread opens, and how many more each time you near the top. */
 const FIRST_ITEMS = 60;
@@ -28,10 +29,15 @@ interface Pane {
   conversation: Conversation;
   scroller: HTMLElement;
   content: HTMLElement;
+  /** Below the conversation: what you sent that isn't in it yet, and whether Claude is working. */
+  tail: HTMLElement;
   /** The number of the first item that has an element. */
   first: number;
   scrollTop: number;
+  /** Whether the end is followed as the thread grows. Only you scrolling up stops that. */
   atEnd: boolean;
+  /** Something was added below what you are reading. */
+  unseen: boolean;
   /** Getting older items from the server. */
   loading?: boolean;
 }
@@ -56,6 +62,20 @@ function itemElement(item: Item, toolsOpen: boolean): HTMLElement {
   return element;
 }
 
+function pendingElement(message: PendingMessage): HTMLElement {
+  const button = (action: string, label: string) => {
+    const made = el('button', '', label) as HTMLButtonElement;
+    made.type = 'button';
+    made.dataset.pending = action;
+    made.dataset.id = message.id;
+    return made;
+  };
+  const done = message.state === 'over' || (message.state === 'sent' && (message.as === 'command' || message.as === 'answer'));
+  const buttons = message.state === 'failed' ? [button('again', 'Try again'), button('edit', 'Edit')] : done ? [button('dismiss', 'Dismiss')] : [];
+  return el('article', `item prompt pending ${message.state}`,
+    el('div', 'plain', message.text), el('p', 'how', describePending(message), ...buttons));
+}
+
 /** Whether two versions of an item are drawn the same. */
 function same(a: Item | undefined, b: Item | undefined): boolean {
   return a === b || (!!a && !!b && a.id === b.id && a.html === b.html && a.tools?.length === b.tools?.length);
@@ -72,7 +92,14 @@ export class ThreadView {
 
   constructor(
     private readonly host: HTMLElement,
-    private readonly source: { conversation: (key: string) => Conversation | undefined; older: (key: string, limit: number) => Promise<void> },
+    private readonly source: {
+      conversation: (key: string) => Conversation | undefined;
+      older: (key: string, limit: number) => Promise<void>;
+      pending: (key: string) => PendingMessage[];
+      isWorking: (key: string) => boolean;
+    },
+    /** Shown while you are further up: goes to the end. */
+    private readonly jump: HTMLElement,
   ) {}
 
   /** Put a thread on the screen, from what is here already. */
@@ -84,15 +111,18 @@ export class ThreadView {
       this.resized.disconnect();
     }
     this.current = pane;
+    this.showJump();
     if (!pane) {
       this.host.append(this.loading);
       return;
     }
+    this.drawTail(pane);
     this.loading.remove();
     pane.scroller.classList.remove('away');
     if (pane.atEnd) this.follow();
     else if (pane.scroller.scrollTop !== pane.scrollTop) pane.scroller.scrollTop = pane.scrollTop;
     this.resized.observe(pane.content);
+    this.resized.observe(pane.tail);
     this.resized.observe(pane.scroller);
   }
 
@@ -115,9 +145,10 @@ export class ThreadView {
 
   private build(key: string, conversation: Conversation): Pane {
     const content = el('div', 'content');
-    const scroller = el('div', 'scroller', content);
+    const tail = el('div', 'tail');
+    const scroller = el('div', 'scroller', content, tail);
     const first = Math.max(conversation.from, conversation.from + conversation.items.length - FIRST_ITEMS);
-    const pane: Pane = { key, conversation, scroller, content, first, scrollTop: 0, atEnd: true };
+    const pane: Pane = { key, conversation, scroller, content, tail, first, scrollTop: 0, atEnd: true, unseen: false };
     content.append(...this.elements(conversation, first));
     if (conversation.items.length === 0) {
       content.append(el('p', 'empty', conversation.missing
@@ -126,8 +157,12 @@ export class ThreadView {
     }
     scroller.addEventListener('scroll', () => {
       if (this.current !== pane) return;
+      const up = scroller.scrollTop < pane.scrollTop - 1;
       pane.scrollTop = scroller.scrollTop;
-      pane.atEnd = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < AT_END_PX;
+      if (scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < AT_END_PX) pane.atEnd = true;
+      // Being away from the end without having gone up is the thread growing, which follow() sees to.
+      else if (up) pane.atEnd = false;
+      this.showJump();
       if (scroller.scrollTop < NEAR_TOP_PX) void this.more(pane, MORE_ITEMS);
     }, { passive: true });
     return pane;
@@ -135,6 +170,30 @@ export class ThreadView {
 
   private elements(conversation: Conversation, from: number, to = conversation.from + conversation.items.length): HTMLElement[] {
     return conversation.items.slice(from - conversation.from, to - conversation.from).map((item) => itemElement(item, this.toolsOpen));
+  }
+
+  private showJump(): void {
+    const pane = this.current;
+    if (pane?.atEnd) pane.unseen = false;
+    this.jump.hidden = !pane || pane.atEnd;
+    this.jump.classList.toggle('unseen', pane?.unseen === true);
+  }
+
+  /** What is below the conversation changed. */
+  updateTail(key: string): void {
+    if (this.current?.key === key) this.drawTail(this.current);
+  }
+
+  private drawTail({ key, tail }: Pane): void {
+    const pending = this.source.pending(key);
+    const working = this.source.isWorking(key);
+    const now = JSON.stringify([pending, working]);
+    if (tail.dataset.shows === now) return;
+    tail.dataset.shows = now;
+    const dots = el('p', 'dots', el('i'), el('i'), el('i'));
+    dots.setAttribute('aria-label', 'Claude is working');
+    tail.replaceChildren(...pending.map(pendingElement), ...(working ? [dots] : []));
+    this.follow();
   }
 
   private follow(): void {
@@ -162,6 +221,7 @@ export class ThreadView {
     if (was instanceof HTMLDetailsElement && now instanceof HTMLDetailsElement) now.open = was.open;
     for (const element of outdated) element.remove();
     pane.content.append(...elements);
+    if (elements.length > 0 && !pane.atEnd) pane.unseen = true;
     return true;
   }
 
@@ -204,6 +264,7 @@ export class ThreadView {
     if (!this.current) return;
     this.current.atEnd = true;
     this.follow();
+    this.showJump();
   }
 
   async toStart(): Promise<void> {

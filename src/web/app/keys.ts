@@ -85,6 +85,20 @@ export function isTyping(press: KeyPress, altGraph = false): boolean {
   return !/^(F\d+|Escape)$/.test(press.key);
 }
 
+/**
+ * Whether a press in the message box is for the box itself. PgUp and PgDn go to
+ * the thread, and so do the keys that move the cursor while there is no text to
+ * move it in.
+ */
+export function isForBox(press: KeyPress, empty: boolean, altGraph = false): boolean {
+  if (press.shiftKey && /^(Arrow|Home$|End$)/.test(press.key) && !press.ctrlKey && !press.altKey) return !empty;
+  if (/^(PageUp|PageDown|Enter)$/.test(press.key)) return false;
+  if (empty && /^(ArrowUp|ArrowDown|Home|End)$/.test(press.key)) return false;
+  // Where the box and the thread both have a use for a key, a box with text in it goes first.
+  if (!empty && press.ctrlKey && !press.altKey && /^(Home|End|Arrow\w+|Backspace|Delete)$/.test(press.key)) return true;
+  return isTyping(press, altGraph);
+}
+
 export interface Bindings {
   /** The command of each shortcut. */
   commands: Map<string, string>;

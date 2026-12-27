@@ -185,13 +185,39 @@ h1 { font-size: 16px; font-weight: 600; line-height: 1.35; }
   position: absolute;
   inset: 0;
   overflow-y: auto;
+  /* On both sides, or the text isn't in line with the message box. */
+  scrollbar-gutter: stable both-edges;
   contain: strict;
 }
 
 /* A thread you left: not drawn, but laid out and scrolled as it was. */
 .scroller.away { content-visibility: hidden; overflow: hidden; pointer-events: none; z-index: -1; }
 
-.content { max-width: 860px; margin: 0 auto; padding: 20px 24px 32px; }
+.content, .tail { max-width: 860px; margin: 0 auto; padding: 20px 24px 0; }
+.tail { padding: 0 24px 24px; }
+
+/* At the end, so always in view: no height to guess. */
+.item.pending { content-visibility: visible; }
+.pending .plain { opacity: 0.75; }
+.pending .how { margin: 4px 0 0; font-size: 12.5px; color: var(--soft); }
+.pending.failed .how { color: var(--bad); }
+.pending button { margin-left: 10px; padding: 0; border: 0; background: none; color: var(--teal); font: inherit; text-decoration: underline; cursor: pointer; }
+
+.dots { display: flex; gap: 5px; margin: 10px 0 0; height: 8px; }
+.dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--teal); animation: breathe 1.2s ease-in-out infinite; }
+.dots i:nth-child(2) { animation-delay: 0.15s; }
+.dots i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes breathe { 0%, 60%, 100% { opacity: 0.25; } 30% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .dots i { animation: none; opacity: 0.6; } }
+
+#to-end { position: absolute; right: 24px; bottom: 14px; z-index: 1; width: 38px; height: 38px; border: 1px solid var(--line); border-radius: 50%; background: var(--raised); color: var(--text); font-size: 17px; cursor: pointer; }
+#to-end.unseen { background: var(--teal); border-color: var(--teal); color: var(--ground); }
+
+#composer { display: flex; align-items: flex-end; gap: 10px; width: 100%; max-width: 860px; margin: 0 auto; padding: 10px 24px 16px; }
+#message { flex: 1; min-width: 0; min-height: 44px; max-height: 40vh; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--side); color: var(--text); font: inherit; line-height: 1.45; resize: none; field-sizing: content; }
+#message:focus { outline: none; border-color: var(--teal); }
+#send { height: 44px; padding: 0 16px; border: 0; border-radius: 12px; background: var(--teal); color: var(--ground); font: inherit; font-weight: 600; cursor: pointer; }
+#send:disabled { background: var(--raised); color: var(--soft); cursor: default; }
 
 .item { content-visibility: auto; contain-intrinsic-size: auto 90px; padding: 5px 0; overflow-wrap: anywhere; }
 .item > :first-child { margin-top: 0; }

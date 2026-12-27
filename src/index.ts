@@ -18,6 +18,7 @@ import './guard-log.js';
 import { run, type RunnerHandle } from '@grammyjs/runner';
 import { isMainThread, parentPort } from 'worker_threads';
 import { createBot } from './bot/bot.js';
+import { takeWebMessage } from './bot/web-messages.js';
 import { resumeThreadsSetup } from './telegram/threads-setup.js';
 import { armReminders, leaveWaiting, resendWaiting } from './bot/middleware/queued-messages.js';
 import { config, BOT_ID, RENAMED_SETTINGS } from './config.js';
@@ -53,7 +54,7 @@ import { verifyBotTokenOrExit } from './startup/verify-token.js';
 import { warnIfClaudeNotLoggedIn } from './claude/claude-auth.js';
 import { loadsUserSetup } from './claude/pty-spawn-config.js';
 import { redactSecrets, sanitizeError } from './utils/sanitize.js';
-import { setStatusSource, startWatchServer, stopWatchServer } from './claude/pty-watch.js';
+import { setMessageTaker, setStatusSource, startWatchServer, stopWatchServer } from './claude/pty-watch.js';
 import { judgeForWeb, webStatus } from './bot/web-status.js';
 
 export { requestRestart, requestSiblingRestart, requestRestartAll } from './worker-restart.js';
@@ -318,6 +319,8 @@ async function main() {
   // Reassigned when a polling conflict forces a fresh runner (see below).
   await unlessClosing();
   runner = run(bot);
+  // Not before what waited from before the restart is in line.
+  setMessageTaker((message) => takeWebMessage(bot, message));
 
   // The recap in recently used chats after /botrebuild or /botrestart
   let markerHandled = false;

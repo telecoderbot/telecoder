@@ -58,6 +58,13 @@ export class BotStatusReader {
     this.judging = undefined;
   }
 
+  /** The socket of a bot that runs, if it runs a build that says how its threads are doing. */
+  socketOf(botId: string): string | undefined {
+    const socket = this.statuses.get(botId)?.socket;
+    const name = [...this.sockets].find(([, one]) => one === socket)?.[0];
+    return socket && name ? path.join(this.dir, name) : undefined;
+  }
+
   /** The bots that run but can't say what their threads are doing. */
   silentBots(): string[] {
     return [...this.silent].sort();

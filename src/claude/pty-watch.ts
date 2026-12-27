@@ -4,7 +4,7 @@
  * Each chat's claude draws its screen into a terminal that exists
  * only in this process. This module serves those screens, read-only, over a
  * Unix socket: a watcher gets the screen as it is now and then everything
- * claude writes after it. Nothing a watcher sends reaches claude.
+ * claude writes after it. Nothing a watcher sends reaches that terminal.
  *
  * The socket is `~/.telecoder/watch/<bot username>.sock`, one per bot (several
  * bots can share a process, as worker threads), in a directory only the owner
@@ -20,7 +20,13 @@
  *   → {"op":"status"}          ← {"type":"status","bot","botId","threads":[…],"unjudged"}, and again on every change
  *   → {"op":"judge"}           ← {"type":"judged","ok"}, once Haiku has read the finished threads
  *
- * The last two are for `telecoder web`: how each thread is doing.
+ *   → {"op":"send","id","key","text"}
+ *                              ← {"type":"sent","id","as"} or {"type":"refused","id","message","later"}
+ *                              ← {"type":"handled","id"}, once the turn it started is over
+ *
+ * The last three are for `telecoder web`: how each thread is doing, and what the
+ * user types there, which goes the way of a message from Telegram
+ * (bot/web-messages.ts).
  */
 
 import * as fs from 'fs';
@@ -34,6 +40,9 @@ export const WATCH_DIR_NAME = 'watch';
 
 /** A watcher this far behind is dropped rather than buffered for without end. */
 const MAX_BACKLOG_BYTES = 8 * 1024 * 1024;
+
+/** The longest request is a message, as long as the web server lets one be. */
+const MAX_REQUEST_CHARS = 512 * 1024;
 
 /** How often the threads' status is looked at while somebody follows it. */
 const STATUS_POLL_MS = 500;
@@ -65,6 +74,25 @@ export interface StatusSource {
   judge: () => Promise<boolean>;
 }
 
+/** Something the user typed in the web app. `id` is the app's own, the same when it sends one again. */
+export interface WebMessage {
+  id: string;
+  key: string;
+  text: string;
+}
+
+export interface WebMessageTaken {
+  /** What it is: something for Claude, the answer to an open question, or a command of the bot's, answered in Telegram. */
+  as: 'prompt' | 'answer' | 'command';
+  handled: Promise<void>;
+}
+
+/** Thrown for a message that can go in a moment, when there is a bot again. */
+export class NotNowError extends Error {}
+
+/** Turns a message down by throwing what to tell the user. */
+export type WebMessageTaker = (message: WebMessage) => Promise<WebMessageTaken>;
+
 interface Watcher {
   socket: net.Socket;
   /** Output that arrived before the snapshot was taken; null once live. */
@@ -83,6 +111,7 @@ let server: net.Server | null = null;
 let socketPath: string | null = null;
 let botName = '';
 let statusSource: StatusSource | null = null;
+let messageTaker: WebMessageTaker | null = null;
 /** Who follows the status, and what each was last told. */
 const statusFollowers = new Map<net.Socket, string>();
 let statusTimer: NodeJS.Timeout | null = null;
@@ -174,6 +203,26 @@ export function setStatusSource(source: StatusSource | null): void {
   statusSource = source;
 }
 
+/** Who gets what is typed in the web app. Until it is set, the bot is starting and takes nothing. */
+export function setMessageTaker(taker: WebMessageTaker | null): void {
+  messageTaker = taker;
+}
+
+async function takeMessage(socket: net.Socket, { id, key, text }: WebMessage): Promise<void> {
+  if (!messageTaker) {
+    send(socket, { type: 'refused', id, message: 'The bot is starting.', later: true });
+    return;
+  }
+  try {
+    const { as, handled } = await messageTaker({ id, key, text });
+    send(socket, { type: 'sent', id, as });
+    await handled;
+    send(socket, { type: 'handled', id });
+  } catch (err) {
+    send(socket, { type: 'refused', id, message: err instanceof Error ? err.message : 'It went wrong.', later: err instanceof NotNowError });
+  }
+}
+
 function tellStatus(): void {
   if (!statusSource) return;
   let status: ReturnType<StatusSource['read']>;
@@ -228,8 +277,7 @@ function onConnection(socket: net.Socket): void {
   });
   socket.on('data', (data: string) => {
     buffered += data;
-    // Requests are a few dozen bytes. Anything long is not a watcher.
-    if (buffered.length > 4096) {
+    if (buffered.length > MAX_REQUEST_CHARS) {
       socket.destroy();
       return;
     }
@@ -237,7 +285,7 @@ function onConnection(socket: net.Socket): void {
     while ((newline = buffered.indexOf('\n')) !== -1) {
       const line = buffered.slice(0, newline);
       buffered = buffered.slice(newline + 1);
-      let request: { op?: unknown; key?: unknown };
+      let request: { op?: unknown; key?: unknown; id?: unknown; text?: unknown };
       try {
         request = JSON.parse(line);
       } catch {
@@ -253,6 +301,8 @@ function onConnection(socket: net.Socket): void {
         followStatus(socket);
       } else if (request?.op === 'judge' && statusSource) {
         void judge(socket);
+      } else if (request?.op === 'send' && typeof request.id === 'string' && typeof request.key === 'string' && typeof request.text === 'string') {
+        void takeMessage(socket, { id: request.id, key: request.key, text: request.text });
       } else {
         send(socket, { type: 'error', message: 'Unknown request.' });
       }

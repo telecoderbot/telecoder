@@ -16,6 +16,8 @@
 <link rel="modulepreload" href="/app/project-rail.js">
 <link rel="modulepreload" href="/app/projects.js">
 <link rel="modulepreload" href="/app/overlay.js">
+<link rel="modulepreload" href="/app/composer.js">
+<link rel="modulepreload" href="/app/pending.js">
 <link rel="modulepreload" href="/app/keys.js">
 <link rel="modulepreload" href="/app/actions.js">
 <script type="module" src="/app/main.js"></script>
@@ -46,7 +48,13 @@
     <span id="state"></span>
     <a id="telegram" target="_blank" rel="noopener noreferrer" hidden>Open in Telegram</a>
   </header>
-  <div id="pane"></div>
+  <div id="pane">
+    <button type="button" id="to-end" data-action="scroll_bottom" aria-label="Go to the end of the thread" hidden>↓</button>
+  </div>
+  <div id="composer">
+    <textarea id="message" rows="1" aria-label="Message" placeholder="Message Claude" autocomplete="off"></textarea>
+    <button type="button" id="send" disabled>Send</button>
+  </div>
 </main>
 <div id="overlay" hidden></div>
 </body>

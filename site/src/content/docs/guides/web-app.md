@@ -4,12 +4,11 @@ description: The threads of all your projects in a browser, fast and keyboard-dr
 ---
 
 `telecoder web` shows the threads of all your bots in a browser on your computer: your projects,
-the threads in each with their live status, search, and the conversations themselves. It's made for the keyboard, and
-threads open at once.
+the threads in each with their live status, search, and the conversations themselves. You type
+and send there as you do in Telegram. It's made for the keyboard, and threads open at once.
 
-It's a prototype and **read-only**: you still send messages and answer questions in Telegram.
-It's also separate from your bots. Nothing runs until you start it, and stopping it changes
-nothing for them.
+It's a prototype. Buttons, files and new threads are still for Telegram. It's also separate from
+your bots. Nothing runs until you start it, and stopping it changes nothing for them.
 
 ## Open it
 
@@ -69,6 +68,30 @@ usage. A bot's 40 most recently used threads get a verdict.
 The status comes from the bots, so it needs `PTY_WATCH` on (the
 [default](../reference/configuration.md)) and bots that run this version.
 
+## Sending messages
+
+The message box is ready whenever a thread is open, so you can switch threads and type. Enter
+sends and Shift+Enter starts a new line. Nothing that comes in takes the focus away, and typing
+goes to the box wherever you clicked last. Each thread keeps what you were typing in it, over a
+reload too.
+
+A message goes to the bot, which treats it like one from Telegram:
+
+- While Claude works, it gets there at Claude's next step, or as the next prompt.
+- While a question is open, it's the answer in your own words, if the question takes one.
+- Commands work too. What Claude Code answers shows in the thread. What TeleCoder answers, as to
+  `/model`, shows in Telegram only.
+
+The bot also posts what you send in the Telegram thread, with 💻 in front, so the conversation is
+whole there too. When Telegram takes no messages for a while, Claude still gets yours.
+
+It shows in the thread as soon as you press Enter, and says how it's going until the conversation
+has it. If the bot is restarting, the app keeps trying for a minute and a half. One that couldn't be
+sent stays there, to try again or edit. Threads in a group take messages in Telegram only.
+
+The thread follows what comes in while you're at its end. Scroll up and it stays where you are.
+The ↓ button takes you back, and is filled in when something new arrived.
+
 ## Search
 
 Search looks in every project, at a thread's name, project and bot, and at the start of your
@@ -79,7 +102,7 @@ conversation. Alt+D lists them all.
 
 ## Keyboard shortcuts
 
-Press `?` for every command and its keys. These are the ones to start with:
+Press Ctrl+/ for every command and its keys. These are the ones to start with:
 
 | Keys | What it does |
 |---|---|
@@ -89,11 +112,13 @@ Press `?` for every command and its keys. These are the ones to start with:
 | Alt+1 to Alt+9 | That thread in the list |
 | Alt+W | Next thread that wants something from you, in any project |
 | Alt+Q | Back to the thread before this one |
-| Ctrl+K or `/` | Search |
+| Enter, Shift+Enter | Send, and a new line |
+| Ctrl+K | Search |
 | Ctrl+Shift+P or F1 | Command palette |
-| `n`, `p` | Next and previous prompt of yours in the thread |
-| `t` | Show or hide what the tool calls were |
-| `o` | Open the thread in Telegram |
+| PgUp, PgDn, Ctrl+Home, Ctrl+End | Scroll the thread. ↑, ↓, Home and End do too while the box is empty |
+| Alt+N, Alt+P | Next and previous prompt of yours in the thread |
+| Alt+T | Show or hide what the tool calls were |
+| Alt+O | Open the thread in Telegram |
 
 Change them in `~/.telecoder/web-shortcuts.json` on the server. It works like Telegram
 Desktop's `shortcuts-custom.json`, on top of the defaults, and a change works as soon as you
@@ -106,12 +131,12 @@ save it:
 ]
 ```
 
-`null` takes a key away. With the `?` screen open, press any key to see what it's called. A key
+`null` takes a key away. With the Ctrl+/ screen open, press any key to see what it's called. A key
 that does nothing there is one your browser or desktop keeps for itself.
 
 ## Who can see it
 
-Whoever can open the app can read all your conversations, so it never listens on a network
+Whoever can open the app can read all your conversations and have Claude do things on the server, so it never listens on a network
 port. On the server only your own user can open the socket.
 
 On your computer the tunnel is a port. `localhost:` in the command keeps it to that computer,

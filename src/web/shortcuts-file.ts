@@ -16,7 +16,7 @@ export const SHORTCUTS_FILE_NAME = 'web-shortcuts.json';
 const schema = z.array(z.object({ command: z.string().nullable(), keys: z.string() }));
 
 const STARTER = `// Keyboard shortcuts of the TeleCoder web app. Changes work as soon as you save.
-// Press ? in the app for the commands, their keys, and what a key is called.
+// Press Ctrl+/ in the app for the commands, their keys, and what a key is called.
 //
 // These go on top of the defaults. A command can have several keys, and null
 // takes a key away from whatever has it by default:

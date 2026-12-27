@@ -8,6 +8,7 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import type { AddressInfo } from 'net';
 import * as path from 'path';
+import { setMessageTaker, setStatusSource, startWatchServer, stopWatchServer, type ThreadStatus, type WebMessage } from '../../src/claude/pty-watch.js';
 import { createWebServer, type WebServer } from '../../src/web/server.js';
 import { CHROME, openChrome, type Page } from '../helpers/chrome.js';
 import { BOT, makeFixture, reply, tool, user, type Fixture } from './fixture.js';
@@ -34,11 +35,20 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
   let fixture: Fixture;
   let web: WebServer;
   let page: Page;
+  const sent: WebMessage[] = [];
+  const status: ThreadStatus[] = [];
 
   beforeAll(async () => {
     fixture = makeFixture([...threads, { id: 90, title: 'Lost and found', records: [user('where is it')], deleted: true }]);
     const appDir = path.join(fixture.dir, 'app');
     execFileSync(process.execPath, ['scripts/build-web.mjs', appDir]);
+    setStatusSource({ botId: BOT, read: () => ({ threads: [...status], unjudged: 0 }), judge: async () => true });
+    setMessageTaker(async (message) => {
+      if (message.text === 'refuse this') throw new Error('Not now, thanks.');
+      sent.push(message);
+      return { as: 'prompt', handled: new Promise(() => {}) };
+    });
+    await startWatchServer('kitchen_bot', path.join(fixture.dir, 'watch'));
     web = createWebServer({ appDir, token: TOKEN, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch') });
     await new Promise<void>((resolve) => web.server.listen(0, '127.0.0.1', resolve));
     page = await openChrome(`http://localhost:${(web.server.address() as AddressInfo).port}/#${TOKEN}`);
@@ -47,6 +57,9 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
   afterAll(async () => {
     await page?.close();
     await web?.close();
+    stopWatchServer();
+    setStatusSource(null);
+    setMessageTaker(null);
     fixture?.remove();
   }, 30_000);
 
@@ -77,6 +90,16 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     // A busy machine makes a few slow; a slow app makes them all slow.
     expect(slow).toBeLessThan(SWITCH_MS * 2);
   }, 30_000);
+
+  it('draws a thread that is working as one row like the others', async () => {
+    const heights = () => page.evaluate<string>('JSON.stringify([...document.querySelectorAll(".row")].slice(0, 2).map((row) => Math.round(row.getBoundingClientRect().height)))');
+    status.push({ key: '5:1', state: 'working' }, { key: '5:2', state: 'done' });
+    await page.until('document.querySelector(".row.working") && document.querySelector(".row.done")');
+    const [working, done] = JSON.parse(await heights());
+    expect(working).toBe(done);
+    status.length = 0;
+    await page.until('!document.querySelector(".row.working")');
+  });
 
   it('goes through projects, and back to the thread you had open in each', async () => {
     const project = () => page.evaluate<string>('document.getElementById("project").textContent');
@@ -125,19 +148,122 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     expect(await title()).toBe('Thread 1');
     await settle();
     expect(await topItem()).toBe(before);
-    await page.press('End');
+    await page.press('End', ['ctrl']);
     expect(await page.evaluate(TO_END)).toBeLessThan(2);
   }, 20_000);
 
+  it('keeps the message box ready, whatever happens around it', async () => {
+    const focused = () => page.evaluate<string>('document.activeElement.id');
+    const typed = () => page.evaluate<string>('document.getElementById("message").value');
+    expect(await focused()).toBe('message');
+    await page.type('half a thou');
+    // Things come in, for this thread and for the list.
+    fixture.append(1, reply('Something new'));
+    await page.until('document.querySelector(".scroller:not(.away) .item:last-child").textContent.includes("Something new")');
+    await page.type('ght');
+    expect([await focused(), await typed()]).toEqual(['message', 'half a thought']);
+    // Another thread has its own, and this one is here when you're back.
+    await page.press('2', ['alt'], 'Digit2');
+    expect([await focused(), await typed()]).toEqual(['message', '']);
+    await page.press('q', ['alt']);
+    expect([await focused(), await typed()]).toEqual(['message', 'half a thought']);
+    // After the palette, a search and a click in the conversation too.
+    await page.press('F1');
+    await page.press('Escape');
+    expect(await focused()).toBe('message');
+    await page.press('k', ['ctrl']);
+    expect(await focused()).toBe('search');
+    await page.press('Escape');
+    expect(await focused()).toBe('message');
+    const click = (type: string) => page.send('Input.dispatchMouseEvent', { type, x: 1200, y: 400, button: 'left', clickCount: 1 });
+    await click('mousePressed');
+    await click('mouseReleased');
+    expect(await focused()).toBe('message');
+    // With text selected the focus is elsewhere, until you type.
+    await page.evaluate('document.activeElement.blur(), document.getSelection().selectAllChildren(document.querySelector(".scroller:not(.away) .item:last-child"))');
+    await page.press('x');
+    expect(await focused()).toBe('message');
+    await page.evaluate('document.getElementById("message").select()');
+    await page.press('Backspace');
+    await page.evaluate('document.execCommand("delete")');
+    expect(await typed()).toBe('');
+  }, 20_000);
+
+  it('sends with Enter, shows it at once, and swaps it for the one in the log', async () => {
+    const tail = () => page.evaluate<string>('document.querySelector(".scroller:not(.away) .tail").innerText');
+    for (let i = 0; i < 3; i++) await page.press('PageUp');
+    await settle(200);
+    expect(await page.evaluate(TO_END)).toBeGreaterThan(500);
+    expect(await page.evaluate('document.getElementById("to-end").hidden')).toBe(false);
+
+    await page.type('first line');
+    await page.press('Enter', ['shift']);
+    await page.type('and *second*');
+    await page.press('Enter');
+    expect(await tail()).toContain('first line\nand *second*');
+    expect(await page.evaluate('document.getElementById("message").value')).toBe('');
+    // Sending goes to the end, where you see it.
+    expect(await page.evaluate(TO_END)).toBeLessThan(2);
+    await page.until('document.querySelector(".pending .how").textContent === "Sent"');
+    expect(sent.at(-1)).toMatchObject({ key: '5:1', text: 'first line\nand *second*' });
+    // The same words twice are two messages.
+    await page.type('again');
+    await page.press('Enter');
+    await page.type('again');
+    await page.press('Enter');
+    fixture.append(1, user('<pasted_content id="a1">\nfirst line\nand *second*\n</pasted_content id="a1">'), reply('Right.'), user('again'));
+    await page.until('document.querySelectorAll(".scroller:not(.away) .pending").length === 1');
+    expect(await page.evaluate('document.querySelector(".scroller:not(.away) .content .item:last-child").textContent')).toBe('again');
+    expect(await page.evaluate(TO_END)).toBeLessThan(2);
+    fixture.append(1, user('again'));
+    await page.until('!document.querySelector(".pending")');
+
+    // One the bot turns down can go back in the box.
+    await page.type('refuse this');
+    await page.press('Enter');
+    await page.until('document.querySelector(".pending.failed")');
+    expect(await tail()).toContain('Not sent. Not now, thanks.');
+    await page.evaluate('document.querySelector("[data-pending=edit]").click()');
+    expect(await page.evaluate('document.getElementById("message").value')).toBe('refuse this');
+    expect(await page.evaluate('document.querySelector(".pending") === null')).toBe(true);
+    await page.evaluate('(() => { const box = document.getElementById("message"); box.select(); document.execCommand("delete"); })()');
+  }, 20_000);
+
+  it('follows the thread as it grows fast, and stops only when you scroll up', async () => {
+    for (let i = 0; i < 15; i++) {
+      fixture.append(1, reply(`Part ${i}\n\n${paragraph.repeat(i % 4 + 1)}`));
+      await settle(60);
+    }
+    await page.until('document.querySelector(".scroller:not(.away) .item:last-child").textContent.includes("Part 14")');
+    await settle();
+    expect(await page.evaluate(TO_END)).toBeLessThan(2);
+    // A box that gets taller doesn't cover the end.
+    await page.type('a\nb\nc\nd\ne');
+    await settle();
+    expect(await page.evaluate(TO_END)).toBeLessThan(2);
+    await page.evaluate('(() => { const box = document.getElementById("message"); box.select(); document.execCommand("delete"); })()');
+
+    await page.press('PageUp');
+    await settle(200);
+    const before = await topItem();
+    fixture.append(1, reply('While you read'));
+    await page.until('document.getElementById("to-end").classList.contains("unseen")');
+    expect(await topItem()).toBe(before);
+    await page.evaluate('document.getElementById("to-end").click()');
+    await settle();
+    expect(await page.evaluate(TO_END)).toBeLessThan(2);
+    expect(await page.evaluate('document.getElementById("to-end").hidden')).toBe(true);
+  }, 20_000);
+
   it('goes back to the very start of a long thread', async () => {
-    await page.press('Home');
+    await page.press('Home', ['ctrl']);
     await page.until('document.querySelector(".scroller:not(.away) .item").textContent.startsWith("Question 0:")');
     await settle(200);
     expect(JSON.parse(await topItem())[0]).toMatch(/^Question 0:/);
-    await page.press('n');
+    await page.press('n', ['alt']);
     await settle();
     expect(JSON.parse(await topItem())[0]).toMatch(/^Question 1:/);
-    await page.press('p');
+    await page.press('p', ['alt']);
     await settle();
     expect(JSON.parse(await topItem())[0]).toMatch(/^Question 0:/);
   }, 20_000);

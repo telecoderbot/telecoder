@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { midTurnNote } from '../../src/claude/mid-turn-messages.js';
 import { Transcript } from '../../src/web/transcript.js';
 import { lines, reply, tool, toolResult, user } from './fixture.js';
 
@@ -50,6 +51,16 @@ describe('Transcript', () => {
       ['command', '<p class="plain">/compact keep the plan</p>'],
       ['note', '<p class="plain">Conversation compacted</p>'],
       ['note', '<p class="plain">Interrupted</p>'],
+    ]);
+  });
+
+  it('shows what was sent while Claude worked, and a long one without the tags around it', async () => {
+    const note = { type: 'attachment', uuid: 'note-1', attachment: { type: 'hook_additional_context', content: [midTurnNote(['stop', 'wrong branch'])] } };
+    const other = { type: 'attachment', uuid: 'note-2', attachment: { type: 'hook_additional_context', content: ['Lint passed'] } };
+    const { transcript } = transcriptOf(user('<pasted_content id="1">\na\nb\n</pasted_content id="1">'), tool('Bash', { command: 'x' }), note, other, reply('Stopped.'));
+    await transcript.refresh();
+    expect(transcript.items(0).map((item) => [item.kind, item.html?.replace(/<[^>]+>/g, '')])).toEqual([
+      ['prompt', 'a\nb'], ['tools', undefined], ['prompt', 'stop\n\nwrong branch'], ['reply', 'Stopped.'],
     ]);
   });
 

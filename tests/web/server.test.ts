@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as http from 'http';
 import * as net from 'net';
 import * as path from 'path';
-import { setStatusSource, startWatchServer, stopWatchServer, type ThreadStatus } from '../../src/claude/pty-watch.js';
+import { setMessageTaker, setStatusSource, startWatchServer, stopWatchServer, type ThreadStatus, type WebMessage } from '../../src/claude/pty-watch.js';
 import { createWebServer, isLocalHost, TAIL_ITEMS, type WebServer } from '../../src/web/server.js';
 import type { ItemsMessage, ThreadsMessage } from '../../src/web/protocol.js';
 import { TOKEN_FILE_NAME, webToken } from '../../src/web/token.js';
@@ -31,6 +31,7 @@ afterEach(async () => {
   await web.close();
   stopWatchServer();
   setStatusSource(null);
+  setMessageTaker(null);
   fixture.remove();
 });
 
@@ -214,6 +215,40 @@ describe('the web server', () => {
     // It looks every two seconds.
     await app.next('threads', (data: ThreadsMessage) => !!data.changed?.some((thread) => thread.key === key(2) && thread.state === 'asks'));
     expect(asked).toBe(1);
+    app.close();
+  });
+
+  it('hands what you type to the bot, and says when that is done with it', async () => {
+    const send = (body: object) => request('/api/send', { method: 'POST', body });
+    const message = { id: 'message-1', key: key(2), text: 'hello\nthere', client: 'client-one' };
+    const app = await listen('client-one');
+    // No bot yet, and then one that isn't done starting: the app tries again on a 503.
+    expect((await send(message)).status).toBe(503);
+    setStatusSource({ botId: BOT, read: () => ({ threads: [], unjudged: 0 }), judge: async () => true });
+    await startWatchServer('kitchen_bot', path.join(fixture.dir, 'watch'));
+    await vi.waitFor(async () => expect((await send(message)).text).toContain("isn't answering"), { timeout: 5000 });
+
+    let done!: () => void;
+    const taken: WebMessage[] = [];
+    setMessageTaker(async (got) => {
+      taken.push(got);
+      if (got.text === 'no') throw new Error('Not here.');
+      return { as: 'prompt', handled: new Promise((resolve) => { done = resolve; }) };
+    });
+    expect(JSON.parse((await send(message)).text)).toEqual({ as: 'prompt' });
+    expect(taken).toEqual([{ id: 'message-1', key: '5:2', text: 'hello\nthere' }]);
+    expect(app.messages.some(({ event }) => event === 'handled')).toBe(false);
+    done();
+    expect(await app.next('handled')).toEqual({ id: 'message-1' });
+
+    const refused = await send({ ...message, text: 'no' });
+    expect([refused.status, refused.text]).toEqual([409, 'Not here.']);
+    expect((await send({ ...message, text: ' \n' })).status).toBe(400);
+    expect((await send({ ...message, text: 'x'.repeat(50_001) })).status).toBe(400);
+    // The longest there can be, of what takes the most room.
+    expect((await send({ ...message, text: '\u0001'.repeat(40_000) })).status).toBe(200);
+    expect((await send({ ...message, key: `${BOT}/5:404` })).status).toBe(404);
+    expect((await request('/api/send', { method: 'POST', body: message, headers: { authorization: '' } })).status).toBe(401);
     app.close();
   });
 

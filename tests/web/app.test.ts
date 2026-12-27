@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { ACTION_NAMES, DEFAULT_KEYS } from '../../src/web/app/actions.js';
 import { applyItems, prependItems } from '../../src/web/app/conversation.js';
-import { bind, isTyping, namesOf, normalizeKeys, showKeys } from '../../src/web/app/keys.js';
+import { bind, isForBox, isTyping, namesOf, normalizeKeys, showKeys } from '../../src/web/app/keys.js';
+import { describePending, Pending } from '../../src/web/app/pending.js';
 import { abbreviate, colourProjects, moveProject, nameProjects, projectsOf } from '../../src/web/app/projects.js';
 import { describeState, orderThreads, searchThreads, wantYou } from '../../src/web/app/search.js';
 import type { Item, ItemsMessage, ThreadInfo } from '../../src/web/protocol.js';
@@ -152,5 +153,59 @@ describe('threads in the list', () => {
     expect(describeState({ state: 'waiting', detail: 'question' })).toBe('Waits on you: question');
     expect(describeState({ state: 'done' })).toBe('Finished');
     expect(describeState({ state: 'idle' })).toBe('');
+  });
+});
+
+describe('the message box', () => {
+  it('keeps what is for typing, and leaves the rest to the thread', () => {
+    const plain = (key: string) => ({ key });
+    for (const key of ['a', ' ', 'ArrowLeft', 'Backspace', '?', 'Tab']) expect(isForBox(plain(key), true)).toBe(true);
+    for (const key of ['Enter', 'PageUp', 'PageDown', 'F1', 'Escape']) expect(isForBox(plain(key), false)).toBe(false);
+    for (const key of ['ArrowUp', 'ArrowDown', 'Home', 'End']) {
+      expect([isForBox(plain(key), true), isForBox(plain(key), false)]).toEqual([false, true]);
+      expect(isForBox({ key, shiftKey: true }, false)).toBe(true);
+    }
+    expect(isForBox({ key: 'Home', ctrlKey: true }, false)).toBe(true);
+    expect(isForBox({ key: 'ArrowDown', altKey: true }, false)).toBe(false);
+    expect(isForBox({ key: '@', ctrlKey: true, altKey: true }, false, true)).toBe(true);
+  });
+});
+
+describe('messages on their way', () => {
+  const prompt = (id: string, html: string): Item => ({ id, kind: 'prompt', html });
+  const make = () => new Pending(() => {}, (html) => html);
+  const texts = (pending: Pending) => pending.of('k').map(({ text }) => text);
+
+  it('go once the conversation has them, not for an older one with the same words', () => {
+    const pending = make();
+    const before = { id: 'c', from: 10, items: [prompt('1', 'yeah')] };
+    pending.add('k', 'yeah', before, false);
+    pending.arrived('k', before);
+    expect(texts(pending)).toEqual(['yeah']);
+    pending.arrived('k', { ...before, items: [...before.items, { id: 'r', kind: 'reply', html: 'yeah' }] });
+    expect(texts(pending)).toEqual(['yeah']);
+    pending.arrived('k', { ...before, items: [...before.items, prompt('2', 'yeah')] });
+    expect(texts(pending)).toEqual([]);
+  });
+
+  it('are told apart when Claude got several in one go', () => {
+    const pending = make();
+    for (const text of ['one', 'two\n words', 'one', 'on']) pending.add('k', text, undefined, true);
+    pending.arrived('k', { id: 'c', from: 0, items: [prompt('1', 'one\n\ntwo words')] });
+    expect(texts(pending)).toEqual(['one', 'on']);
+  });
+
+  it('say how it is going', () => {
+    const pending = make();
+    const id = pending.add('k', 'x', undefined, true);
+    const says = () => describePending(pending.of('k')[0]!);
+    expect(says()).toBe('Sending…');
+    pending.sent(id, 'prompt');
+    expect(says()).toBe('Claude gets it at its next step');
+    pending.failed(id, 'No connection');
+    expect(says()).toBe('Not sent. No connection');
+    pending.retry(id);
+    pending.sent(id, 'command');
+    expect(says()).toBe('The answer is in Telegram');
   });
 });

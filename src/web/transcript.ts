@@ -16,7 +16,9 @@ import {
   userTextKind,
   type JsonlRecord,
 } from '../claude/session-jsonl.js';
+import { messagesInNote } from '../claude/mid-turn-messages.js';
 import { narrationText } from '../claude/narration.js';
+import { unwrapPaste } from '../telegram/prompt-label.js';
 import { markdownToHtml, plainToHtml } from './markdown-html.js';
 import type { Item, ItemKind, ToolCall } from './protocol.js';
 
@@ -61,7 +63,7 @@ function commandText(text: string): string {
 
 /** What Claude Code or TeleCoder put around a prompt for Claude to read, and the user never typed. */
 function withoutReminders(text: string): string {
-  return text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
+  return unwrapPaste(text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ''));
 }
 
 export class Transcript {
@@ -169,10 +171,11 @@ export class Transcript {
   private add(line: Buffer): number {
     const before = this.entries.length;
     // Most of a log is what tools gave back and Claude Code's own bookkeeping.
-    if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"') && !line.includes('compact_boundary')) {
+    if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"') && !line.includes('compact_boundary')
+      && !line.includes('"hook_additional_context"')) {
       return before;
     }
-    let rec: JsonlRecord & { isSidechain?: boolean };
+    let rec: JsonlRecord & { isSidechain?: boolean; attachment?: { type?: unknown; content?: unknown } };
     try {
       rec = JSON.parse(line.toString('utf-8'));
     } catch {
@@ -184,6 +187,13 @@ export class Transcript {
 
     if (rec.type === 'system' && rec.subtype === 'compact_boundary') {
       this.entries.push({ id, kind: 'note', at, text: 'Conversation compacted' });
+      return before;
+    }
+    if (rec.type === 'attachment') {
+      // Sent while Claude was working, and handed to it with the result of a tool.
+      const notes = rec.attachment?.type === 'hook_additional_context' && Array.isArray(rec.attachment.content) ? rec.attachment.content : [];
+      const said = notes.map((note) => (typeof note === 'string' ? messagesInNote(note) : undefined)).filter(Boolean).join('\n\n');
+      if (said) this.entries.push({ id, kind: 'prompt', at, text: said });
       return before;
     }
     if (rec.type === 'user') return this.addUser(rec, id, at);

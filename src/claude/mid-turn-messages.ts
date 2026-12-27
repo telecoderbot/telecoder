@@ -60,6 +60,12 @@ export function midTurnNote(messages: string[]): string {
     + 'No separate turn will follow for it.)';
 }
 
+/** The messages in a {@link midTurnNote}, as one text, or undefined when it isn't one. */
+export function messagesInNote(note: string): string | undefined {
+  if (!note.includes(PASSED_ON_BY)) return undefined;
+  return /^The user sent (?:a new message|new messages) while you were working:\n\n([\s\S]*)\n\n\(Sent in the Telegram chat during this turn/.exec(note)?.[1];
+}
+
 /**
  * What Claude Code lets a hook add. Of anything longer Claude is shown the start,
  * and the name of a file with all of it, which it may or may not read.

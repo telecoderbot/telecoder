@@ -7,8 +7,9 @@
  */
 
 import type {
-  BotsMessage, ItemsMessage, OlderRequest, OpenRequest, ShortcutsMessage, ThreadInfo, ThreadsMessage,
+  BotsMessage, HandledMessage, ItemsMessage, OlderRequest, OpenRequest, SendAnswer, SendRequest, ShortcutsMessage, ThreadInfo, ThreadsMessage,
 } from '../protocol.js';
+import { Pending } from './pending.js';
 import { applyItems, prependItems, type Conversation } from './conversation.js';
 
 /** Raise when Item or its HTML changes: what browsers kept is dropped then. */
@@ -17,11 +18,16 @@ const KEPT_ITEMS = 120;
 const FETCH_AHEAD = 40;
 const FETCHES_AT_ONCE = 3;
 const SETTLE_MS = 1000;
+/** A bot that restarts is back within this. Until then a message keeps trying. */
+const RETRY_FOR_MS = 90_000;
+const RETRY_EVERY_MS = 2000;
 
 interface Listeners {
   threads: () => void;
   /** The open thread's conversation changed. */
   items: (key: string) => void;
+  /** What you sent in a thread and isn't in its conversation yet changed. */
+  pending: (key: string) => void;
   shortcuts: (message: ShortcutsMessage) => void;
   /** `locked`: the server wants a key this browser doesn't have. */
   connection: (state: 'up' | 'down' | 'locked') => void;
@@ -47,11 +53,17 @@ function keyFits(key: string): Promise<boolean | undefined> {
   return fetch('/api/check', { headers: withKey(key) }).then((response) => response.status !== 401, () => undefined);
 }
 
+class RequestError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 async function post<T>(path: string, body: unknown): Promise<T> {
   const response = await fetch(path, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...withKey() }, body: JSON.stringify(body),
   });
-  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+  if (!response.ok) throw new RequestError(response.status, await response.text());
   return response.json() as Promise<T>;
 }
 
@@ -72,6 +84,7 @@ function openDatabase(): Promise<IDBDatabase> {
 
 export class Store {
   threads = new Map<string, ThreadInfo>();
+  readonly pending = new Pending((key) => this.tell.pending(key));
   private readonly conversations = new Map<string, Conversation>();
   /** The thread's lastActivity when its conversation was last brought up to date. */
   private readonly fetchedAt = new Map<string, number>();
@@ -152,6 +165,7 @@ export class Store {
     };
     listen<ThreadsMessage>('threads', (message) => this.takeThreads(message));
     listen<ItemsMessage>('items', (message) => this.takeItems(message));
+    listen<HandledMessage>('handled', ({ id }) => this.pending.handled(id));
     listen<ShortcutsMessage>('shortcuts', this.tell.shortcuts);
     listen<BotsMessage>('bots', this.tell.bots);
   }
@@ -191,6 +205,7 @@ export class Store {
 
   private keep(key: string, conversation: Conversation): void {
     this.conversations.set(key, conversation);
+    this.pending.arrived(key, conversation);
     this.fetchedAt.set(key, this.threads.get(key)?.lastActivity ?? 0);
     this.toSave.add(key);
     clearTimeout(this.saveSettles);
@@ -219,6 +234,36 @@ export class Store {
     this.held = undefined;
     for (const message of answer ? [answer, ...held] : held) this.takeItems(message);
     this.fetchAhead();
+  }
+
+  /** Send what the user typed. It shows in the thread at once, and stays there until the conversation has it. */
+  send(key: string, text: string): void {
+    const id = this.pending.add(key, text, this.conversations.get(key), this.threads.get(key)?.state === 'working');
+    void this.deliver({ id, key, text, client: clientId });
+  }
+
+  /** Send one again that didn't get there. */
+  sendAgain(id: string): void {
+    const message = this.pending.retry(id);
+    if (message) void this.deliver({ id, key: message.key, text: message.text, client: clientId });
+  }
+
+  private async deliver(request: SendRequest): Promise<void> {
+    for (const until = Date.now() + RETRY_FOR_MS; ;) {
+      try {
+        const { as } = await post<SendAnswer>('/api/send', request);
+        this.pending.sent(request.id, as);
+        return;
+      } catch (err) {
+        const away = !(err instanceof RequestError) || err.status === 503;
+        if (!away || Date.now() > until) {
+          this.pending.failed(request.id, err instanceof RequestError ? err.message : 'No connection');
+          return;
+        }
+        this.pending.delayed(request.id);
+        await new Promise((resolve) => setTimeout(resolve, RETRY_EVERY_MS));
+      }
+    }
   }
 
   /** Get items from before the first one here. */

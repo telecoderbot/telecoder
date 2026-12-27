@@ -116,8 +116,8 @@ waits for the next one. Ctrl+C or `q` leaves. Nothing you type reaches Claude.
 
 ## `telecoder web`
 
-Shows the threads of all your bots in a browser, read-only, with their live status, search and
-keyboard shortcuts. It runs until Ctrl+C and takes no options.
+Shows the threads of all your bots in a browser, with their live status, search and keyboard
+shortcuts, and sends messages to them. It runs until Ctrl+C and takes no options.
 
 ```bash
 telecoder web

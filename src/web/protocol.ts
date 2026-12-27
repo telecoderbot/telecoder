@@ -109,6 +109,24 @@ export interface OpenRequest {
   lastId?: string;
 }
 
+/** Something the user typed. `id` stays the same when the app sends it again, so it doesn't go twice. */
+export interface SendRequest {
+  id: string;
+  key: string;
+  text: string;
+  client?: string;
+}
+
+export interface SendAnswer {
+  /** Something for Claude, the answer to an open question, or a command of the bot's, answered in Telegram. */
+  as: 'prompt' | 'answer' | 'command';
+}
+
+/** The bot is done with a message: the turn it started is over, or it went some other way. */
+export interface HandledMessage {
+  id: string;
+}
+
 export interface OlderRequest {
   key: string;
   conversation: string;
