@@ -12,7 +12,7 @@ import { readdirSync, mkdirSync, readFileSync, rmSync, writeFileSync, appendFile
 import os from 'node:os';
 import path from 'node:path';
 import { buildBot, resetSandbox, startBot, killStragglers } from './lib/bot.mjs';
-import { connectUser, EnvironmentError } from './lib/user.mjs';
+import { clearThreads, connectUser, EnvironmentError } from './lib/user.mjs';
 import { E2E_DIR, RUNS, SANDBOX, SESSION } from './lib/paths.mjs';
 
 const args = process.argv.slice(2);
@@ -41,6 +41,15 @@ function wipeBotState() {
 }
 
 if (!noBuild) buildBot();
+
+// Earlier runs' threads go now rather than when a run ends, so the last run's
+// can still be looked at in Telegram. Leftovers are no reason not to test.
+try {
+  const cleared = await clearThreads({ bot: botUsername, botId });
+  if (cleared) console.log(`Deleted ${cleared} thread${cleared === 1 ? '' : 's'} of earlier runs`);
+} catch (err) {
+  console.warn(`Couldn't delete the threads of earlier runs: ${err.message}`);
+}
 
 const results = [];
 for (const file of files) {

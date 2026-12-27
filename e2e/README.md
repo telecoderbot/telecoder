@@ -21,6 +21,10 @@ room never comes, or a wait times out while the guard holds one. Transcripts and
 logs go to `/tmp/telecoder-e2e/runs/<time>/`. Exit code 0 when all passed, 1 when
 any failed, 3 when only skips.
 
+A run starts by deleting every thread in the account's chat with the test bot, so
+the last run's threads stay there to look at until the next one, even one of a
+single scenario.
+
 ## What it uses
 
 - **The test account**: a separate Telegram account on a prepaid number (the one

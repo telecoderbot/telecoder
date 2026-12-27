@@ -69,6 +69,33 @@ export async function connectClient() {
   return client;
 }
 
+/**
+ * Delete every thread in the account's chat with the test bot, messages and
+ * all. `botId` is the id from the test bot's token: any other chat is refused.
+ * Returns how many went.
+ */
+export async function clearThreads({ bot, botId }) {
+  const client = await connectClient();
+  try {
+    const peer = await client.resolvePeer(bot);
+    if (peer._ !== 'inputPeerUser' || String(peer.userId) !== String(botId)) {
+      throw new Error(`@${bot} isn't the test bot (${botId}): not deleting its threads`);
+    }
+    // The whole list first: deleting while paging through it would skip some.
+    const ids = [];
+    for await (const topic of client.iterForumTopics(peer)) ids.push(topic.id);
+    for (const topMsgId of ids) {
+      // Telegram deletes a long thread in parts: `offset` says there is more.
+      let res;
+      do res = await client.call({ _: 'messages.deleteTopicHistory', peer, topMsgId });
+      while (res.offset > 0);
+    }
+    return ids.length;
+  } finally {
+    await client.destroy().catch(() => {});
+  }
+}
+
 export async function connectUser({ bot, log = () => {} }) {
   const client = await connectClient();
   const peer = await client.resolvePeer(bot);
