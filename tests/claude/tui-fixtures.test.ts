@@ -168,4 +168,26 @@ describe('TUI fixtures', () => {
       { label: 'Command', value: 'sleep 600' },
     ]));
   });
+
+  it.each([
+    ['add-dir', 'Add directory to workspace', '../other-project'],
+    ['add-dir-typed', 'Add directory to workspace', '/tmp'],
+    ['export-name', 'Export conversation', expect.stringMatching(/^[\d-]+reply-with.*\.txt$/)],
+    ['config-search', 'Settings', '⌕ verb'],
+    ['permissions', 'Permissions', '⌕ type to search'],
+  ])('%s: a dialog with a text field, and what it holds', async (name, title, value) => {
+    const { text, marks } = await replay(name);
+    const modal = blockingModal(text, marks)!;
+    expect(modal.title).toBe(title);
+    expect(modal.field).toEqual({ value });
+    expect(typedInput(modal)).toBe('field');
+    expect(modal.parts).toContainEqual({ kind: 'verbatim', lines: [value], gapBefore: expect.any(Boolean) });
+  });
+
+  it('takes nothing but a field for one', async () => {
+    for (const name of ['permission-bash', 'plan-approval', 'ask-user-question', 'model-picker', 'tasks']) {
+      const { text, marks } = await replay(name);
+      expect(blockingModal(text, marks)?.field, name).toBeUndefined();
+    }
+  });
 });

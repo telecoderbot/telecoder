@@ -65,6 +65,10 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Fixed
 
+- **Text fields of Claude Code 2.1.358 take your message again.** It no longer draws a
+  box round them, so a file name for `/export`, a path for `/add-dir` and a search in
+  `/config` or `/permissions` weren't picked up. The screens of 2.1.358 are now the
+  ones TeleCoder is tested with, and those four are among them.
 - **A long turn no longer gets the bot blocked by Telegram, and an answer it refuses
   isn't lost.** The bot kept editing the live message at the same pace however often
   Telegram asked it to slow down. After ten hours of one turn Telegram refused

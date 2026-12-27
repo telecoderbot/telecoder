@@ -8,7 +8,7 @@
  * rewords a footer changes what the bot sees without any change on its side.
  * This drives the real `claude` through the screens the bot reads (the input
  * box, the mode indicator, a permission prompt, a running command's ctrl+b
- * hint, plan approval, AskUserQuestion, /model, /btw, /tasks), and saves the
+ * hint, plan approval, AskUserQuestion, /model, /btw, /tasks, and the dialogs with a text field), and saves the
  * pty's output for each as tests/claude/fixtures/tui/<scene>.ansi.gz.
  * tests/claude/tui-fixtures.test.ts replays them into a headless terminal and
  * runs the bot's own readers on them. After a CLI update: capture, run the
@@ -217,6 +217,62 @@ const SCENES: Scene[] = [
       await s.until('the tasks overlay', (t) => /sleep 600/.test(t) && /Esc to (close|exit|cancel)|↑\/↓/i.test(t));
       await s.settle();
       s.save('tasks');
+    },
+  },
+  // The dialogs with a text field, each before and after something is typed in it.
+  {
+    name: 'add-dir',
+    async run(s) {
+      await s.until('the input box', (t) => INPUT_READY.test(t));
+      await s.send('/add-dir');
+      await s.until('the dialog', (t) => /Add directory/i.test(t) && /Esc to cancel/i.test(t));
+      await s.settle();
+      s.save('add-dir');
+      s.keys('/tmp');
+      await s.settle();
+      s.save('add-dir-typed');
+    },
+  },
+  {
+    name: 'export-name',
+    async run(s) {
+      await s.until('the input box', (t) => INPUT_READY.test(t));
+      await s.send('Reply with exactly these words and nothing else: fixture reply ok');
+      await s.until('the reply', (t) => /fixture reply ok/i.test(t.split('\n').filter((l) => !l.includes('Reply with')).join('\n')) && !WORKING.test(t));
+      await s.settle();
+      await s.send('/export');
+      await s.until('where to export to', (t) => /Save to file/i.test(t));
+      await s.settle();
+      // The second row, below Copy to clipboard.
+      s.keys('\x1b[B');
+      await s.settle(500);
+      s.keys('\r');
+      await s.until('the file name', (t) => /filename|file name/i.test(t) && !/Copy to clipboard/i.test(t));
+      await s.settle();
+      s.save('export-name');
+    },
+  },
+  {
+    name: 'config-search',
+    async run(s) {
+      await s.until('the input box', (t) => INPUT_READY.test(t));
+      await s.send('/config');
+      await s.until('the settings', (t) => /Auto-compact/i.test(t));
+      await s.settle();
+      s.save('config');
+      s.keys('verb');
+      await s.settle();
+      s.save('config-search');
+    },
+  },
+  {
+    name: 'permissions',
+    async run(s) {
+      await s.until('the input box', (t) => INPUT_READY.test(t));
+      await s.send('/permissions');
+      await s.until('the rules', (t) => /Add a new rule/i.test(t));
+      await s.settle();
+      s.save('permissions');
     },
   },
 ];

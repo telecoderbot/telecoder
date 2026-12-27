@@ -199,6 +199,16 @@ const FIELD_TOP = /^\s*╭─{10,}/u;
 const FIELD_BOTTOM = /^\s*╰─{10,}/u;
 const FIELD_ROW = /^\s*│ ?(.*?)\s*│?\s*$/u;
 /**
+ * The same field without its box, as Claude Code draws it since 2.1.358 or a
+ * little before: `> value`, and `⌕ words` for a search. Prose and commands can
+ * have a `>` at the start of a line too, so that one only counts as the last row
+ * of its dialog, bar the suggestions under it, and see {@link TYPES_IN}.
+ */
+const BARE_FIELD = /^ {1,4}> (.*)$/u;
+const BARE_SEARCH = /^ {1,4}(⌕ .*)$/u;
+/** What Enter does with what is in a field. In a list of choices it selects or confirms. */
+const TYPES_IN = /^(?:add|save)\b/i;
+/**
  * The heading of `/rewind`'s first screen, the list of prompts to go back to.
  * Its rows come in pairs, see {@link foldRewindRows}.
  */
@@ -472,7 +482,7 @@ export function parseModal(screenText: string, marks?: string): TuiModal | null 
 
   // The title is the first body row that isn't an option — dialogs lead with
   // their heading, and one that opens straight onto its list has none.
-  const field = readField(body);
+  const field = readField(body, rows, hints);
   // A row of tabs is the dialog's first line, and its first word the heading.
   // The question dialog's has no heading, and the question under it is one.
   const strip = rows.has(0) ? null : readTabs(body[0], bodyStyles[0]);
@@ -481,7 +491,7 @@ export function parseModal(screenText: string, marks?: string): TuiModal | null 
   const shown = strip && !headless
     ? [body[0].slice(0, indentOf(body[0])) + strip.title, ...body.slice(1)]
     : body;
-  const parts = readParts(shown, gaps.slice(seam + 1, footerIndex), list, width);
+  const parts = readParts(shown, gaps.slice(seam + 1, footerIndex), list, width, bareFieldRow(body, rows, hints));
 
   return {
     title: strip && !headless ? clip(strip.title, 120) : title ? clip(title, 120) : clip(body[0], 120),
@@ -820,13 +830,28 @@ function readRow(
 }
 
 /** The dialog's text field and what it shows, when it draws one. See {@link FIELD_TOP}. */
-function readField(body: string[]): TuiModal['field'] {
+function readField(body: string[], rows: ReadonlySet<number>, hints: ModalKeyHint[]): TuiModal['field'] {
   for (let i = 0; i + 2 < body.length; i++) {
     if (!FIELD_TOP.test(body[i]) || !FIELD_BOTTOM.test(body[i + 2])) continue;
     const row = FIELD_ROW.exec(body[i + 1]);
     if (row) return { value: row[1].trim() };
   }
-  return undefined;
+  const bare = bareFieldRow(body, rows, hints);
+  return bare === -1 ? undefined : { value: bareValue(body[bare]) };
+}
+
+/** Which row is a text field drawn without a box, or -1. */
+function bareFieldRow(body: string[], rows: ReadonlySet<number>, hints: ModalKeyHint[]): number {
+  const search = body.findIndex((line, i) => !rows.has(i) && BARE_SEARCH.test(line));
+  if (search !== -1) return search;
+  let last = body.length - 1;
+  while (last >= 0 && rows.has(last)) last--;
+  const takesText = hints.some((h) => h.key.toLowerCase() === 'enter' && TYPES_IN.test(h.action));
+  return takesText && last !== -1 && BARE_FIELD.test(body[last]) ? last : -1;
+}
+
+function bareValue(row: string): string {
+  return (BARE_FIELD.exec(row) ?? BARE_SEARCH.exec(row))![1].trim();
 }
 
 /**
@@ -836,7 +861,7 @@ function readField(body: string[]): TuiModal['field'] {
  * does any change between prose and drawn content — a Bash prompt's command
  * sits straight under its title, with nothing but its gutter to set it off.
  */
-function readParts(body: string[], gaps: boolean[], list: BodySpan | null, width: number): ModalPart[] {
+function readParts(body: string[], gaps: boolean[], list: BodySpan | null, width: number, field = -1): ModalPart[] {
   const parts: ModalPart[] = [];
   let open: { kind: 'text' | 'verbatim'; lines: string[]; gapBefore: boolean } | null = null;
   let fenced = false;
@@ -845,6 +870,12 @@ function readParts(body: string[], gaps: boolean[], list: BodySpan | null, width
     const line = body[i];
     if (list && i >= list.start && i <= list.end) {
       if (i === list.start) parts.push({ kind: 'options', gapBefore: gaps[i] });
+      open = null;
+      continue;
+    }
+    // What a field holds reads as quoted, with a box round it or without.
+    if (i === field) {
+      parts.push({ kind: 'verbatim', lines: [bareValue(line)], gapBefore: gaps[i] });
       open = null;
       continue;
     }

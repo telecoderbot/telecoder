@@ -836,6 +836,13 @@ describe('a dialog with a text field', () => {
     expect(JSON.stringify(parts)).not.toMatch(/[╭╰│]/u);
   });
 
+  it("doesn't take a quote or a redirect at the start of a line for a field", () => {
+    const quoting = (footer: string) => [SEP, '  Bash command', '  cat notes', '  > out.txt', footer].join('\n');
+    expect(parseModal(quoting('  Enter to confirm · Esc to cancel'))?.field).toBeUndefined();
+    const above = [SEP, '  Export conversation', '  > quoted', '  File name', '  Enter to save · Esc to cancel'].join('\n');
+    expect(parseModal(above)?.field).toBeUndefined();
+  });
+
   it('finds none in a dialog that draws no box', () => {
     expect(parseModal(modelDialog)!.field).toBeUndefined();
     expect(parseModal(trustDialog)!.field).toBeUndefined();
