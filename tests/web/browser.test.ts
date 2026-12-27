@@ -1,0 +1,159 @@
+/**
+ * The web app in a real browser. Being fast is the reason it exists, so a
+ * change that makes switching threads slow fails here.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import type { AddressInfo } from 'net';
+import * as path from 'path';
+import { createWebServer, type WebServer } from '../../src/web/server.js';
+import { CHROME, openChrome, type Page } from '../helpers/chrome.js';
+import { BOT, makeFixture, reply, tool, user, type Fixture } from './fixture.js';
+
+/** The target. It is what a person takes for "at once". */
+const SWITCH_MS = 50;
+const THREADS = 25;
+
+const paragraph = 'The **parser** now reads `config.json` once and keeps it, so [the docs](https://example.com) are right again. '.repeat(4);
+const exchange = (i: number) => [
+  user(`Question ${i}: why does the import fail?`),
+  reply(`Looking at it.\n\n- first ${i}\n- second\n\n${paragraph}`),
+  ...Array.from({ length: 5 }, (_, n) => tool('Bash', { command: `npm run step-${n}` })),
+  reply(`## Done ${i}\n\n${paragraph}\n\n\`\`\`ts\nconst a = ${i};\n\`\`\`\n\n| a | b |\n| - | - |\n| 1 | ${i} |`),
+];
+/** How far the open thread is from its end. */
+const TO_END = '(() => { const s = document.querySelector(".scroller:not(.away)"); return s.scrollHeight - s.clientHeight - s.scrollTop; })()';
+const threads = Array.from({ length: THREADS }, (_, t) => ({
+  id: t + 1, title: `Thread ${t + 1}`, records: Array.from({ length: 100 }, (_, i) => exchange(i)).flat(),
+}));
+
+describe.skipIf(!CHROME)('the web app in a browser', () => {
+  let fixture: Fixture;
+  let web: WebServer;
+  let page: Page;
+
+  beforeAll(async () => {
+    fixture = makeFixture([...threads, { id: 90, title: 'Lost and found', records: [user('where is it')], deleted: true }]);
+    const appDir = path.join(fixture.dir, 'app');
+    execFileSync(process.execPath, ['scripts/build-web.mjs', appDir]);
+    web = createWebServer({ appDir, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch') });
+    await new Promise<void>((resolve) => web.server.listen(0, '127.0.0.1', resolve));
+    page = await openChrome(`http://localhost:${(web.server.address() as AddressInfo).port}/`);
+    await page.until(`document.querySelectorAll('.row').length === ${THREADS} && document.querySelector('.item')`);
+  }, 60_000);
+  afterAll(async () => {
+    await page?.close();
+    await web?.close();
+    fixture?.remove();
+  }, 30_000);
+
+  const title = () => page.evaluate<string>('document.getElementById("title").textContent');
+  const settle = (ms = 100) => new Promise((resolve) => setTimeout(resolve, ms));
+  const topItem = () => page.evaluate<string>(`(() => {
+    const pane = document.querySelector('.scroller:not(.away)').getBoundingClientRect();
+    const item = [...document.querySelectorAll(".scroller:not(.away) .item")].find((i) => i.getBoundingClientRect().bottom > pane.top + 1);
+    return JSON.stringify([item.textContent.slice(0, 40), Math.round(item.getBoundingClientRect().top)]);
+  })()`);
+
+  it(`switches threads within ${SWITCH_MS} ms`, async () => {
+    // Let what is fetched ahead arrive, as it has by the time a person starts.
+    await settle(2000);
+    await page.evaluate('performance.clearMeasures()');
+    for (let i = 0; i < THREADS * 2; i++) {
+      await page.press('ArrowDown', ['alt']);
+      await settle(40);
+    }
+    const times = JSON.parse(await page.evaluate<string>(
+      'JSON.stringify(performance.getEntriesByName("switch", "measure").map((m) => m.duration))')) as number[];
+    times.sort((a, b) => a - b);
+    expect(times.length).toBeGreaterThan(THREADS);
+    const [median, slow] = [times[Math.floor(times.length / 2)]!, times[Math.floor(times.length * 0.9)]!];
+    console.log(`Switching threads: median ${median.toFixed(0)} ms, 90% within ${slow.toFixed(0)} ms`);
+    expect(median).toBeLessThan(SWITCH_MS);
+    // A busy machine makes a few slow; a slow app makes them all slow.
+    expect(slow).toBeLessThan(SWITCH_MS * 2);
+  }, 30_000);
+
+  it('shows what is added at the end, and holds your place when you read further up', async () => {
+    await page.press('1', ['alt'], 'Digit1');
+    expect(await title()).toBe('Thread 1');
+    await settle();
+    fixture.append(1, reply('Fresh from the log'));
+    await page.until('document.querySelector(".scroller:not(.away) .item:last-child").textContent.includes("Fresh from the log")');
+    expect(await page.evaluate(TO_END)).toBeLessThan(2);
+
+    for (let i = 0; i < 3; i++) await page.press('PageUp');
+    await settle(200);
+    const before = await topItem();
+    fixture.append(1, reply(`Another\n\n${paragraph}`), tool('Read', { file_path: '/a' }));
+    await page.until('document.querySelector(".scroller:not(.away) .item:last-child").textContent.includes("Read")');
+    await settle();
+    expect(await topItem()).toBe(before);
+
+    await page.press('2', ['alt'], 'Digit2');
+    await page.press('q', ['alt']);
+    expect(await title()).toBe('Thread 1');
+    await settle();
+    expect(await topItem()).toBe(before);
+    await page.press('End');
+    expect(await page.evaluate(TO_END)).toBeLessThan(2);
+  }, 20_000);
+
+  it('goes back to the very start of a long thread', async () => {
+    await page.press('Home');
+    await page.until('document.querySelector(".scroller:not(.away) .item").textContent.startsWith("Question 0:")');
+    await settle(200);
+    expect(JSON.parse(await topItem())[0]).toMatch(/^Question 0:/);
+    await page.press('n');
+    await settle();
+    expect(JSON.parse(await topItem())[0]).toMatch(/^Question 1:/);
+    await page.press('p');
+    await settle();
+    expect(JSON.parse(await topItem())[0]).toMatch(/^Question 0:/);
+  }, 20_000);
+
+  it('finds a thread as you type, a deleted one too', async () => {
+    await page.press('k', ['ctrl']);
+    await page.type('lost found');
+    await page.until('document.querySelectorAll(".row").length === 1');
+    await page.press('Enter');
+    expect(await title()).toBe('Lost and found');
+    await page.until('document.querySelector(".scroller:not(.away) .item")?.textContent === "where is it"');
+    expect(await page.evaluate('document.getElementById("search").value')).toBe('');
+  });
+
+  it('runs a command from the palette, and closes it with Escape', async () => {
+    await page.press('P', ['ctrl', 'shift']);
+    await page.type('list 3');
+    await page.press('Enter');
+    expect(await title()).toBe('Thread 3');
+    await page.press('F1');
+    expect(await page.evaluate('document.getElementById("overlay").hidden')).toBe(false);
+    await page.press('Escape');
+    expect(await page.evaluate('document.getElementById("overlay").hidden')).toBe(true);
+  });
+
+  it('takes new shortcuts without a reload', async () => {
+    fs.writeFileSync(path.join(fixture.dir, 'web-shortcuts.json'), '[{ "command": "thread_5", "keys": "ctrl+j" }, { "command": null, "keys": "alt+1" }]');
+    await settle(900);
+    await page.press('j', ['ctrl']);
+    expect(await title()).toBe('Thread 5');
+    await page.press('1', ['alt'], 'Digit1');
+    expect(await title()).toBe('Thread 5');
+  });
+
+  it('opens where you left it, from what the browser kept', async () => {
+    await settle(1500);
+    // Nothing from the server this time: what shows is the browser's own copy.
+    await page.send('Network.setBlockedURLs', { urls: ['*/api/*'] });
+    await page.send('Page.reload');
+    await page.until('document.getElementById("title")?.textContent === "Thread 5" && document.querySelectorAll(".scroller:not(.away) .item").length > 10');
+    await page.until('!document.getElementById("offline").hidden');
+    await page.send('Network.setBlockedURLs', { urls: [] });
+    page.errors.length = 0;
+    await page.until('document.getElementById("offline").hidden', 15_000);
+    expect(page.errors.filter((error) => !error.includes('ERR_BLOCKED_BY_CLIENT'))).toEqual([]);
+  }, 30_000);
+});

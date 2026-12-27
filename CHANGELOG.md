@@ -56,6 +56,11 @@ reasoning — the commit bodies are the long form, this is the index.
   terminal and in systemd's journal, which has its own. A turn that is over leaves
   a line with how it ended and how long it took, also one Claude started by itself,
   and nothing of what was said in it.
+- **A web app, as a prototype.** `telecoder web` shows the threads of all your bots in a
+  browser, read-only: which wait on you and which are working, a search that finds
+  deleted threads too, and the conversations. It's made to be fast and for the keyboard,
+  with shortcuts you can change. It only runs when you start it, on a socket only your
+  user can open, which you reach over SSH.
 
 ### Changed
 

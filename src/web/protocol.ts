@@ -1,0 +1,112 @@
+/**
+ * What the web app and its server (`telecoder web`) say to each other.
+ *
+ * The app holds one `/api/events` stream open, which brings the thread list,
+ * then every change to it, and new items of the thread that is open. It opens
+ * a thread by posting what it has of it already, and gets back what it lacks.
+ *
+ * Types only: the app is compiled for the browser and shares nothing else
+ * with the server.
+ */
+
+export type ThreadState = 'waiting' | 'working' | 'idle';
+
+export interface ThreadInfo {
+  /** `<bot id>/<session key>`. */
+  key: string;
+  name: string;
+  project: string;
+  projectPath: string;
+  botId: string;
+  bot: string;
+  state: ThreadState;
+  /** What it waits on or is doing: `question`, `background task`. */
+  detail?: string;
+  /** When the wait started, for one that waits. */
+  since?: number;
+  lastActivity: number;
+  /** The start of what the user last sent and of Claude's last reply, to search in. */
+  prompt: string;
+  reply: string;
+  /** Where the thread is in Telegram, when that's known. */
+  link?: string;
+  /** Deleted in Telegram. The conversation itself is still on disk. */
+  deleted?: true;
+}
+
+export type ItemKind = 'prompt' | 'reply' | 'tools' | 'command' | 'note' | 'error';
+
+export interface ToolCall {
+  name: string;
+  detail: string;
+}
+
+/** One thing in a thread, as it is drawn. */
+export interface Item {
+  /** Stays the same while the item grows (a run of tool calls). */
+  id: string;
+  kind: ItemKind;
+  at?: number;
+  /** Safe to put in the page as it is: made by markdown-html.ts. */
+  html?: string;
+  tools?: ToolCall[];
+}
+
+/**
+ * Items of a thread's conversation from number `from` on. Whoever has items
+ * from there on already drops them: they changed, or a /rewind took them back.
+ */
+export interface ItemsMessage {
+  key: string;
+  /** The Claude Code session. Another one than before means starting over. */
+  conversation: string;
+  from: number;
+  items: Item[];
+  /** Nothing the app had can be kept: `from` is where its copy now begins. */
+  reset?: true;
+  /** There is no log of the conversation on disk. */
+  missing?: true;
+}
+
+export interface Shortcut {
+  command: string | null;
+  keys: string;
+}
+
+export interface ShortcutsMessage {
+  /** The file they are set in, on the server. */
+  file: string;
+  shortcuts: Shortcut[];
+  /** What is wrong with the file, when it can't be used. */
+  error?: string;
+}
+
+export interface ThreadsMessage {
+  /** The whole list; without it, `changed` and `removed` go on top of the last one. */
+  all?: ThreadInfo[];
+  changed?: ThreadInfo[];
+  removed?: string[];
+}
+
+export interface BotsMessage {
+  /** Bots whose threads show no live status, because they don't answer. */
+  silent: string[];
+}
+
+export interface OpenRequest {
+  key: string;
+  /** The stream to send what follows to. Without it, only an answer is wanted. */
+  client?: string;
+  /** What the app has already. */
+  conversation?: string;
+  /** The number of its last item, and that item's id. */
+  last?: number;
+  lastId?: string;
+}
+
+export interface OlderRequest {
+  key: string;
+  conversation: string;
+  before: number;
+  limit: number;
+}

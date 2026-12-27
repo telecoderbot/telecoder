@@ -22,8 +22,8 @@ const BUILD_FILES = ['package.json', 'package-lock.json', 'tsconfig.json'];
 /** Everything a build reads, as paths from the project root. */
 export const SOURCE_PATHS = [SOURCE_DIR, ...BUILD_FILES];
 
-/** What tsc takes from src/. An editor's swap file or a stray note can't reach the build. */
-const COMPILED = /\.(ts|tsx|mts|cts|json)$/;
+/** What the build takes from src/: tsc's files, and the web app's page. An editor's swap file or a stray note can't reach it. */
+const COMPILED = /\.(ts|tsx|mts|cts|json|html|css|svg|webmanifest)$/;
 
 function filesUnder(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {

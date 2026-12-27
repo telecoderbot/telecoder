@@ -1,0 +1,246 @@
+/**
+ * The open thread.
+ *
+ * A thread stays in the page after you leave it, hidden, so going back to it
+ * is showing it again as it was. The browser itself skips drawing whatever is
+ * out of view (`content-visibility` in app.css), which keeps a long thread as
+ * quick as a short one and lets Ctrl+F still find text in it. What it skips
+ * has a guessed height until it comes near, and its scroll anchoring keeps
+ * what you read in place when a guess turns out wrong.
+ */
+
+import type { Item } from '../protocol.js';
+import type { Conversation } from './conversation.js';
+import { el } from './dom.js';
+
+/** Items drawn when a thread opens, and how many more each time you near the top. */
+const FIRST_ITEMS = 60;
+const MORE_ITEMS = 100;
+const KEPT_PANES = 15;
+const NEAR_TOP_PX = 1500;
+/** A prompt this near the top is the one you are at. */
+const PROMPT_AT_TOP_PX = 60;
+/** This close to the end counts as at the end, where the thread is followed as it grows. */
+const AT_END_PX = 40;
+
+interface Pane {
+  key: string;
+  conversation: Conversation;
+  scroller: HTMLElement;
+  content: HTMLElement;
+  /** The number of the first item that has an element. */
+  first: number;
+  scrollTop: number;
+  atEnd: boolean;
+  /** Getting older items from the server. */
+  loading?: boolean;
+}
+
+function toolsElement(item: Item, open: boolean): HTMLElement {
+  const calls = item.tools ?? [];
+  const last = calls.at(-1);
+  const details = el('details', 'tools') as HTMLDetailsElement;
+  details.open = open;
+  const summary = el('summary', '', el('span', 'count', calls.length === 1 ? '1 tool call' : `${calls.length} tool calls`));
+  if (last) summary.append(el('span', 'last', `${last.name} ${last.detail}`));
+  details.append(summary, el('ol', '', ...calls.map((call) => el('li', '', el('b', '', call.name), ' ', call.detail))));
+  return details;
+}
+
+function itemElement(item: Item, toolsOpen: boolean): HTMLElement {
+  const element = el('article', `item ${item.kind}`);
+  if (item.kind === 'tools') element.append(toolsElement(item, toolsOpen));
+  // Escaped by the server (markdown-html.ts), and the page's policy runs no script in it.
+  else element.innerHTML = item.html ?? '';
+  if (item.at) element.title = new Date(item.at).toLocaleString();
+  return element;
+}
+
+/** Whether two versions of an item are drawn the same. */
+function same(a: Item | undefined, b: Item | undefined): boolean {
+  return a === b || (!!a && !!b && a.id === b.id && a.html === b.html && a.tools?.length === b.tools?.length);
+}
+
+export class ThreadView {
+  /** The one used longest ago first. */
+  private readonly panes = new Map<string, Pane>();
+  private current: Pane | undefined;
+  private toolsOpen = false;
+  private readonly loading = el('p', 'empty', 'Loading…');
+  /** Heights change as items come into view, and with the window: the end stays in view then. */
+  private readonly resized = new ResizeObserver(() => this.follow());
+
+  constructor(
+    private readonly host: HTMLElement,
+    private readonly source: { conversation: (key: string) => Conversation | undefined; older: (key: string, limit: number) => Promise<void> },
+  ) {}
+
+  /** Put a thread on the screen, from what is here already. */
+  show(key: string): void {
+    const conversation = this.source.conversation(key);
+    const pane = conversation && this.paneFor(key, conversation);
+    if (this.current && this.current !== pane) {
+      this.current.scroller.classList.add('away');
+      this.resized.disconnect();
+    }
+    this.current = pane;
+    if (!pane) {
+      this.host.append(this.loading);
+      return;
+    }
+    this.loading.remove();
+    pane.scroller.classList.remove('away');
+    if (pane.atEnd) this.follow();
+    else if (pane.scroller.scrollTop !== pane.scrollTop) pane.scroller.scrollTop = pane.scrollTop;
+    this.resized.observe(pane.content);
+    this.resized.observe(pane.scroller);
+  }
+
+  private paneFor(key: string, conversation: Conversation): Pane {
+    let pane = this.panes.get(key);
+    if (!pane || !this.patch(pane, conversation)) {
+      pane?.scroller.remove();
+      pane = this.build(key, conversation);
+      this.host.append(pane.scroller);
+    }
+    this.panes.delete(key);
+    this.panes.set(key, pane);
+    for (const [oldest, { scroller }] of this.panes) {
+      if (this.panes.size <= KEPT_PANES) break;
+      scroller.remove();
+      this.panes.delete(oldest);
+    }
+    return pane;
+  }
+
+  private build(key: string, conversation: Conversation): Pane {
+    const content = el('div', 'content');
+    const scroller = el('div', 'scroller', content);
+    const first = Math.max(conversation.from, conversation.from + conversation.items.length - FIRST_ITEMS);
+    const pane: Pane = { key, conversation, scroller, content, first, scrollTop: 0, atEnd: true };
+    content.append(...this.elements(conversation, first));
+    if (conversation.items.length === 0) {
+      content.append(el('p', 'empty', conversation.missing
+        ? 'This conversation is no longer on the server: Claude Code clears out logs it hasn\'t used for a while.'
+        : 'Nothing has been said here yet.'));
+    }
+    scroller.addEventListener('scroll', () => {
+      if (this.current !== pane) return;
+      pane.scrollTop = scroller.scrollTop;
+      pane.atEnd = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < AT_END_PX;
+      if (scroller.scrollTop < NEAR_TOP_PX) void this.more(pane, MORE_ITEMS);
+    }, { passive: true });
+    return pane;
+  }
+
+  private elements(conversation: Conversation, from: number, to = conversation.from + conversation.items.length): HTMLElement[] {
+    return conversation.items.slice(from - conversation.from, to - conversation.from).map((item) => itemElement(item, this.toolsOpen));
+  }
+
+  private follow(): void {
+    if (this.current?.atEnd) this.current.scroller.scrollTop = this.current.scroller.scrollHeight;
+  }
+
+  /** Items of a thread changed. */
+  update(key: string): void {
+    if (this.current?.key === key || !this.current) this.show(key);
+  }
+
+  /** Bring what is drawn in line with the conversation, touching only what differs. False if it has to be drawn anew. */
+  private patch(pane: Pane, conversation: Conversation): boolean {
+    const old = pane.conversation;
+    if (old === conversation) return true;
+    if (old.id !== conversation.id || conversation.from > pane.first || old.items.length === 0) return false;
+    const end = conversation.from + conversation.items.length;
+    let from = pane.first;
+    while (from < end && same(old.items[from - old.from], conversation.items[from - conversation.from])) from++;
+    pane.conversation = conversation;
+    const elements = this.elements(conversation, from);
+    const outdated = [...pane.content.children].slice(from - pane.first);
+    // What you opened to look at stays open while calls are added to it.
+    const [was, now] = [outdated[0]?.firstElementChild, elements[0]?.firstElementChild];
+    if (was instanceof HTMLDetailsElement && now instanceof HTMLDetailsElement) now.open = was.open;
+    for (const element of outdated) element.remove();
+    pane.content.append(...elements);
+    return true;
+  }
+
+  /** Draw items above the ones that are there, and get them first if need be. */
+  private async more(pane: Pane, count: number): Promise<void> {
+    if (pane.loading) return;
+    if (pane.first === pane.conversation.from && pane.first > 0) {
+      pane.loading = true;
+      try {
+        await this.source.older(pane.key, count);
+      } catch (err) {
+        console.warn('Could not get older messages:', err);
+        return;
+      } finally {
+        pane.loading = false;
+      }
+      const conversation = this.source.conversation(pane.key);
+      if (!conversation || conversation.id !== pane.conversation.id) return;
+      pane.conversation = conversation;
+    }
+    const first = Math.max(pane.conversation.from, pane.first - count);
+    if (first === pane.first) return;
+    // By hand: at the very top the browser leaves the scroll position alone.
+    const { scroller, content } = pane;
+    const anchor = content.firstElementChild!;
+    const top = anchor.getBoundingClientRect().top;
+    scroller.style.overflowAnchor = 'none';
+    content.prepend(...this.elements(pane.conversation, first, pane.first));
+    scroller.scrollTop += anchor.getBoundingClientRect().top - top;
+    scroller.style.overflowAnchor = '';
+    pane.first = first;
+  }
+
+  scroll(by: 'line' | 'page', direction: 1 | -1): void {
+    const scroller = this.current?.scroller;
+    scroller?.scrollBy({ top: direction * (by === 'line' ? 80 : scroller.clientHeight * 0.9) });
+  }
+
+  toEnd(): void {
+    if (!this.current) return;
+    this.current.atEnd = true;
+    this.follow();
+  }
+
+  async toStart(): Promise<void> {
+    const pane = this.current;
+    if (!pane) return;
+    await this.more(pane, pane.first);
+    // What came in from the server may have left a part undrawn.
+    await this.more(pane, pane.first);
+    if (this.current === pane) pane.scroller.scrollTop = 0;
+  }
+
+  /** Go to the prompt before or after the top of the screen. */
+  async toPrompt(direction: 1 | -1): Promise<void> {
+    const pane = this.current;
+    if (!pane) return;
+    const top = pane.scroller.getBoundingClientRect().top;
+    const find = () => {
+      const prompts = [...pane.content.querySelectorAll('.item.prompt')];
+      return direction === 1
+        ? prompts.find((prompt) => prompt.getBoundingClientRect().top > top + PROMPT_AT_TOP_PX)
+        : prompts.reverse().find((prompt) => prompt.getBoundingClientRect().top < top - 4);
+    };
+    let found = find();
+    while (!found && direction === -1 && pane.first > 0 && this.current === pane) {
+      const { first } = pane;
+      await this.more(pane, MORE_ITEMS);
+      if (pane.first === first) break;
+      found = find();
+    }
+    if (found) found.scrollIntoView({ block: 'start' });
+    else if (direction === 1) this.toEnd();
+  }
+
+  toggleTools(): void {
+    this.toolsOpen = !this.toolsOpen;
+    for (const pane of this.panes.values()) {
+      for (const details of pane.content.querySelectorAll<HTMLDetailsElement>('details.tools')) details.open = this.toolsOpen;
+    }
+  }
+}

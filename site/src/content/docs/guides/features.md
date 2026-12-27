@@ -257,4 +257,7 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
   `/botstatus`)
 - `telecoder watch` shows the live Claude Code screen behind a chat in your terminal,
   read-only
+- `telecoder web` shows the threads of all your bots in a browser, read-only: live status,
+  search that finds deleted threads too, and keyboard shortcuts you can change. See
+  [The web app](web-app.md)
 - [Install and run](../start/install.md) and [the CLI reference](../reference/cli.md)

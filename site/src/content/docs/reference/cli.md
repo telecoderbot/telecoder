@@ -114,6 +114,19 @@ waits for the next one. Ctrl+C or `q` leaves. Nothing you type reaches Claude.
 - The bot serves the screens on a socket in `~/.telecoder/watch` that only your user can
   open, so run `telecoder watch` as the user the bot runs as. `PTY_WATCH=false` turns it off.
 
+## `telecoder web`
+
+Shows the threads of all your bots in a browser, read-only, with their live status, search and
+keyboard shortcuts. It runs until Ctrl+C and takes no options.
+
+```bash
+telecoder web
+```
+
+It listens on the socket `~/.telecoder/web.sock`, which only your user can open, and prints the
+SSH command that takes the browser on your own computer there. [The web app](../guides/web-app.md)
+has the rest.
+
 ## Where the config lives
 
 - **`~/.telecoder/`** holds `.env`, `instances.json` and the bot's state.

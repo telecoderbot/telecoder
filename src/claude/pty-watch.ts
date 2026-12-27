@@ -17,6 +17,9 @@
  *                              ← {"type":"data","data"} …
  *                              ← {"type":"end"}            (claude exited)
  *                              ← {"type":"error","message"}
+ *   → {"op":"status"}          ← {"type":"status","bot","botId","threads":[…]}, and again on every change
+ *
+ * `status` is for `telecoder web`: which threads work or wait on their user.
  */
 
 import * as fs from 'fs';
@@ -31,6 +34,9 @@ export const WATCH_DIR_NAME = 'watch';
 /** A watcher this far behind is dropped rather than buffered for without end. */
 const MAX_BACKLOG_BYTES = 8 * 1024 * 1024;
 
+/** How often the threads' status is looked at while somebody follows it. */
+const STATUS_POLL_MS = 500;
+
 export interface WatchSessionInfo {
   /** The bot's session key: chat id, or chat id and thread id. */
   key: string;
@@ -39,6 +45,21 @@ export interface WatchSessionInfo {
   rows: number;
   startedAt: number;
   lastActiveAt: number;
+}
+
+/** A thread that is doing something. One that isn't listed is idle. */
+export interface ThreadStatus {
+  /** The bot's session key. */
+  key: string;
+  state: 'waiting' | 'working';
+  detail?: string;
+  /** When the wait started. */
+  since?: number;
+}
+
+export interface StatusSource {
+  botId: string;
+  read: () => ThreadStatus[];
 }
 
 interface Watcher {
@@ -58,6 +79,10 @@ const byTerm = new WeakMap<headless.Terminal, Watched>();
 let server: net.Server | null = null;
 let socketPath: string | null = null;
 let botName = '';
+let statusSource: StatusSource | null = null;
+/** Who follows the status, and what each was last told. */
+const statusFollowers = new Map<net.Socket, string>();
+let statusTimer: NodeJS.Timeout | null = null;
 
 export function getWatchDir(): string {
   return path.join(getStateDir(), WATCH_DIR_NAME);
@@ -141,12 +166,53 @@ function unsubscribe(watcher: Watcher | null): void {
   for (const entry of watched.values()) entry.watchers.delete(watcher);
 }
 
+/** Where the threads' status comes from. Without it, `status` is an unknown request. */
+export function setStatusSource(source: StatusSource | null): void {
+  statusSource = source;
+}
+
+function tellStatus(): void {
+  if (!statusSource) return;
+  let threads: ThreadStatus[];
+  try {
+    threads = statusSource.read();
+  } catch (err) {
+    console.debug('[Watch] Could not read the threads\' status:', err instanceof Error ? err.message : err);
+    return;
+  }
+  const now = JSON.stringify(threads);
+  for (const [socket, told] of statusFollowers) {
+    if (told === now) continue;
+    statusFollowers.set(socket, now);
+    send(socket, { type: 'status', bot: botName, botId: statusSource.botId, threads });
+  }
+}
+
+/** Looked at on a timer, and only while followed: what makes up a status is kept in half a dozen places. */
+function followStatus(socket: net.Socket): void {
+  statusFollowers.set(socket, '');
+  tellStatus();
+  if (statusTimer) return;
+  statusTimer = setInterval(tellStatus, STATUS_POLL_MS);
+  statusTimer.unref();
+}
+
+function unfollowStatus(socket: net.Socket): void {
+  statusFollowers.delete(socket);
+  if (statusFollowers.size > 0 || !statusTimer) return;
+  clearInterval(statusTimer);
+  statusTimer = null;
+}
+
 function onConnection(socket: net.Socket): void {
   let buffered = '';
   let watcher: Watcher | null = null;
   socket.setEncoding('utf8');
   socket.on('error', () => socket.destroy());
-  socket.on('close', () => unsubscribe(watcher));
+  socket.on('close', () => {
+    unsubscribe(watcher);
+    unfollowStatus(socket);
+  });
   socket.on('data', (data: string) => {
     buffered += data;
     // Requests are a few dozen bytes. Anything long is not a watcher.
@@ -170,6 +236,8 @@ function onConnection(socket: net.Socket): void {
       } else if (request?.op === 'watch' && typeof request.key === 'string') {
         unsubscribe(watcher);
         watcher = subscribe(socket, request.key);
+      } else if (request?.op === 'status' && statusSource) {
+        followStatus(socket);
       } else {
         send(socket, { type: 'error', message: 'Unknown request.' });
       }
@@ -208,6 +276,10 @@ export async function startWatchServer(name: string, dir: string = getWatchDir()
 
 export function stopWatchServer(): void {
   for (const key of [...watched.keys()]) watchUnregister(key);
+  for (const socket of [...statusFollowers.keys()]) {
+    unfollowStatus(socket);
+    socket.destroy();
+  }
   server?.close();
   server = null;
   if (socketPath) {

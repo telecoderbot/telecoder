@@ -1,0 +1,202 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import * as fs from 'fs';
+import * as http from 'http';
+import * as net from 'net';
+import * as path from 'path';
+import { setStatusSource, startWatchServer, stopWatchServer, type ThreadStatus } from '../../src/claude/pty-watch.js';
+import { createWebServer, isLocalHost, TAIL_ITEMS, type WebServer } from '../../src/web/server.js';
+import type { ItemsMessage, ThreadsMessage } from '../../src/web/protocol.js';
+import { BOT, makeFixture, reply, user, type Fixture } from './fixture.js';
+
+let fixture: Fixture;
+let web: WebServer;
+let socketPath: string;
+const threads = [
+  { id: 1, title: 'Long', records: Array.from({ length: 200 }, (_, i) => (i % 2 ? reply(`r${i}`) : user(`u${i}`))) },
+  { id: 2, title: 'Short', records: [user('hi'), reply('hello')] },
+  { id: 3, title: 'Gone', records: [user('old')], deleted: true },
+];
+
+beforeEach(async () => {
+  fixture = makeFixture(threads);
+  socketPath = path.join(fixture.dir, 'web.sock');
+  web = createWebServer({
+    appDir: path.join(fixture.dir, 'app'), stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch'), botNames: () => new Map([[BOT, 'Kitchen']]),
+  });
+  await new Promise<void>((resolve) => web.server.listen(socketPath, resolve));
+});
+afterEach(async () => {
+  await web.close();
+  stopWatchServer();
+  setStatusSource(null);
+  fixture.remove();
+});
+
+function request(url: string, { method = 'GET', body, headers = {} }: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) {
+  return new Promise<{ status: number; headers: http.IncomingHttpHeaders; text: string }>((resolve, reject) => {
+    const sent = http.request({
+      socketPath, path: url, method, agent: false,
+      headers: { host: 'localhost:8722', ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
+    }, (response) => {
+      let text = '';
+      response.on('data', (data) => { text += data; });
+      response.on('end', () => resolve({ status: response.statusCode!, headers: response.headers, text }));
+    });
+    sent.on('error', reject);
+    sent.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+}
+const post = async <T>(url: string, body: unknown) => JSON.parse((await request(url, { method: 'POST', body })).text) as T;
+
+/** An app's event stream. */
+async function listen(client: string) {
+  const messages: Array<{ event: string; data: any }> = [];
+  let text = '';
+  const sent = http.request({ socketPath, path: `/api/events?client=${client}`, agent: false, headers: { host: 'localhost' } });
+  sent.end();
+  sent.on('error', () => {});
+  const response = await new Promise<http.IncomingMessage>((resolve) => sent.on('response', resolve));
+  response.on('error', () => {});
+  response.on('data', (data) => {
+    text += data;
+    const blocks = text.split('\n\n');
+    text = blocks.pop()!;
+    for (const block of blocks) {
+      const [, event, json] = /^event: (.*)\ndata: (.*)$/.exec(block) ?? [];
+      if (event) messages.push({ event, data: JSON.parse(json!) });
+    }
+  });
+  const next = async (event: string, matches: (data: any) => boolean = () => true) => {
+    for (let i = 0; i < 300; i++) {
+      const at = messages.findIndex((message) => message.event === event && matches(message.data));
+      if (at !== -1) return messages.splice(at, 1)[0]!.data;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`No ${event}; got ${JSON.stringify(messages).slice(0, 500)}`);
+  };
+  return { next, messages, close: () => sent.destroy() };
+}
+
+const key = (id: number) => `${BOT}/5:${id}`;
+
+describe('the web server', () => {
+  it('answers only to localhost, and gives data only to its own pages', async () => {
+    expect(['localhost', 'localhost:8722', '127.0.0.1:1', '[::1]:80'].every(isLocalHost)).toBe(true);
+    expect([undefined, 'evil.example', 'localhost.evil.example', '127.0.0.1.evil.example:80'].some(isLocalHost)).toBe(false);
+    expect((await request('/api/events?client=abcdefgh', { headers: { host: 'evil.example:8722' } })).status).toBe(403);
+    const open = { method: 'POST', body: { key: key(2) } };
+    expect((await request('/api/open', open)).status).toBe(200);
+    for (const site of ['cross-site', 'same-site', 'none']) {
+      expect((await request('/api/open', { ...open, headers: { 'sec-fetch-site': site } })).status).toBe(403);
+    }
+    expect((await request('/api/open', { ...open, headers: { 'content-type': 'text/plain' } })).status).toBe(415);
+  });
+
+  it('serves the app\'s files and nothing else', async () => {
+    fs.mkdirSync(path.join(fixture.dir, 'app', 'app'), { recursive: true });
+    fs.mkdirSync(path.join(fixture.dir, 'app', 'static'));
+    fs.writeFileSync(path.join(fixture.dir, 'app', 'app', 'main.js'), 'js');
+    fs.writeFileSync(path.join(fixture.dir, 'app', 'static', 'index.html'), 'page');
+    const page = await request('/');
+    expect(page.text).toBe('page');
+    expect(page.headers['content-security-policy']).toContain("default-src 'none'");
+    expect((await request('/app/main.js')).text).toBe('js');
+    for (const url of ['/sessions-700.json', '/app/../../sessions-700.json', '/app/%2e%2e/%2e%2e/sessions-700.json', '/app/main.js.map', '/constructor']) {
+      expect((await request(url)).status).toBe(404);
+    }
+  });
+
+  it('lists the threads, and tells what changes', async () => {
+    const app = await listen('client-one');
+    const { all } = await app.next('threads') as ThreadsMessage;
+    expect(all!.map((thread) => [thread.name, thread.project, thread.bot, thread.deleted ?? false])).toEqual([
+      ['Long', 'mealplan', 'Kitchen', false], ['Short', 'mealplan', 'Kitchen', false], ['Gone', 'mealplan', 'Kitchen', true],
+    ]);
+    fixture.write([threads[0]!, { ...threads[1]!, title: 'Renamed' }]);
+    const change = await app.next('threads') as ThreadsMessage;
+    expect(change.changed!.map((thread) => thread.name)).toContain('Renamed');
+    expect(change.removed).toEqual([key(3)]);
+    app.close();
+  });
+
+  it('opens a thread at its end, and gives the rest when asked', async () => {
+    const opened = await post<ItemsMessage>('/api/open', { key: key(1) });
+    expect(opened).toMatchObject({ from: 200 - TAIL_ITEMS, reset: true });
+    expect(opened.items).toHaveLength(TAIL_ITEMS);
+    const older = await post<ItemsMessage>('/api/older', { key: key(1), conversation: opened.conversation, before: opened.from, limit: 30 });
+    expect(older.from).toBe(50);
+    expect(older.items).toHaveLength(30);
+    // With the last item in hand, only that one and what follows come back.
+    const again = await post<ItemsMessage>('/api/open', { key: key(1), conversation: opened.conversation, last: 199, lastId: opened.items.at(-1)!.id });
+    expect(again).toMatchObject({ from: 199 });
+    expect(again.reset).toBeUndefined();
+    expect((await request('/api/open', { method: 'POST', body: { key: `${BOT}/../x` } })).status).toBe(404);
+  });
+
+  it('sends what is added to the open thread, and only to who has it open', async () => {
+    const [a, b] = [await listen('client-aaa'), await listen('client-bbb')];
+    await post('/api/open', { key: key(1), client: 'client-aaa' });
+    await post('/api/open', { key: key(2), client: 'client-aaa' });
+    fixture.append(1, reply('not seen'));
+    fixture.append(2, reply('more'));
+    const message = await a.next('items') as ItemsMessage;
+    expect(message).toMatchObject({ key: key(2), from: 2, items: [{ html: '<p>more</p>' }] });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect([...a.messages, ...b.messages].filter((m) => m.event === 'items')).toEqual([]);
+    a.close();
+    b.close();
+  });
+
+  it('shows what the bots say their threads are doing', async () => {
+    let busy: ThreadStatus[] = [{ key: '5:2', state: 'waiting', detail: 'question', since: 7 }];
+    setStatusSource({ botId: BOT, read: () => busy });
+    await startWatchServer('kitchen_bot', path.join(fixture.dir, 'watch'));
+    const app = await listen('client-one');
+    const has = (state: string) => (data: ThreadsMessage) => (data.changed ?? data.all)!.some((thread) => thread.key === key(2) && thread.state === state);
+    const waiting = await app.next('threads', has('waiting')) as ThreadsMessage;
+    expect((waiting.changed ?? waiting.all)!.find((thread) => thread.key === key(2))).toMatchObject({
+      detail: 'question', since: 7, link: 'https://t.me/kitchen_bot/2',
+    });
+    busy = [{ key: '5:2', state: 'working' }];
+    await app.next('threads', has('working'));
+    stopWatchServer();
+    await app.next('threads', has('idle'));
+    app.close();
+  });
+
+  it('says which bots run a build without status', async () => {
+    await startWatchServer('old_bot', path.join(fixture.dir, 'watch'));
+    const app = await listen('client-one');
+    await app.next('bots', (data) => data.silent.includes('old_bot'));
+    app.close();
+  });
+
+  it('passes on the shortcuts file as it is edited', async () => {
+    const app = await listen('client-one');
+    expect((await app.next('shortcuts')).shortcuts).toEqual([]);
+    const file = path.join(fixture.dir, 'web-shortcuts.json');
+    fs.writeFileSync(file, '// mine\n[{ "command": "search", "keys": "ctrl+f" }]');
+    expect((await app.next('shortcuts', (data) => data.shortcuts.length > 0)).shortcuts).toEqual([{ command: 'search', keys: 'ctrl+f' }]);
+    fs.writeFileSync(file, '[');
+    expect((await app.next('shortcuts', (data) => data.error)).shortcuts).toEqual([]);
+    app.close();
+  });
+});
+
+describe('the status request on the watch socket', () => {
+  it('is answered at once, and again only on a change', async () => {
+    let busy: ThreadStatus[] = [];
+    setStatusSource({ botId: BOT, read: () => busy });
+    const file = await startWatchServer('kitchen_bot', path.join(fixture.dir, 'watch'));
+    const socket = net.createConnection(file!);
+    let text = '';
+    socket.on('data', (data) => { text += data; });
+    socket.write('{"op":"status"}\n');
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    expect(text.trim().split('\n').map((line) => JSON.parse(line))).toEqual([{ type: 'status', bot: 'kitchen_bot', botId: BOT, threads: [] }]);
+    busy = [{ key: '5:1', state: 'working' }];
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(text.trim().split('\n')).toHaveLength(2);
+    socket.destroy();
+  });
+});

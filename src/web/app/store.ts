@@ -1,0 +1,253 @@
+/**
+ * What the app knows: the threads, and the end of each conversation.
+ *
+ * Kept in memory and in the browser's database, so a thread opens from here
+ * at once and what was added since arrives after. The threads used last are
+ * fetched ahead for the same reason.
+ */
+
+import type {
+  BotsMessage, ItemsMessage, OlderRequest, OpenRequest, ShortcutsMessage, ThreadInfo, ThreadsMessage,
+} from '../protocol.js';
+import { applyItems, prependItems, type Conversation } from './conversation.js';
+
+/** Raise when Item or its HTML changes: what browsers kept is dropped then. */
+const CACHE_VERSION = 1;
+const KEPT_ITEMS = 120;
+const FETCH_AHEAD = 40;
+const FETCHES_AT_ONCE = 3;
+const SETTLE_MS = 1000;
+
+interface Listeners {
+  threads: () => void;
+  /** The open thread's conversation changed. */
+  items: (key: string) => void;
+  shortcuts: (message: ShortcutsMessage) => void;
+  connection: (connected: boolean) => void;
+  bots: (message: BotsMessage) => void;
+}
+
+interface Saved {
+  conversation: Conversation;
+  lastActivity: number;
+}
+
+const clientId = crypto.randomUUID();
+
+async function post<T>(path: string, body: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+  return response.json() as Promise<T>;
+}
+
+const asPromise = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+});
+
+function openDatabase(): Promise<IDBDatabase> {
+  const request = indexedDB.open('telecoder', CACHE_VERSION);
+  request.onupgradeneeded = () => {
+    for (const name of [...request.result.objectStoreNames]) request.result.deleteObjectStore(name);
+    request.result.createObjectStore('conversations');
+    request.result.createObjectStore('lists');
+  };
+  return asPromise(request);
+}
+
+export class Store {
+  threads = new Map<string, ThreadInfo>();
+  private readonly conversations = new Map<string, Conversation>();
+  /** The thread's lastActivity when its conversation was last brought up to date. */
+  private readonly fetchedAt = new Map<string, number>();
+  private readonly toSave = new Set<string>();
+  private database: IDBDatabase | undefined;
+  private openKey: string | undefined;
+  /** What arrives for a thread while it is being opened: it goes on top of the answer. */
+  private held: ItemsMessage[] | undefined;
+  private listSettles: ReturnType<typeof setTimeout> | undefined;
+  private saveSettles: ReturnType<typeof setTimeout> | undefined;
+  private fetching = 0;
+  private toFetch: string[] = [];
+
+  constructor(private readonly tell: Listeners) {}
+
+  conversation(key: string): Conversation | undefined {
+    return this.conversations.get(key);
+  }
+
+  /** What the browser kept from the last time, to have something to show right away. */
+  async restore(): Promise<void> {
+    try {
+      this.database = await openDatabase();
+      const reading = this.database.transaction(['conversations', 'lists']);
+      const list = await asPromise(reading.objectStore('lists').get('threads')) as ThreadInfo[] | undefined;
+      const kept = reading.objectStore('conversations');
+      const [keys, values] = await Promise.all([asPromise(kept.getAllKeys()), asPromise(kept.getAll() as IDBRequest<Saved[]>)]);
+      keys.forEach((key, i) => {
+        this.conversations.set(String(key), values[i]!.conversation);
+        this.fetchedAt.set(String(key), values[i]!.lastActivity);
+      });
+      if (this.threads.size === 0 && list) {
+        // Nobody knows any more what they were doing.
+        this.threads = new Map(list.map((thread) => [thread.key, { ...thread, state: 'idle', detail: undefined }]));
+        this.tell.threads();
+      }
+    } catch (err) {
+      console.warn('Nothing is kept between visits:', err);
+    }
+  }
+
+  connect(): void {
+    const events = new EventSource(`/api/events?client=${clientId}`);
+    events.onopen = () => {
+      this.tell.connection(true);
+      if (this.openKey) void this.open(this.openKey);
+    };
+    events.onerror = () => {
+      this.tell.connection(false);
+      // The browser tries again by itself, unless the server answered with an error.
+      if (events.readyState === EventSource.CLOSED) setTimeout(() => this.connect(), 2000);
+    };
+    const listen = <T>(name: string, handle: (message: T) => void) => {
+      events.addEventListener(name, (event) => handle(JSON.parse((event as MessageEvent<string>).data) as T));
+    };
+    listen<ThreadsMessage>('threads', (message) => this.takeThreads(message));
+    listen<ItemsMessage>('items', (message) => this.takeItems(message));
+    listen<ShortcutsMessage>('shortcuts', this.tell.shortcuts);
+    listen<BotsMessage>('bots', this.tell.bots);
+  }
+
+  private takeThreads({ all, changed = [], removed = [] }: ThreadsMessage): void {
+    if (all) {
+      this.threads = new Map(all.map((thread) => [thread.key, thread]));
+      for (const key of this.conversations.keys()) if (!this.threads.has(key)) removed.push(key);
+    }
+    for (const thread of changed) this.threads.set(thread.key, thread);
+    for (const key of removed) {
+      this.threads.delete(key);
+      this.conversations.delete(key);
+      this.toSave.add(key);
+    }
+    this.tell.threads();
+    clearTimeout(this.listSettles);
+    this.listSettles = setTimeout(() => {
+      this.fetchAhead();
+      this.save();
+    }, all ? 0 : SETTLE_MS);
+  }
+
+  private takeItems(message: ItemsMessage): void {
+    if (this.held && message.key === this.openKey) {
+      this.held.push(message);
+      return;
+    }
+    const applied = applyItems(this.conversations.get(message.key), message);
+    if (applied === 'gap') {
+      if (message.key === this.openKey) void this.open(message.key, true);
+      return;
+    }
+    this.keep(message.key, applied);
+    if (message.key === this.openKey) this.tell.items(message.key);
+  }
+
+  private keep(key: string, conversation: Conversation): void {
+    this.conversations.set(key, conversation);
+    this.fetchedAt.set(key, this.threads.get(key)?.lastActivity ?? 0);
+    this.toSave.add(key);
+    clearTimeout(this.saveSettles);
+    this.saveSettles = setTimeout(() => this.save(), SETTLE_MS);
+  }
+
+  private request(key: string, anew = false): OpenRequest {
+    const have = anew ? undefined : this.conversations.get(key);
+    const last = have?.items.at(-1);
+    return have && last ? { key, conversation: have.id, last: have.from + have.items.length - 1, lastId: last.id } : { key };
+  }
+
+  /** Bring a thread up to date and keep it so until another one opens. */
+  async open(key: string, anew = false): Promise<void> {
+    this.openKey = key;
+    const held: ItemsMessage[] = [];
+    this.held = held;
+    let answer: ItemsMessage | undefined;
+    try {
+      answer = await post<ItemsMessage>('/api/open', { ...this.request(key, anew), client: clientId });
+    } catch (err) {
+      console.warn('Could not open the thread:', err);
+    }
+    // Another thread was opened meanwhile, or this one again: that call sees to it.
+    if (this.held !== held) return;
+    this.held = undefined;
+    for (const message of answer ? [answer, ...held] : held) this.takeItems(message);
+    this.fetchAhead();
+  }
+
+  /** Get items from before the first one here. */
+  async older(key: string, limit: number): Promise<void> {
+    const have = this.conversations.get(key);
+    if (!have || have.from === 0) return;
+    const asked: OlderRequest = { key, conversation: have.id, before: have.from, limit };
+    const message = await post<ItemsMessage>('/api/older', asked);
+    const now = this.conversations.get(key);
+    if (now) this.conversations.set(key, prependItems(now, message));
+  }
+
+  /** Get the threads used last, ahead of being opened. The one being opened goes first: open() calls this after. */
+  private fetchAhead(): void {
+    if (this.held) return;
+    this.toFetch = [...this.threads.values()]
+      .filter((thread) => !thread.deleted && thread.key !== this.openKey)
+      .sort((a, b) => b.lastActivity - a.lastActivity)
+      .slice(0, FETCH_AHEAD)
+      .filter((thread) => this.fetchedAt.get(thread.key) !== thread.lastActivity)
+      .map((thread) => thread.key);
+    while (this.fetching < FETCHES_AT_ONCE && this.toFetch.length > 0) void this.fetchNext();
+  }
+
+  private async fetchNext(): Promise<void> {
+    const key = this.toFetch.shift();
+    if (!key) return;
+    this.fetching++;
+    const lastActivity = this.threads.get(key)?.lastActivity ?? 0;
+    try {
+      const message = await post<ItemsMessage>('/api/open', this.request(key));
+      const applied = applyItems(this.conversations.get(key), message);
+      // The thread that is open by now gets its own, which can't be older.
+      if (applied !== 'gap' && key !== this.openKey) {
+        this.keep(key, applied);
+        this.fetchedAt.set(key, lastActivity);
+      }
+    } catch { /* it is fetched when it is opened */ }
+    this.fetching--;
+    void this.fetchNext();
+  }
+
+  private save(): void {
+    if (!this.database) return;
+    try {
+      const writing = this.database.transaction(['conversations', 'lists'], 'readwrite');
+      const kept = writing.objectStore('conversations');
+      for (const key of this.toSave) {
+        const conversation = this.conversations.get(key);
+        // A deleted thread was opened to look something up: no need to keep it.
+        if (!conversation || this.threads.get(key)?.deleted) {
+          kept.delete(key);
+          continue;
+        }
+        const from = Math.max(conversation.from, conversation.from + conversation.items.length - KEPT_ITEMS);
+        const saved: Saved = {
+          conversation: { id: conversation.id, from, items: conversation.items.slice(from - conversation.from) },
+          lastActivity: this.fetchedAt.get(key) ?? 0,
+        };
+        kept.put(saved, key);
+      }
+      this.toSave.clear();
+      writing.objectStore('lists').put([...this.threads.values()], 'threads');
+    } catch (err) {
+      console.warn('Could not keep the threads for the next visit:', err);
+    }
+  }
+}

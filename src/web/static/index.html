@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TeleCoder</title>
+<meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0f1319" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f4f6f6" media="(prefers-color-scheme: light)">
+<link rel="icon" href="/icon.svg">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/app.css">
+<link rel="modulepreload" href="/app/store.js">
+<link rel="modulepreload" href="/app/thread-view.js">
+<link rel="modulepreload" href="/app/thread-list.js">
+<link rel="modulepreload" href="/app/overlay.js">
+<link rel="modulepreload" href="/app/keys.js">
+<link rel="modulepreload" href="/app/actions.js">
+<script type="module" src="/app/main.js"></script>
+</head>
+<body>
+<aside id="sidebar">
+  <input id="search" type="search" placeholder="Search threads" aria-label="Search threads" autocomplete="off" spellcheck="false">
+  <div id="bots">
+    <button type="button" data-action="previous_bot" aria-label="Previous bot">‹</button>
+    <span id="bot">All bots</span>
+    <button type="button" data-action="next_bot" aria-label="Next bot">›</button>
+  </div>
+  <div id="list" role="listbox" aria-label="Threads"></div>
+  <p id="shortcuts-problem" class="notice" role="status" hidden></p>
+  <p id="silent" class="notice" role="status" hidden></p>
+  <p id="offline" class="notice" role="status" hidden></p>
+  <div id="foot">
+    <button type="button" data-action="command_palette">Commands</button>
+    <button type="button" data-action="show_shortcuts">Shortcuts</button>
+  </div>
+</aside>
+<main>
+  <header>
+    <div>
+      <h1 id="title"></h1>
+      <p id="where"></p>
+    </div>
+    <span id="state"></span>
+    <a id="telegram" target="_blank" rel="noopener noreferrer" hidden>Open in Telegram</a>
+  </header>
+  <div id="pane"></div>
+</main>
+<div id="overlay" hidden></div>
+</body>
+</html>

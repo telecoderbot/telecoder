@@ -20,11 +20,11 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "dev:multi": "tsx src/launcher.ts",
-    "build": "node scripts/stamp-build.mjs && tsc",
+    "build": "node scripts/stamp-build.mjs && tsc && node scripts/build-web.mjs",
     "prepublishOnly": "npm run typecheck && npm test && node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && npm run build",
     "start": "node dist/index.js",
     "start:multi": "node dist/launcher.js",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p src/web/app",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:random": "node scripts/random-test.mjs",

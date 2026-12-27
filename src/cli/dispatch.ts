@@ -64,6 +64,10 @@ export const COMMANDS: Record<string, CommandSpec> = {
     usage: '[<project>] [--list]',
     load: () => import('./commands/watch.js'),
   },
+  web: {
+    summary: 'Show the threads of all your bots in a browser, read-only',
+    load: () => import('./commands/web.js'),
+  },
   help: {
     summary: 'Show this help',
     load: () => import('./commands/help.js'),

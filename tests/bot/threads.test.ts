@@ -39,6 +39,7 @@ vi.mock('../../src/telegram/thread-titles.js', () => ({
 }));
 
 const threads = await import('../../src/bot/handlers/command/threads.js');
+const { busyThreads } = await import('../../src/bot/busy-threads.js');
 const { startWaiting, resetWaitingForTest } = await import('../../src/claude/waiting-on-user.js');
 
 const CHAT = 37620077;
@@ -150,5 +151,21 @@ describe('/threads', () => {
     const { text, keyboard } = threads.renderStatus([], {});
     expect(text.text).toContain('No threads here yet');
     expect(keyboard).toEqual([]);
+  });
+});
+
+describe('busyThreads', () => {
+  it('lists only the threads that work or wait, for the web app', () => {
+    history.clear();
+    resetWaitingForTest();
+    for (const id of [1, 2, 3]) thread(id, id);
+    startWaiting(keyOf(1), 'question', NOW);
+    pendingWork.mockImplementation((key) => (key === keyOf(2) ? 'working' : undefined));
+    expect(busyThreads()).toEqual([
+      { key: keyOf(1), state: 'waiting', detail: 'question', since: NOW },
+      { key: keyOf(2), state: 'working' },
+    ]);
+    pendingWork.mockReset();
+    resetWaitingForTest();
   });
 });

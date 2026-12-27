@@ -81,7 +81,7 @@ export interface JsonlRecord {
 }
 
 /** True if this record is the synthetic "API Error" stop record Claude Code writes when an in-flight request dies. */
-function isApiErrorRecord(rec: JsonlRecord | Record<string, unknown>): boolean {
+export function isApiErrorRecord(rec: JsonlRecord | Record<string, unknown>): boolean {
   return (rec as JsonlRecord).isApiErrorMessage === true;
 }
 
@@ -89,7 +89,7 @@ function isApiErrorRecord(rec: JsonlRecord | Record<string, unknown>): boolean {
  * True for the reply Claude Code files itself where a prompt got none, as one
  * that was stopped. Nobody said it, and a terminal doesn't show it.
  */
-function isNoReplyRecord(rec: JsonlRecord): boolean {
+export function isNoReplyRecord(rec: JsonlRecord): boolean {
   return rec.message?.model === '<synthetic>' && extractText(rec.message.content) === 'No response requested.';
 }
 

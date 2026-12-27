@@ -1,0 +1,181 @@
+/**
+ * Every bot's threads, for the web app's list.
+ *
+ * Read from the files the bots keep in the state directory: the chat history,
+ * the threads' names and which threads were deleted. So it takes no running
+ * bot to list them, and reading along costs the bots nothing. What a thread
+ * is doing right now isn't in a file; bot-status.ts gets that from the bots.
+ *
+ * Deleted threads are listed as well, as long as their conversations are still
+ * on disk: finding one back is something Telegram can't do.
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+import { z } from 'zod';
+import { sessionHistoryDataSchema, type SessionHistoryEntry } from '../claude/session-history.js';
+import { sessionJsonlPath } from '../claude/session-jsonl.js';
+import { readJsonFile } from '../utils/json-store.js';
+import { parseSessionKey } from '../utils/session-key.js';
+import type { BotStatus } from './bot-status.js';
+import type { ThreadInfo } from './protocol.js';
+
+/** What of a prompt or a reply goes along to search in. */
+const PREVIEW_CHARS = 400;
+const SEPARATOR = ' · ';
+/** A session id becomes part of a file's path. */
+const SESSION_ID = /^[\w-]+$/;
+
+const titlesSchema = z.object({
+  threads: z.record(z.string(), z.object({
+    owner: z.string(),
+    name: z.string().optional(),
+    prefix: z.string().optional(),
+    status: z.string().optional(),
+  })),
+});
+const deletedSchema = z.object({ threads: z.array(z.string()) });
+type Title = z.infer<typeof titlesSchema>['threads'][string];
+
+/** A thread as its files have it: without what it is doing now. */
+export interface StoredThread {
+  info: ThreadInfo;
+  threadId?: number;
+  chatId: number;
+  conversation?: { id: string; file: string };
+}
+
+const preview = (text: string | undefined) => (text ?? '').slice(0, PREVIEW_CHARS).replace(/\s+/g, ' ').trim();
+
+/**
+ * What the list calls a thread. The project has its own place there, so it
+ * comes off the front of the name, and so does the ❓ of a thread that waits.
+ */
+export function displayName(title: Title | undefined, entry: SessionHistoryEntry): string {
+  let name = title?.owner === 'implicit' ? '' : title?.name ?? '';
+  if (title?.status && name.startsWith(title.status)) name = name.slice(title.status.length);
+  const mark = title?.prefix && name.startsWith(title.prefix) ? title.prefix : '';
+  name = name.slice(mark.length);
+  if (name === entry.projectName) name = '';
+  const project = entry.projectName + SEPARATOR;
+  if (name.startsWith(project)) name = name.slice(project.length);
+  const rest = name || entry.topic || preview(entry.lastMessagePreview).slice(0, 80) || 'New conversation';
+  return `${mark}${rest}`;
+}
+
+/** A bot's files, each read again only when it changed. */
+class CachedFile<T> {
+  private stamp = '';
+  private value: T | undefined;
+
+  constructor(private readonly file: string, private readonly schema: z.ZodType<T>) {}
+
+  /** Whether it changed since the last call. */
+  refresh(): boolean {
+    let stamp = '';
+    try {
+      const stats = fs.statSync(this.file);
+      stamp = `${stats.ino}:${stats.mtimeMs}:${stats.size}`;
+    } catch { /* not there, which is a state like any other */ }
+    if (stamp === this.stamp) return false;
+    this.stamp = stamp;
+    this.value = stamp ? readJsonFile(this.file, this.schema, 'Web') : undefined;
+    return true;
+  }
+
+  get(): T | undefined {
+    return this.value;
+  }
+}
+
+interface BotFiles {
+  sessions: CachedFile<z.infer<typeof sessionHistoryDataSchema>>;
+  titles: CachedFile<z.infer<typeof titlesSchema>>;
+  deleted: CachedFile<z.infer<typeof deletedSchema>>;
+  threads: StoredThread[];
+}
+
+export class ThreadStore {
+  private readonly bots = new Map<string, BotFiles>();
+
+  constructor(private readonly dir: string) {}
+
+  /** Read what changed on disk. */
+  refresh(): void {
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(this.dir);
+    } catch { /* no state yet */ }
+    const ids = new Set(names.flatMap((name) => /^sessions-(\d+)\.json$/.exec(name)?.[1] ?? []));
+    for (const id of this.bots.keys()) if (!ids.has(id)) this.bots.delete(id);
+    for (const id of ids) {
+      let files = this.bots.get(id);
+      if (!files) {
+        files = {
+          sessions: new CachedFile(path.join(this.dir, `sessions-${id}.json`), sessionHistoryDataSchema),
+          titles: new CachedFile(path.join(this.dir, `thread-titles-${id}.json`), titlesSchema),
+          deleted: new CachedFile(path.join(this.dir, `deleted-threads-${id}.json`), deletedSchema),
+          threads: [],
+        };
+        this.bots.set(id, files);
+      }
+      const changed = [files.sessions.refresh(), files.titles.refresh(), files.deleted.refresh()];
+      if (changed.includes(true)) files.threads = threadsOf(id, files);
+    }
+  }
+
+  /** Every thread, with what the bots say each is doing. */
+  list(statuses: Map<string, BotStatus>, botNames: Map<string, string>): Map<string, StoredThread> {
+    const all = new Map<string, StoredThread>();
+    for (const [botId, files] of this.bots) {
+      const status = statuses.get(botId);
+      const bot = botNames.get(botId) ?? status?.username ?? `Bot ${botId}`;
+      for (const thread of files.threads) {
+        const now = thread.info.deleted ? undefined : status?.threads.get(thread.info.key.slice(botId.length + 1));
+        const info: ThreadInfo = { ...thread.info, bot, state: now?.state ?? 'idle' };
+        if (now?.detail) info.detail = now.detail;
+        if (now?.since) info.since = now.since;
+        if (status && !info.deleted && thread.chatId > 0) {
+          info.link = `https://t.me/${status.username}${thread.threadId === undefined ? '' : `/${thread.threadId}`}`;
+        }
+        all.set(info.key, { ...thread, info });
+      }
+    }
+    return all;
+  }
+}
+
+function threadsOf(botId: string, files: BotFiles): StoredThread[] {
+  const deleted = new Set(files.deleted.get()?.threads ?? []);
+  const titles = files.titles.get()?.threads ?? {};
+  const threads: StoredThread[] = [];
+  for (const [sessionKey, history] of Object.entries(files.sessions.get()?.sessions ?? {})) {
+    const entry = history[0];
+    if (!entry) continue;
+    // The one the chat is in, or the last that got anywhere: a new one has no log until its first message.
+    const started = history.find((e) => e.claudeSessionId && SESSION_ID.test(e.claudeSessionId));
+    const file = started && sessionJsonlPath(started.projectPath, started.claudeSessionId!);
+    // Claude Code clears out old logs. Without one, a deleted thread has nothing left to show.
+    if (deleted.has(sessionKey) && !(file && fs.existsSync(file))) continue;
+    const { chatId, threadId } = parseSessionKey(sessionKey);
+    threads.push({
+      chatId,
+      ...(threadId === undefined ? {} : { threadId }),
+      ...(file ? { conversation: { id: started.claudeSessionId!, file } } : {}),
+      info: {
+        key: `${botId}/${sessionKey}`,
+        name: displayName(titles[sessionKey], entry),
+        project: entry.projectName,
+        projectPath: entry.projectPath,
+        botId,
+        bot: botId,
+        state: 'idle',
+        lastActivity: Date.parse(entry.lastActivity) || 0,
+        prompt: preview(entry.lastMessagePreview),
+        reply: preview(entry.lastAssistantPreview),
+        ...(deleted.has(sessionKey) ? { deleted: true as const } : {}),
+      },
+    });
+  }
+  return threads;
+}

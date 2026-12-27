@@ -1,0 +1,58 @@
+/**
+ * Everything the app can do, by name.
+ *
+ * A key, a click and the command palette all go through run(), so whatever
+ * the app can do can get a shortcut. The names are what the user's shortcuts
+ * file uses: renaming one breaks files that mention it.
+ */
+
+export const ACTIONS = {
+  next_thread: { title: 'Next thread', keys: ['ctrl+alt+tab', 'alt+down'] },
+  previous_thread: { title: 'Previous thread', keys: ['ctrl+alt+shift+tab', 'alt+up'] },
+  next_waiting: { title: 'Next thread that waits on you', keys: ['alt+w'] },
+  last_thread: { title: 'Back to the thread before this one', keys: ['alt+q'] },
+  next_bot: { title: 'Next bot', keys: ['ctrl+tab', 'alt+pagedown'] },
+  previous_bot: { title: 'Previous bot', keys: ['ctrl+shift+tab', 'alt+pageup'] },
+  all_bots: { title: 'Threads of all bots', keys: ['alt+0'] },
+  thread_1: { title: 'Open thread 1 in the list', keys: ['alt+1'] },
+  thread_2: { title: 'Open thread 2 in the list', keys: ['alt+2'] },
+  thread_3: { title: 'Open thread 3 in the list', keys: ['alt+3'] },
+  thread_4: { title: 'Open thread 4 in the list', keys: ['alt+4'] },
+  thread_5: { title: 'Open thread 5 in the list', keys: ['alt+5'] },
+  thread_6: { title: 'Open thread 6 in the list', keys: ['alt+6'] },
+  thread_7: { title: 'Open thread 7 in the list', keys: ['alt+7'] },
+  thread_8: { title: 'Open thread 8 in the list', keys: ['alt+8'] },
+  thread_9: { title: 'Open thread 9 in the list', keys: ['alt+9'] },
+  search: { title: 'Search threads', keys: ['ctrl+k', '/'] },
+  command_palette: { title: 'Command palette', keys: ['ctrl+shift+p', 'f1'] },
+  show_shortcuts: { title: 'Keyboard shortcuts', keys: ['?'] },
+  scroll_down: { title: 'Scroll down', keys: ['j', 'down'] },
+  scroll_up: { title: 'Scroll up', keys: ['k', 'up'] },
+  page_down: { title: 'Page down', keys: ['space', 'pagedown'] },
+  page_up: { title: 'Page up', keys: ['shift+space', 'pageup'] },
+  scroll_top: { title: 'Go to the start of the thread', keys: ['home'] },
+  scroll_bottom: { title: 'Go to the end of the thread', keys: ['end'] },
+  next_prompt: { title: 'Next prompt of yours', keys: ['n'] },
+  previous_prompt: { title: 'Previous prompt of yours', keys: ['p'] },
+  toggle_tools: { title: 'Show or hide what the tool calls were', keys: ['t'] },
+  toggle_deleted: { title: 'Show or hide threads deleted in Telegram', keys: ['alt+d'] },
+  toggle_sidebar: { title: 'Show or hide the thread list', keys: ['ctrl+b'] },
+  open_in_telegram: { title: 'Open this thread in Telegram', keys: ['o'] },
+} as const satisfies Record<string, { title: string; keys: readonly string[] }>;
+
+export type ActionName = keyof typeof ACTIONS;
+
+export const ACTION_NAMES = Object.keys(ACTIONS) as ActionName[];
+
+export const DEFAULT_KEYS: Record<string, readonly string[]> =
+  Object.fromEntries(ACTION_NAMES.map((name) => [name, ACTIONS[name].keys]));
+
+const handlers = new Map<ActionName, () => void>();
+
+export function on(name: ActionName, handler: () => void): void {
+  handlers.set(name, handler);
+}
+
+export function run(name: ActionName): void {
+  handlers.get(name)?.();
+}

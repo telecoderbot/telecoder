@@ -22,7 +22,7 @@ const sessionHistoryEntrySchema = z.object({
 });
 
 // Zod schema for the full session history file
-const sessionHistoryDataSchema = z.object({
+export const sessionHistoryDataSchema = z.object({
   sessions: z.record(z.string(), z.array(sessionHistoryEntrySchema)),
 });
 
