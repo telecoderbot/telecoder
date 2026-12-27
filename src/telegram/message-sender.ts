@@ -1083,13 +1083,20 @@ export class MessageSender {
     hold(ctx.api, 'editMessageText', { chat_id: state.chatId, message_id: state.messageId, text, entities }, retryAfter);
   }
 
+  private deleteLater(ctx: Context, chatId: number, messageId: number, refusal: GrammyError): void {
+    hold(ctx.api, 'deleteMessage', { chat_id: chatId, message_id: messageId }, refusal.parameters.retry_after);
+  }
+
   /** Delete the overflow messages past the first `keep`. */
   private async dropOverflow(ctx: Context, state: StreamState, keep: number): Promise<void> {
     while (state.overflowIds.length > keep) {
       const id = state.overflowIds.at(-1)!;
       try {
         await ctx.api.deleteMessage(state.chatId, id);
-      } catch { /* already gone */ }
+      } catch (error) {
+        // Or it is gone already.
+        if (isRefusedForNow(error)) this.deleteLater(ctx, state.chatId, id, error);
+      }
       state.overflowIds.pop();
       state.shown.length = Math.min(state.shown.length, state.overflowIds.length + 1);
       this.keepLive(state);
@@ -1396,7 +1403,7 @@ export class MessageSender {
     try {
       await ctx.api.deleteMessage(chatId, state.messageId);
     } catch (error) {
-      if (isRefusedForNow(error)) hold(ctx.api, 'deleteMessage', { chat_id: chatId, message_id: state.messageId }, error.parameters.retry_after);
+      if (isRefusedForNow(error)) this.deleteLater(ctx, chatId, state.messageId, error);
     }
     return this.sendMessage(ctx, text, journal);
   }
