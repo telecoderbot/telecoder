@@ -135,6 +135,27 @@ describe("in the middle of a turn of the chat's", () => {
   });
 });
 
+it("counts a turn of claude's own from where it began, also when a restart came in between", async () => {
+  const at = (seconds: number, rec: object) =>
+    fs.appendFileSync(log, `${JSON.stringify({ ...rec, timestamp: new Date(Date.UTC(2026, 11, 27, 15, 0, seconds)).toISOString() })}\n`);
+  const before = await freshBot();
+  before.onAsyncToolArmed('bash_background', KEY, CWD, SESSION_ID, 'build', 'toolu_1');
+  before.markTurnEnd(KEY);
+  at(0, JSON.parse(finished('toolu_1')) as object);
+  await vi.waitFor(() => expect(before.hasSelfStartedTurn(KEY)).toBe(true), { timeout: 3_000 });
+  before.suspendRelays();
+  const kept = JSON.parse(JSON.stringify(before.keepRelay(KEY)));
+  at(50, { type: 'system', subtype: 'turn_duration' });
+
+  const logged = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const after = await freshBot();
+  after.restoreRelay(KEY, kept, false);
+  expect(logged.mock.calls.flat()).toContain(`[Turns] ${KEY}: a turn of Claude's own done after 50s, conversation aaaaaaaa`);
+  logged.mockRestore();
+  after.teardown(KEY);
+  before.teardown(KEY);
+});
+
 it('keeps a pending wake-up', async () => {
   const before = await freshBot();
   before.noteSessionCrons(KEY, [{}]);

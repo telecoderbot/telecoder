@@ -27,7 +27,9 @@ Work down this list:
    `/botstatus` shows whether Claude is working on a reply, `/btw` asks something without
    waiting, and `/cancel` stops the turn and drops what's queued behind it.
 5. **What does the log say?** `telecoder service logs`. A login problem, a config error
-   or a polling conflict each leave a clear line there; they're covered below.
+   or a polling conflict each leave a clear line there; they're covered below. A turn that
+   is over leaves a `[Turns]` line, with how it ended and how long it took
+   ([what's in it](../reference/architecture.md#the-log)).
 
 ## Telegram can't be reached
 

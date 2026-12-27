@@ -36,6 +36,9 @@ import { PACKAGE_ROOT, isCheckout } from './utils/install-mode.js';
 import { startClaudeHost } from './host/host-process.js';
 import { EXIT_CONFIG, EXIT_TELEGRAM_UNAVAILABLE, configErrorExitCode } from './utils/exit-codes.js';
 import { RESTART_EXIT_CODE } from './utils/systemd.js';
+import { guardLogOutput } from './utils/log-output.js';
+
+guardLogOutput(console);
 
 const projectRoot = PACKAGE_ROOT;
 

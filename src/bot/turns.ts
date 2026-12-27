@@ -20,9 +20,10 @@ import { scoped, type Journal } from '../claude/journal.js';
 import { dropGuardQuestion, guardSpawn } from '../claude/memory-guard.js';
 import { markTurnEnd } from '../claude/monitor-relay.js';
 import { becomesTurn, cancelRequest, queueRequest, setAbortController } from '../claude/request-queue.js';
-import { turnWithClaude } from '../claude/sent-turn.js';
+import { turnWithClaude, type SentTurn } from '../claude/sent-turn.js';
 import { sessionManager } from '../claude/session-manager.js';
 import { TurnCutOffError } from '../claude/turn-cut-off.js';
+import { logTurn } from '../claude/turn-log.js';
 import { isUndelivered } from '../claude/undelivered.js';
 import { sendToAgent } from '../providers/provider-router.js';
 import type { AgentResponse } from '../providers/types.js';
@@ -32,6 +33,7 @@ import { splitEntityMessage } from '../telegram/markdown.js';
 import { replyOrHold, sendOrHold } from '../telegram/outbox.js';
 import { taskListDisplay } from '../telegram/task-list.js';
 import { turnCallbacks } from '../telegram/turn-callbacks.js';
+import { formatDuration } from '../utils/agent-timer.js';
 import { unlessClosing } from '../utils/closing.js';
 import { sanitizeError } from '../utils/sanitize.js';
 import { parseSessionKey, type SessionKey } from '../utils/session-key.js';
@@ -104,22 +106,29 @@ export async function giveUp(ctx: Context, item: InboxItem, turn: StoredTurn, he
 /** Run the turn an item became, from where it was. */
 export async function carryOut(ctx: Context, item: InboxItem, turn: StoredTurn): Promise<Error | undefined> {
   const { sessionKey } = item;
+  const wasUnderWay = Object.keys(turn.done).length > 0;
   const journal = journalOfTurn(item, turn, () => backWatchers.get(item)?.());
+  const logEnd = (ended: string): void => logEndOf(ctx, sessionKey, turn, journal, ended, wasUnderWay);
   try {
-    await queueRequest(sessionKey, async () => {
+    logEnd(await queueRequest(sessionKey, async () => {
       // From here the message is the turn, and it no longer waits for one.
       noteOn(item, { started: true });
-      await runTurn(ctx, sessionKey, turn, journal);
+      const ended = await runTurn(ctx, sessionKey, turn, journal);
       await closeQuestions(ctx, sessionKey, turn, journal);
-    });
+      return ended;
+    }));
     return undefined;
   } catch (err) {
     const error = err instanceof Error ? err : new Error(String(err));
     // How a turn that was still waiting ends on /cancel, which has said so itself. Also
     // when this bot is on its way out: the next one isn't to go on with it.
-    if (error.message === 'Queue cleared') return undefined;
+    if (error.message === 'Queue cleared') {
+      logEnd('cancelled while it waited');
+      return undefined;
+    }
     // That one goes on with any other, which beats an error that came of this one going away.
     await unlessClosing();
+    logEnd(`failed (${error.name})`);
     await closeQuestions(ctx, sessionKey, turn, journal);
     const told = journal.step('failure', () => reportFailure(ctx, sessionKey, turn, error));
     // At once, since whoever waits for the turn to be back asks right after.
@@ -131,7 +140,27 @@ export async function carryOut(ctx: Context, item: InboxItem, turn: StoredTurn):
   }
 }
 
-async function runTurn(ctx: Context, sessionKey: SessionKey, turn: StoredTurn, journal: Journal): Promise<void> {
+/** Say in the log how a turn ended. `wasUnderWay` is whether it was when the bot started. */
+function logEndOf(
+  ctx: Context, sessionKey: SessionKey, { label }: TurnSpec, journal: Journal, ended: string, wasUnderWay: boolean,
+): void {
+  const { message_id: messageId, date: sentAt } = ctx.message ?? {};
+  const startedAt = journal.get<number>('started');
+  logTurn({
+    sessionKey,
+    turn: `${label.toLowerCase()} ${messageId || 'turn'}`,
+    ended,
+    tookMs: startedAt && Date.now() - startedAt,
+    notes: [
+      ...(messageId && sentAt && startedAt ? [`began ${formatDuration(Math.max(0, startedAt - sentAt * 1000))} after it was sent`] : []),
+      ...(wasUnderWay ? ['went on over a restart'] : []),
+    ],
+    claudeSessionId: journal.get<SentTurn>('turn')?.claudeSessionId,
+  });
+}
+
+/** Resolves to how it ended, in a word or a few for the log. */
+async function runTurn(ctx: Context, sessionKey: SessionKey, turn: StoredTurn, journal: Journal): Promise<string> {
   const { prompt, scheduled = false } = turn;
   // Before anything that takes time, so /cancel can always reach the turn.
   const abortController = new AbortController();
@@ -140,9 +169,11 @@ async function runTurn(ctx: Context, sessionKey: SessionKey, turn: StoredTurn, j
   if (journal.get('cancelled')) await cancelRequest(sessionKey);
   else signal.addEventListener('abort', () => journal.set('cancelled', true));
 
-  if (!scheduled && !await passesGuard(ctx, sessionKey, turn, journal, signal)) return;
+  if (!scheduled && !await passesGuard(ctx, sessionKey, turn, journal, signal)) {
+    return signal.aborted ? 'stopped' : 'dropped for lack of memory';
+  }
   // Stopped before the chat or Claude had anything of it.
-  if (signal.aborted && !messageSender.hasLive(journal) && !turnWithClaude(journal)) return;
+  if (signal.aborted && !messageSender.hasLive(journal) && !turnWithClaude(journal)) return 'stopped';
   const startedAt = await journal.step('started', () => Date.now());
 
   // The prompt is shown again at the bottom of the action log, which pushes the
@@ -180,6 +211,7 @@ async function runTurn(ctx: Context, sessionKey: SessionKey, turn: StoredTurn, j
     // What claude says from here on is no part of this turn, and is posted as it comes.
     markTurnEnd(sessionKey);
   }
+  return signal.aborted ? 'stopped' : 'done';
 }
 
 /**

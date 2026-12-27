@@ -4,7 +4,7 @@
 import { isStatusLine } from '../lib/user.mjs';
 
 export default {
-  async run({ user }) {
+  async run({ user, bot }) {
     const sent = await user.send(
       '/loop Reply with only TICK followed by the number of this run (TICK1, then TICK2). ' +
       'Wake up again after 60 seconds. After TICK2, stop the loop.',
@@ -16,6 +16,7 @@ export default {
     if (!/⏰/.test(woke.text) || !/resuming \/loop wakeup/i.test(woke.text)) {
       throw new Error(`The wake-up's reply isn't headed ⏰: ${woke.text}`);
     }
+    await bot.waitForLog(/\[Turns\] \S+: a turn of Claude's own done after [\dms ]+, conversation \w{8}$/gm, "line for the wake-up's run", { timeout: 20_000 });
     // The /loop text names <task-notification>, which once read as a monitor firing.
     if (user.messages().some((m) => !m.out && m.id > sent.id && /Background activity/.test(m.text))) {
       throw new Error('The wake-up put a background-activity card in the chat');

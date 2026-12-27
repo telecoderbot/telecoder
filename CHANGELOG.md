@@ -51,6 +51,12 @@ reasoning — the commit bodies are the long form, this is the index.
   requests for a secret stay open too. A secret itself is never written to disk,
   so one that arrives in the very moment the bot stops is asked for again.
 
+- **The log says when things happened, and what became of every turn.** Each entry
+  starts with the time, in UTC like the times in Claude Code's own logs, except in a
+  terminal and in systemd's journal, which has its own. A turn that is over leaves
+  a line with how it ended and how long it took, also one Claude started by itself,
+  and nothing of what was said in it.
+
 ### Changed
 
 - **`/cancel` while a spinoff is still compacting drops its task as well**, as it

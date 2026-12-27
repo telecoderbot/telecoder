@@ -105,3 +105,23 @@ pm2 logs telecoder                            # Tail logs
 Not `npm run dev`: if TeleCoder is editing its own codebase, the hot reload restarts it
 mid-turn. A restart carries each chat's session on by itself; `/resume` is there for one
 it left alone.
+
+### The log
+
+Every entry starts with the time, in UTC like the times in Claude Code's own logs. It's left
+out in a terminal, and in systemd's journal, which keeps the time itself. Bots that share a
+launcher have their name behind it.
+
+A turn that is over leaves one entry, with nothing in it of what was said:
+
+```
+2026-12-27T15:04:05.178Z [Work] [Turns] 412345678:7: message 9321 done after 4m 12s, began 3s after it was sent, conversation 0ee4ba7f
+2026-12-27T15:09:40.512Z [Work] [Turns] 412345678:7: a turn of Claude's own done after 34s, conversation 0ee4ba7f
+```
+
+First comes the chat, with its thread. Then how the turn ended: `done`, `stopped`, `failed` with
+the kind of error, `cancelled while it waited`, or `dropped for lack of memory`. One of
+Claude's own can also have `ended with its claude`, or be `not seen to end`, when Claude Code's
+log never said so. A turn that outlived its bot says that it `went on over a restart`. The
+conversation is the start of the session ID, which Claude Code's log of it is named after:
+`~/.claude/projects/<project>/0ee4ba7f-….jsonl`.

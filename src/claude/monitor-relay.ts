@@ -4,6 +4,7 @@ import { finish, journalIn, scoped, type Journal, type JournalEntries } from './
 import { extractText, sessionJsonlPath, turnRecordOf, type JsonlRecord } from './session-jsonl.js';
 import { isSubagentTool } from './subagent-tools.js';
 import { buildSyntheticCtx } from './synthetic-ctx.js';
+import { logTurn } from './turn-log.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { sendMarkdown } from '../telegram/send.js';
 import { taskTracker, type TaskState } from '../telegram/task-tracker.js';
@@ -69,10 +70,10 @@ interface MonitorState {
    */
   ours: OurTurn | null;
   /**
-   * A turn claude started itself is underway: something arrived between our
-   * turns and claude hasn't closed the turn it started on it yet.
+   * The turn claude started itself that is underway: something arrived between
+   * our turns and claude hasn't closed the turn it started on it yet.
    */
-  selfTurnOpen: boolean;
+  selfTurn: SelfTurn | null;
   /** Coalesce rapid-fire change events into one read. */
   pendingRead: NodeJS.Timeout | null;
   /**
@@ -120,6 +121,13 @@ export interface OutgoingReply {
   closes: boolean;
   /** Its journal: what of it is in the chat. */
   done: JournalEntries;
+}
+
+interface SelfTurn {
+  /** When it began, by claude's log. Unknown for what is left of a turn of the chat's that nobody goes on with. */
+  since?: number;
+  /** The last claude said in it is that its request failed. */
+  failed?: boolean;
 }
 
 /** How far the log has a turn of the chat's. */
@@ -335,7 +343,7 @@ function watchedState(sessionKey: string, cwd: string, claudeSessionId: string, 
       watcher: null,
       lookingForLog: null,
       ours: inOurTurn ? { prompted: true, over: false } : null,
-      selfTurnOpen: false,
+      selfTurn: null,
       pendingRead: null,
       reply: [],
       outbox: [],
@@ -528,7 +536,7 @@ export function markTurnStart(sessionKey: string): void {
     void sendReply(state);
     state.postedInTurn = false;
     state.ours = { prompted: false, over: false };
-    state.selfTurnOpen = false;
+    endSelfTurn(state, 'not seen to end');
     state.wakeHeader = undefined;
   }
   // The user's own message has just buried any card left over from the
@@ -606,10 +614,25 @@ export function markSelfTurnInterrupted(sessionKey: string): void {
   const state = states.get(sessionKey);
   if (!state || state.ours) return;
   drain(state);
-  state.selfTurnOpen = false;
+  endSelfTurn(state, 'stopped');
   void sendReply(state);
   // Cut short rather than closed, and by someone looking at the chat.
   state.postedInTurn = false;
+}
+
+/** The turn claude started itself is over, if one was open: `at` when, by claude's log. */
+function endSelfTurn(state: MonitorState, ended: string, at = Date.now()): void {
+  const { sessionKey, claudeSessionId, selfTurn } = state;
+  if (!selfTurn) return;
+  state.selfTurn = null;
+  const { since, failed } = selfTurn;
+  logTurn({
+    sessionKey,
+    turn: "a turn of Claude's own",
+    ended: ended === 'done' && failed ? 'failed (ClaudeApiError)' : ended,
+    tookMs: since && at - since,
+    claudeSessionId,
+  });
 }
 
 /** The sessions to look at: the one asked about, or all of them. */
@@ -624,7 +647,7 @@ function statesFor(sessionKey?: string): MonitorState[] {
  * been handed on yet. Nothing in the request queue knows about such a turn.
  */
 export function hasSelfStartedTurn(sessionKey?: string): boolean {
-  return statesFor(sessionKey).some((state) => state.selfTurnOpen || state.reply.length > 0);
+  return statesFor(sessionKey).some((state) => state.selfTurn !== null || state.reply.length > 0);
 }
 
 /**
@@ -652,11 +675,11 @@ const atPromptSince = new Map<string, { since: number; logSize: number }>();
  */
 export function closeStaleSelfTurns(isAtPrompt: (sessionKey: string) => boolean, now = Date.now()): string[] {
   for (const key of atPromptSince.keys()) {
-    if (!states.get(key)?.selfTurnOpen) atPromptSince.delete(key);
+    if (!states.get(key)?.selfTurn) atPromptSince.delete(key);
   }
   const closed: string[] = [];
   for (const state of states.values()) {
-    if (!state.selfTurnOpen || state.ours) continue;
+    if (!state.selfTurn || state.ours) continue;
     const key = state.sessionKey;
     if (!isAtPrompt(key)) {
       atPromptSince.delete(key);
@@ -678,12 +701,12 @@ export function closeStaleSelfTurns(isAtPrompt: (sessionKey: string) => boolean,
     // Whatever the watcher hasn't read yet first: a close in there ends the
     // turn the ordinary way.
     drain(state);
-    if (!state.selfTurnOpen) continue;
+    if (!state.selfTurn) continue;
     console.warn(
       `[Monitor] ${key}: closing a turn claude started itself that the log never closed — `
       + `claude has sat at its prompt for ${Math.round((now - seen.since) / 1000)}s`,
     );
-    state.selfTurnOpen = false;
+    endSelfTurn(state, 'not seen to end', now);
     void sendReply(state, true);
     closed.push(key);
   }
@@ -706,6 +729,8 @@ export interface KeptRelay {
   jsonlPosition: number;
   ours?: OurTurn | null;
   selfTurnOpen: boolean;
+  /** SelfTurn.since */
+  selfTurnSince?: number;
   reply: string[];
   outbox?: OutgoingReply[];
   postedInTurn: boolean;
@@ -718,13 +743,14 @@ export interface KeptRelay {
 export function keepRelay(sessionKey: string): KeptRelay | undefined {
   const state = states.get(sessionKey);
   if (!state) return undefined;
-  const { cwd, claudeSessionId, jsonlPosition, ours, selfTurnOpen, reply, outbox, postedInTurn, wakeHeader, armedTasks } = state;
+  const { cwd, claudeSessionId, jsonlPosition, ours, selfTurn, reply, outbox, postedInTurn, wakeHeader, armedTasks } = state;
   return {
     cwd,
     claudeSessionId,
     jsonlPosition,
     ours,
-    selfTurnOpen,
+    selfTurnOpen: selfTurn !== null,
+    selfTurnSince: selfTurn?.since,
     reply,
     outbox,
     postedInTurn,
@@ -748,7 +774,8 @@ export function restoreRelay(sessionKey: string, kept: KeptRelay, ourTurnGoesOn:
   // Making the state put it at the end of the log.
   state.jsonlPosition = kept.jsonlPosition;
   state.ours = ourTurnGoesOn ? kept.ours ?? null : null;
-  state.selfTurnOpen = kept.ours && !ourTurnGoesOn ? !kept.ours.over : kept.selfTurnOpen;
+  const selfTurnOpen = kept.ours && !ourTurnGoesOn ? !kept.ours.over : kept.selfTurnOpen;
+  state.selfTurn = selfTurnOpen ? { since: kept.selfTurnSince } : null;
   state.reply = kept.reply;
   state.postedInTurn = kept.postedInTurn;
   state.wakeHeader = kept.wakeHeader;
@@ -774,6 +801,7 @@ export function teardown(sessionKey: string): void {
   // cleared or restarted mid-turn. What it wrote is still the user's to read.
   // No status line under it: the session it would describe is going away.
   drain(state, false);
+  endSelfTurn(state, 'ended with its claude');
   states.delete(sessionKey);
   void sendReply(state);
   for (const delivered of state.onDelivered.splice(0)) delivered();
@@ -913,16 +941,17 @@ function handleLine(state: MonitorState, line: string, closes: boolean): void {
 
   // Where a turn begins and ends, by the rules the reply to one of ours is read by.
   const record = turnRecordOf(typed);
+  const at = Date.parse(typed.timestamp ?? '') || Date.now();
   if (ours && record?.kind === 'prompt') ours.prompted = true;
   if (record?.kind === 'end') {
     if (ours) {
       ours.over = ours.prompted;
       return;
     }
-    state.selfTurnOpen = false;
-    state.wakeHeader = undefined;
     // Cut short, by someone looking at the chat, it gets no status line.
     const interrupted = typed.type === 'user';
+    endSelfTurn(state, interrupted ? 'stopped' : 'done', at);
+    state.wakeHeader = undefined;
     void sendReply(state, closes && !interrupted);
     if (interrupted) state.postedInTurn = false;
     return;
@@ -933,7 +962,7 @@ function handleLine(state: MonitorState, line: string, closes: boolean): void {
     // claude compacts an idle session by itself ("Compacted while idle")
     // no turn follows, so nothing would ever close one opened here.
     if (typed.isCompactSummary) return;
-    if (!ours) state.selfTurnOpen = true;
+    if (!ours) state.selfTurn ??= { since: at };
     const notif = parseTaskNotification(typed);
     // Terminal notifications (status set + matching armed entry) always
     // get edit-in-place treatment, even during an active user-turn.
@@ -958,6 +987,7 @@ function handleLine(state: MonitorState, line: string, closes: boolean): void {
   } else if (typed.type === 'assistant') {
     // Assistant text during an active turn belongs to the turn pipeline.
     if (ours) return;
+    if (state.selfTurn) state.selfTurn.failed = typed.isApiErrorMessage;
     // A request that failed says so in the reply's place, and there's nobody
     // else to pass that on.
     const text = typed.isApiErrorMessage ? extractText(typed.message?.content)

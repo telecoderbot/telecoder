@@ -68,6 +68,10 @@ export default {
 
     const pids = new Set([...bot.logText().matchAll(KEPT)].map((m) => m[1]));
     if (pids.size !== 1 || !pids.has(pid)) throw new Error(`Not one claude all the way: ${[...pids].join(', ')}`);
+    // What the log says of those turns: how each ended, over the bots it had, and nothing that was said.
+    const ends = [...bot.logText().matchAll(/^\S+Z \[TeleCoder Test\] \[Turns\] \S+: message \d+ (\w+) after [\dms ]+, began [\dms ]+ after it was sent, went on over a restart, conversation \w{8}$/gm)].map((m) => m[1]);
+    if (ends.join() !== 'done,done,stopped') throw new Error(`The log has those turns as: ${ends.join(', ')}`);
+    if (/\[Turns\].*(BANANA|KIWI|python)/.test(bot.logText())) throw new Error('The log has something that was said in a turn');
     const all = user.messages().filter((m) => !m.out);
     if (all.some((m) => /interrupted/i.test(m.text))) throw new Error('The chat was told a task was interrupted');
     if (all.some((m) => m.id > cancel.id && /NEVER99/.test(m.text))) throw new Error('The cancelled turn went on');

@@ -28,6 +28,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import { spawn, type IPty } from 'node-pty';
 import headless from '@xterm/headless';
 import { screenSnapshot } from '../claude/screen-render.js';
+import { guardLogOutput } from '../utils/log-output.js';
 import {
   HOST_PROTOCOL,
   readLines,
@@ -352,6 +353,8 @@ async function stop(why: string): Promise<void> {
   try { fs.unlinkSync(socketPath); } catch { /* never listened, or gone */ }
   process.exit(0);
 }
+
+guardLogOutput(console);
 
 const socketPath = process.argv[2];
 if (!socketPath || !process.send) {

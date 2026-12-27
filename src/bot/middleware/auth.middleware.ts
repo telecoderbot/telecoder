@@ -15,11 +15,10 @@ function logAuthAttempt(
   username: string | undefined,
   chatType: string | undefined
 ): void {
-  const timestamp = new Date().toISOString();
   const userInfo = userId ? `user:${userId}` : 'user:unknown';
   const usernameInfo = username ? `@${username}` : '';
   const status = success ? 'ALLOWED' : 'DENIED';
-  console.log(`[auth] ${timestamp} ${status} ${userInfo} ${usernameInfo} chat:${chatType || 'unknown'}`);
+  console.log(`[auth] ${status} ${userInfo} ${usernameInfo} chat:${chatType || 'unknown'}`);
 }
 
 /**

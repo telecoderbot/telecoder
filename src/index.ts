@@ -13,6 +13,8 @@
 
 // First, so an old Node.js is told so before any other module loads.
 import './node-version-check.js';
+// Then this, for what the others have to say as they load, such as what is wrong in .env.
+import './guard-log.js';
 import { run, type RunnerHandle } from '@grammyjs/runner';
 import { isMainThread, parentPort } from 'worker_threads';
 import { createBot } from './bot/bot.js';
@@ -46,7 +48,6 @@ import { beginClosing, unlessClosing } from './utils/closing.js';
 import { tickWasStalled } from './utils/host-stall.js';
 import { EXIT_TELEGRAM_UNAVAILABLE } from './utils/exit-codes.js';
 import { describeRunningBuild } from './utils/build-info.js';
-import { guardLogOutput } from './utils/log-output.js';
 import { migrateLegacyStateDirAndLog } from './utils/state-dir-migration.js';
 import { verifyBotTokenOrExit } from './startup/verify-token.js';
 import { warnIfClaudeNotLoggedIn } from './claude/claude-auth.js';
@@ -55,9 +56,6 @@ import { redactSecrets, sanitizeError } from './utils/sanitize.js';
 import { startWatchServer, stopWatchServer } from './claude/pty-watch.js';
 
 export { requestRestart, requestSiblingRestart, requestRestartAll } from './worker-restart.js';
-
-// Under the launcher the bots share a log, and each has its name in front.
-guardLogOutput(console, process.env.TELECODER_INSTANCE_NAME);
 
 // Drop any Claude Code session markers we inherited before a provider spawns
 // anything. Restarting the bot from inside a claude session (which is how it

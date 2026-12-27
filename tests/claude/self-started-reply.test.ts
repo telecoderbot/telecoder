@@ -814,6 +814,61 @@ describe('a turn claude started itself that failed', () => {
   });
 });
 
+describe('the line in the log for a turn claude started itself', () => {
+  let lines: string[];
+  /** A record as claude's log has it, `seconds` after the turn began. */
+  const at = (seconds: number, record: object) => ({ ...record, timestamp: new Date(Date.UTC(2026, 11, 27, 15, 0, seconds)).toISOString() });
+  const FAILED = { type: 'assistant', isApiErrorMessage: true, message: { role: 'assistant', content: [{ type: 'text', text: 'API Error: 529 Overloaded' }] } };
+  const INTERRUPTED = { type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } };
+
+  beforeEach(() => {
+    lines = [];
+    vi.spyOn(console, 'log').mockImplementation((line: string) => { lines.push(line); });
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+  const line = async (how: string) => {
+    await vi.waitFor(() => expect(lines).toEqual([`[Turns] ${SESSION_KEY}: a turn of Claude's own ${how}, conversation aaaaaaaa`]), WAIT);
+    lines.length = 0;
+  };
+
+  it("goes by the times in claude's log, which may be read later", async () => {
+    armAndEndTurn();
+    append(at(0, completion('toolu_01')), at(9, prose('Both reviews are in.')), at(34, TURN_CLOSED));
+    await line('done after 34s');
+  });
+
+  it('says that its request failed, unless it went on after that', async () => {
+    armAndEndTurn();
+    append(at(0, completion('toolu_01')), at(3, FAILED), at(4, TURN_CLOSED));
+    await line('failed (ClaudeApiError) after 4s');
+    append(at(10, monitorEvent('green')), at(13, FAILED), at(20, prose('Got there.')), at(21, TURN_CLOSED));
+    await line('done after 11s');
+  });
+
+  it('says that it was stopped, once', async () => {
+    armAndEndTurn();
+    append(at(0, completion('toolu_01')), at(2, prose('Looking')), at(5, INTERRUPTED));
+    await line('stopped after 5s');
+    markSelfTurnInterrupted(SESSION_KEY);
+    append(at(6, TURN_CLOSED));
+    markTurnStart(SESSION_KEY);
+    expect(lines).toEqual([]);
+  });
+
+  it('is there for one whose end never came', async () => {
+    armAndEndTurn();
+    append(completion('toolu_01'));
+    await vi.waitFor(() => expect(hasSelfStartedTurn(SESSION_KEY)).toBe(true), WAIT);
+    markTurnStart(SESSION_KEY);
+    await line('not seen to end after 0s');
+    markTurnEnd(SESSION_KEY);
+    append(monitorEvent('green'));
+    await vi.waitFor(() => expect(hasSelfStartedTurn(SESSION_KEY)).toBe(true), WAIT);
+    teardown(SESSION_KEY);
+    await line('ended with its claude after 0s');
+  });
+});
+
 describe("around a turn of TeleCoder's", () => {
   const asked = { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'And the tests?' }] } };
   const interrupted = { type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } };
