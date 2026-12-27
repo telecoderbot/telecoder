@@ -16,6 +16,32 @@
  */
 export type ThreadState = 'waiting' | 'working' | 'asks' | 'open' | 'done' | 'idle';
 
+export interface QuestionButton {
+  text: string;
+  /** What to send back when it is pressed. */
+  data: string;
+}
+
+/** Something Claude asks, or Claude Code does, and waits for. */
+export interface Question {
+  id: number;
+  /** Safe to put in the page as it is, like an item's. */
+  html: string;
+  rows: QuestionButton[][];
+}
+
+/** What a thread is on that its log doesn't say. Only known of a thread somebody has open. */
+export interface ThreadDetails {
+  /** What the user picked for it, if anything. */
+  effort?: string;
+  model?: string;
+  /** It goes through Claude Code Router. */
+  ccr?: true;
+  tasks?: number;
+  monitors?: number;
+  shells?: number;
+}
+
 export interface ThreadInfo {
   /** `<bot id>/<session key>`. */
   key: string;
@@ -29,6 +55,8 @@ export interface ThreadInfo {
   detail?: string;
   /** When the wait started, for one that waits. */
   since?: number;
+  questions?: Question[];
+  details?: ThreadDetails;
   lastActivity: number;
   /** The start of what the user last sent and of Claude's last reply, to search in. */
   prompt: string;
@@ -39,7 +67,7 @@ export interface ThreadInfo {
   deleted?: true;
 }
 
-export type ItemKind = 'prompt' | 'reply' | 'tools' | 'command' | 'note' | 'error';
+export type ItemKind = 'prompt' | 'reply' | 'tools' | 'command' | 'answer' | 'note' | 'error';
 
 export interface ToolCall {
   name: string;
@@ -57,6 +85,17 @@ export interface Item {
   tools?: ToolCall[];
 }
 
+/** What Claude's last reply ran on, and how full the conversation is. */
+export interface Usage {
+  model?: string;
+  effort?: string;
+  /** Tokens. */
+  used: number;
+  window: number;
+  /** How large that is for a conversation: from `high` on it's time to compact. */
+  health: 'fine' | 'grown' | 'large' | 'high';
+}
+
 /**
  * Items of a thread's conversation from number `from` on. Whoever has items
  * from there on already drops them: they changed, or a /rewind took them back.
@@ -67,6 +106,7 @@ export interface ItemsMessage {
   conversation: string;
   from: number;
   items: Item[];
+  usage?: Usage;
   /** Nothing the app had can be kept: `from` is where its copy now begins. */
   reset?: true;
   /** There is no log of the conversation on disk. */
@@ -91,6 +131,11 @@ export interface ThreadsMessage {
   all?: ThreadInfo[];
   changed?: ThreadInfo[];
   removed?: string[];
+}
+
+/** The first thing the app hears. When it's another build than before, the page has to be loaded again. */
+export interface HelloMessage {
+  build?: string;
 }
 
 export interface BotsMessage {
@@ -120,6 +165,18 @@ export interface SendRequest {
 export interface SendAnswer {
   /** Something for Claude, the answer to an open question, or a command of the bot's, answered in Telegram. */
   as: 'prompt' | 'answer' | 'command';
+}
+
+/** A button of a question that the user pressed. */
+export interface TapRequest {
+  key: string;
+  question: number;
+  data: string;
+}
+
+export interface TapAnswer {
+  /** What the bot says to it, if anything. */
+  text?: string;
 }
 
 /** The bot is done with a message: the turn it started is over, or it went some other way. */

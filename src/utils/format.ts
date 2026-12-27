@@ -36,6 +36,15 @@ export const CONTEXT_ELEVATED_TOKENS = 200_000;
 /** Context size from which it's time to /refocus, /compact, /clear or branch now. */
 export const CONTEXT_HIGH_TOKENS = 300_000;
 
+/** `claude-opus-4-8` as people say it: `opus-4-8`. */
+export function shortenModelName(model: string): string {
+  // Strip "vendor/" prefix (OpenRouter / CCR style: "anthropic/claude-4-sonnet-...")
+  const slashIdx = model.lastIndexOf('/');
+  const stripped = slashIdx >= 0 ? model.substring(slashIdx + 1) : model;
+  // claude-opus-4-8 → opus-4-8; trim trailing -YYYYMMDD release tags.
+  return stripped.replace(/^claude-/, '').replace(/-\d{8}$/, '');
+}
+
 export type ContextHealth = '🟢' | '🟡' | '🟠' | '🔴';
 
 /**

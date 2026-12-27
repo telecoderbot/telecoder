@@ -5,9 +5,10 @@ description: The threads of all your projects in a browser, fast and keyboard-dr
 
 `telecoder web` shows the threads of all your bots in a browser on your computer: your projects,
 the threads in each with their live status, search, and the conversations themselves. You type
-and send there as you do in Telegram. It's made for the keyboard, and threads open at once.
+and send there as you do in Telegram, and answer what Claude asks. It's made for the keyboard, and threads open at once.
 
-It's a prototype. Buttons, files and new threads are still for Telegram. It's also separate from
+It's a prototype. Files and new threads are still for Telegram, and so are the buttons that
+aren't an answer to a question. It's also separate from
 your bots. Nothing runs until you start it, and stopping it changes nothing for them.
 
 ## Open it
@@ -23,6 +24,11 @@ and open the link it prints, `http://localhost:8722/#…`. What follows the `#` 
 app. Your browser keeps it, so after the first time <http://localhost:8722> is enough. Ctrl+C
 stops both the app and the tunnel. `telecoder web` on the server prints the exact path of the
 socket.
+
+After you rebuild TeleCoder, as with [`/botrebuild`](../reference/commands.md), the app starts
+again on the new build by itself, and the page loads anew once you haven't typed for a moment.
+The tunnel stays up. A new build that doesn't start is left alone. Before Node 22.15 the
+terminal says to restart it by hand.
 
 In Chrome or Chromium, install the page as an app (the menu, then *Cast, save and share*, then
 *Install page as app*), or start it with `google-chrome --app=http://localhost:8722`. It then
@@ -92,6 +98,30 @@ sent stays there, to try again or edit. Threads in a group take messages in Tele
 The thread follows what comes in while you're at its end. Scroll up and it stays where you are.
 The ↓ button takes you back, and is filled in when something new arrived.
 
+## Answering questions
+
+When Claude stops for you, what it asks shows above the message box, with the same buttons as in
+Telegram: its questions, forms of several questions, permission prompts, plans to approve and
+Claude Code's other dialogs. Click one, or press Ctrl+Alt+1 to Ctrl+Alt+9. The button shows its
+keys. Where a question takes your own words, type them in the message box.
+
+The answer goes to the bot as a tap in Telegram does, so the question closes there as well, and
+one you answer in Telegram goes away in the app. What you answered shows in the conversation.
+
+A poll, a question in a group and a message the bot set aside are still answered in Telegram. The
+app says so, with a link to the thread.
+
+## The status bar
+
+Under the message box is what the footer in Telegram says about the thread, and it changes while
+Claude works:
+
+- the model that gave the last reply
+- the effort: the one you picked for the thread, or else what that reply ran at
+- how full the context is. The bar turns yellow, orange and red as it grows past 100k, 200k and
+  300k tokens, or 50%, 70% and 80%: a good moment for `/compact` or `/refocus`
+- the background tasks, monitors and processes that are running
+
 ## Search
 
 Search looks in every project, at a thread's name, project and bot, and at the start of your
@@ -112,6 +142,7 @@ Press Ctrl+/ for every command and its keys. These are the ones to start with:
 | Alt+1 to Alt+9 | That thread in the list |
 | Alt+W | Next thread that wants something from you, in any project |
 | Alt+Q | Back to the thread before this one |
+| Ctrl+Alt+1 to Ctrl+Alt+9 | That button of the question Claude asks |
 | Enter, Shift+Enter | Send, and a new line |
 | Ctrl+K | Search |
 | Ctrl+Shift+P or F1 | Command palette |

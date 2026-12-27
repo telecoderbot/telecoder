@@ -50,6 +50,8 @@ export function describeBuild(build: BuildInfo): string {
 // tsx this looks in src/ and finds nothing, which is right: that code is the
 // working tree, not any build.
 const STAMP = new URL('../build-info.json', import.meta.url);
+/** Its copy, which the build makes when it is done (scripts/build-web.mjs). */
+const FINISHED = new URL('../web/build-info.json', import.meta.url);
 const runningBuild = readBuildInfo(STAMP);
 
 /** The build this process loaded, or null when it isn't running a stamped one. */
@@ -60,6 +62,12 @@ export function getRunningBuild(): BuildInfo | null {
 /** The last build on disk, which this process hasn't loaded if it came after the start. */
 export function getLatestBuild(): BuildInfo | null {
   return readBuildInfo(STAMP);
+}
+
+/** The last build on disk, if it ran to its end: null while one is running, or after one that failed. */
+export function getFinishedBuild(): BuildInfo | null {
+  const finished = readBuildInfo(FINISHED);
+  return finished && finished.builtAt === getLatestBuild()?.builtAt ? finished : null;
 }
 
 /**

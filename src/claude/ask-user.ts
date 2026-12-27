@@ -481,6 +481,11 @@ function claimPending(id: string, responderId?: number): PendingEntry | 'expired
   return entry;
 }
 
+/** Whether somebody waits for the answer to this question. */
+export function isQuestionPending(id: string): boolean {
+  return pending.has(id);
+}
+
 /** Whether the asker closes this question's message itself (see PendingEntry.ownerCloses). Read before resolving: resolving drops the entry. */
 export function questionOwnerCloses(id: string): boolean {
   return pending.get(id)?.ownerCloses === true;

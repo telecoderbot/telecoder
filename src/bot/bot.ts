@@ -118,6 +118,8 @@ import { handleAskUserFormCallback } from '../claude/ask-user-form.js';
 import { groupMentionMiddleware } from './middleware/group-mention.middleware.js';
 import { groupRoleMiddleware } from './middleware/group-role.middleware.js';
 import { trackForceReplyPrompts } from '../telegram/force-reply-tracker.js';
+import { answerWebTaps } from './web-taps.js';
+import { trackQuestionMessages } from '../telegram/question-messages.js';
 import { letTapsGoUnanswered } from '../telegram/unanswered-taps.js';
 import { trackCardBurial } from '../telegram/background-activity-card.js';
 import { initThreadTitles } from '../telegram/thread-titles.js';
@@ -306,6 +308,9 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
 
   // What a button does is no matter of whether Telegram gets the answer to the tap.
   letTapsGoUnanswered(bot);
+  // What the web app shows of the questions in the chats, and what it hears of a button pressed there.
+  trackQuestionMessages(bot);
+  answerWebTaps(bot);
 
   // Register command menu for autocomplete (non-blocking). The list lives in
   // command-catalog.ts, where /commands <search> and the typo fallback read it.

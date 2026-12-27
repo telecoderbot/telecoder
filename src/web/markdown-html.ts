@@ -11,6 +11,7 @@
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { gfm } from 'micromark-extension-gfm';
+import type { MessageEntity } from 'grammy/types';
 import type { Nodes, Parents, Table } from 'mdast';
 
 export function escapeHtml(text: string): string {
@@ -102,4 +103,35 @@ export function markdownToHtml(markdown: string): string {
 /** Text as it was typed, with its line breaks. The page keeps them (`white-space`). */
 export function plainToHtml(text: string): string {
   return `<p class="plain">${escapeHtml(text)}</p>`;
+}
+
+/** The tag of each kind of formatting in a Telegram message. One that isn't here is only text. */
+const ENTITY_TAGS: Partial<Record<MessageEntity['type'], string>> = {
+  bold: 'strong', italic: 'em', underline: 'u', strikethrough: 's', code: 'code', pre: 'pre',
+  blockquote: 'blockquote', expandable_blockquote: 'blockquote',
+};
+
+/** A message as Telegram has it: its text, and what of it is formatted. */
+export function entitiesToHtml(text: string, entities: MessageEntity[] = []): string {
+  // From the outside in: what starts earlier or goes on longer holds the others.
+  const sorted = [...entities].sort((a, b) => a.offset - b.offset || b.length - a.length);
+  const within = (from: number, to: number): string => {
+    let html = '';
+    let at = from;
+    while (sorted[0] && sorted[0].offset < to) {
+      const entity = sorted.shift()!;
+      const start = Math.max(at, entity.offset);
+      const end = Math.min(to, entity.offset + entity.length);
+      if (end <= start) continue;
+      html += escapeHtml(text.slice(at, start));
+      const inner = within(start, end);
+      const tag = ENTITY_TAGS[entity.type];
+      html += entity.type === 'text_link' ? link(entity.url, inner)
+        : entity.type === 'url' ? link(text.slice(start, end), inner)
+          : tag ? `<${tag}>${inner}</${tag}>` : inner;
+      at = end;
+    }
+    return html + escapeHtml(text.slice(at, to));
+  };
+  return `<div class="plain">${within(0, text.length)}</div>`;
 }

@@ -109,7 +109,7 @@ import { TurnCutOffError } from './turn-cut-off.js';
 import { UndeliveredError } from './undelivered.js';
 import { unlessClosing } from '../utils/closing.js';
 import type { Context } from 'grammy';
-import { type AgentOptions, type AgentResponse, type Provider, type ProviderName, type ModelInfo, type AgentUsage, type EditDiffEvent, type ToolResultEvent } from '../providers/types.js';
+import { CONTEXT_WINDOW, type AgentOptions, type AgentResponse, type Provider, type ProviderName, type ModelInfo, type AgentUsage, type EditDiffEvent, type ToolResultEvent } from '../providers/types.js';
 
 const { Terminal } = headless;
 
@@ -1120,11 +1120,7 @@ export class PtyProvider implements Provider {
       outputTokens: snapshot.outputTokens,
       cacheReadTokens: snapshot.cacheReadTokens,
       cacheWriteTokens: snapshot.cacheWriteTokens,
-      // The bot runs claude with the user's 1m-context entitlement (the banner
-      // reads "Opus 4.8 (1M context) · Claude Max"). Hardcoding 1_000_000 is
-      // a reasonable default — the bot's % calculation just needs *some* sane
-      // denominator.
-      contextWindow: 1_000_000,
+      contextWindow: CONTEXT_WINDOW,
       numTurns: snapshot.numTurns,
       // Report what actually served the turn. If the log has no model on it,
       // say so rather than inventing one — claude picks its own default.

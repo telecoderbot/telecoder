@@ -10,7 +10,7 @@
 import * as fs from 'fs';
 import * as net from 'net';
 import * as path from 'path';
-import type { ThreadStatus } from '../claude/pty-watch.js';
+import type { ThreadDetails, ThreadStatus } from '../claude/pty-watch.js';
 
 const LOOK_MS = 2000;
 const SETTLE_MS = 5000;
@@ -24,6 +24,8 @@ const MAX_LINE = 4 * 1024 * 1024;
 export interface BotStatus {
   username: string;
   threads: Map<string, ThreadStatus>;
+  /** Of the threads that are open in an app, by session key. */
+  details: Record<string, ThreadDetails>;
   /** How many finished threads nobody has looked at. */
   unjudged: number;
   changedAt: number;
@@ -35,6 +37,8 @@ export class BotStatusReader {
   private readonly sockets = new Map<string, net.Socket>();
   /** Bots that answered that they don't know the question: they run an older build. */
   private readonly silent = new Set<string>();
+  /** The threads that are open in an app, by bot id. */
+  private open = new Map<string, string[]>();
   private timer: NodeJS.Timeout | undefined;
   /** The bot that is judging its threads now. */
   private judging: { botId: string; until: number } | undefined;
@@ -56,6 +60,24 @@ export class BotStatusReader {
     this.statuses.clear();
     this.silent.clear();
     this.judging = undefined;
+  }
+
+  /** Say which threads are open in an app, as `<bot id>/<session key>`: the bots tell more of those. */
+  setOpen(keys: Iterable<string>): void {
+    const open = new Map<string, string[]>();
+    for (const key of new Set(keys)) {
+      const slash = key.indexOf('/');
+      open.set(key.slice(0, slash), [...open.get(key.slice(0, slash)) ?? [], key.slice(slash + 1)].sort());
+    }
+    const before = this.open;
+    this.open = open;
+    for (const [botId, { socket }] of this.statuses) {
+      if (JSON.stringify(open.get(botId)) !== JSON.stringify(before.get(botId))) this.ask(socket, botId);
+    }
+  }
+
+  private ask(socket: net.Socket, botId?: string): void {
+    socket.write(`${JSON.stringify({ op: 'status', open: this.open.get(botId ?? '') ?? [] })}\n`);
   }
 
   /** The socket of a bot that runs, if it runs a build that says how its threads are doing. */
@@ -98,7 +120,7 @@ export class BotStatusReader {
     let botId: string | undefined;
     let buffered = '';
     socket.setEncoding('utf8');
-    socket.on('connect', () => socket.write('{"op":"status"}\n'));
+    socket.on('connect', () => this.ask(socket));
     socket.on('error', () => socket.destroy());
     socket.on('close', () => {
       if (this.judging?.botId === botId) this.judging = undefined;
@@ -113,21 +135,25 @@ export class BotStatusReader {
       while ((newline = buffered.indexOf('\n')) !== -1) {
         const line = buffered.slice(0, newline);
         buffered = buffered.slice(newline + 1);
-        let message: { type?: string; bot?: string; botId?: string; threads?: ThreadStatus[]; unjudged?: number; ok?: boolean };
+        let message: { type?: string; bot?: string; botId?: string; threads?: ThreadStatus[]; details?: BotStatus['details']; unjudged?: number; ok?: boolean };
         try {
           message = JSON.parse(line);
         } catch {
           continue;
         }
         if (message.type === 'status' && message.botId) {
+          const first = botId === undefined;
           botId = message.botId;
           this.statuses.set(botId, {
             username: message.bot ?? bot,
             threads: new Map((message.threads ?? []).map((thread) => [thread.key, thread])),
+            details: message.details ?? {},
             unjudged: message.unjudged ?? 0,
             changedAt: Date.now(),
             socket,
           });
+          // Whose bot this is was only known from its first answer.
+          if (first && this.open.has(botId)) this.ask(socket, botId);
           this.onChange();
         } else if (message.type === 'judged') {
           if (this.judging?.botId === botId) this.judging = undefined;

@@ -74,7 +74,7 @@ export class Pending {
 
   /** Whether an item has this text in it. It counts once, so the next message with the same words is another. */
   private takeFrom({ id, kind, html }: Item, text: string): boolean {
-    if (kind !== 'prompt' && kind !== 'command') return false;
+    if (kind !== 'prompt' && kind !== 'command' && kind !== 'answer') return false;
     const wanted = inOneLine(text);
     // Messages that Claude got in one go are one item.
     const left = this.left.get(id) ?? inOneLine(this.read(html ?? ''));
@@ -82,6 +82,11 @@ export class Pending {
     if (at === -1) return false;
     this.left.set(id, inOneLine(`${left.slice(0, at)} ${left.slice(at + wanted.length)}`));
     return true;
+  }
+
+  /** Whether something is still on its way to the bot, and would be lost with the page. */
+  get sending(): boolean {
+    return this.messages.some(({ state }) => state === 'sending' || state === 'delayed' || state === 'failed');
   }
 
   sent(id: string, as: SendAnswer['as']): void {

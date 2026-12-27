@@ -7,13 +7,14 @@
  */
 
 import type {
-  BotsMessage, HandledMessage, ItemsMessage, OlderRequest, OpenRequest, SendAnswer, SendRequest, ShortcutsMessage, ThreadInfo, ThreadsMessage,
+  BotsMessage, HandledMessage, HelloMessage, ItemsMessage, OlderRequest, OpenRequest, SendAnswer, SendRequest, ShortcutsMessage, TapAnswer, TapRequest,
+  ThreadInfo, ThreadsMessage,
 } from '../protocol.js';
 import { Pending } from './pending.js';
 import { applyItems, prependItems, type Conversation } from './conversation.js';
 
 /** Raise when Item or its HTML changes: what browsers kept is dropped then. */
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const KEPT_ITEMS = 120;
 const FETCH_AHEAD = 40;
 const FETCHES_AT_ONCE = 3;
@@ -32,6 +33,8 @@ interface Listeners {
   /** `locked`: the server wants a key this browser doesn't have. */
   connection: (state: 'up' | 'down' | 'locked') => void;
   bots: (message: BotsMessage) => void;
+  /** The server runs another build than the one this page is of. */
+  rebuilt: () => void;
 }
 
 interface Saved {
@@ -95,6 +98,7 @@ export class Store {
   private held: ItemsMessage[] | undefined;
   private listSettles: ReturnType<typeof setTimeout> | undefined;
   private saveSettles: ReturnType<typeof setTimeout> | undefined;
+  private build: string | undefined;
   private fetching = 0;
   private toFetch: string[] = [];
 
@@ -118,7 +122,7 @@ export class Store {
       });
       if (this.threads.size === 0 && list) {
         // Nobody knows any more what they were doing.
-        this.threads = new Map(list.map((thread) => [thread.key, { ...thread, state: 'idle', detail: undefined }]));
+        this.threads = new Map(list.map((thread) => [thread.key, { ...thread, state: 'idle', detail: undefined, questions: undefined, details: undefined }]));
         this.tell.threads();
       }
     } catch (err) {
@@ -163,6 +167,10 @@ export class Store {
     const listen = <T>(name: string, handle: (message: T) => void) => {
       events.addEventListener(name, (event) => handle(JSON.parse((event as MessageEvent<string>).data) as T));
     };
+    listen<HelloMessage>('hello', ({ build }) => {
+      if (this.build !== undefined && build !== this.build) this.tell.rebuilt();
+      this.build = build ?? '';
+    });
     listen<ThreadsMessage>('threads', (message) => this.takeThreads(message));
     listen<ItemsMessage>('items', (message) => this.takeItems(message));
     listen<HandledMessage>('handled', ({ id }) => this.pending.handled(id));
@@ -240,6 +248,11 @@ export class Store {
   send(key: string, text: string): void {
     const id = this.pending.add(key, text, this.conversations.get(key), this.threads.get(key)?.state === 'working');
     void this.deliver({ id, key, text, client: clientId });
+  }
+
+  /** Press a button of a question. Resolves with what the bot says to it, if anything. */
+  async tap(key: string, question: number, data: string): Promise<string | undefined> {
+    return (await post<TapAnswer>('/api/tap', { key, question, data } satisfies TapRequest)).text;
   }
 
   /** Send one again that didn't get there. */

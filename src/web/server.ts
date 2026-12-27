@@ -18,7 +18,7 @@
  * which only the link `telecoder web` prints and the browser that opened it
  * have.
  *
- * It writes nothing itself. What the user types goes to the bot whose thread it
+ * It writes nothing itself. What the user types or presses goes to the bot whose thread it
  * is (send.ts), which treats it as a message from Telegram. So whoever has the
  * key can have Claude do things, and not only read.
  */
@@ -31,8 +31,8 @@ import { getWatchDir } from '../claude/pty-watch.js';
 import { getStateDir } from '../utils/json-store.js';
 import { sanitizeError } from '../utils/sanitize.js';
 import { BotStatusReader } from './bot-status.js';
-import type { BotsMessage, HandledMessage, ItemsMessage, SendAnswer, ThreadInfo, ThreadsMessage } from './protocol.js';
-import { BotAwayError, MessageRefusedError, sendToBot } from './send.js';
+import type { BotsMessage, HandledMessage, HelloMessage, ItemsMessage, SendAnswer, TapAnswer, ThreadInfo, ThreadsMessage } from './protocol.js';
+import { BotAwayError, MessageRefusedError, sendToBot, tapInBot } from './send.js';
 import { readShortcuts } from './shortcuts-file.js';
 import { tokenCheck } from './token.js';
 import { ThreadStore, type StoredThread } from './threads.js';
@@ -84,6 +84,7 @@ const sendSchema = z.object({
   text: z.string().max(MAX_MESSAGE_CHARS).refine((text) => text.trim() !== ''),
   client: z.string().optional(),
 });
+const tapSchema = z.object({ key: z.string(), question: z.number().int(), data: z.string().max(64) });
 const olderSchema = z.object({
   key: z.string(),
   conversation: z.string(),
@@ -103,6 +104,8 @@ export interface WebServerOptions {
   appDir: string;
   /** The key every request for data has to carry (token.ts). */
   token: string;
+  /** Which build this is, for an open page to know when it is of another. */
+  build?: string;
   stateDir?: string;
   watchDir?: string;
   /** The bots' names, by bot id. */
@@ -251,6 +254,11 @@ export function createWebServer(options: WebServerOptions): WebServer {
     return thread;
   }
 
+  /** The bots tell more of the threads that somebody looks at. */
+  function tellOpen(): void {
+    status.setOpen([...clients.values()].flatMap(({ following }) => (following ? [following.key] : [])));
+  }
+
   /** What the app lacks of a thread, and from then on, for a client, what is added to it. */
   async function open(
     key: string,
@@ -261,6 +269,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
     if (client) {
       client.following?.stop();
       client.following = { key, conversation: conversation?.id, stop: () => {} };
+      tellOpen();
     }
     const following = client?.following;
     if (!conversation) return { key, conversation: '', from: 0, items: [], reset: true };
@@ -270,14 +279,14 @@ export function createWebServer(options: WebServerOptions): WebServer {
     // From here on nothing is awaited, so no item falls between the answer and what follows it.
     if (client && following && client.following === following && clients.get(client.id) === client) {
       following.stop = transcript.onChange((from) => {
-        send(client, 'items', { key, conversation: conversation.id, from, items: transcript.items(from) } satisfies ItemsMessage);
+        send(client, 'items', { key, conversation: conversation.id, from, items: transcript.items(from), usage: transcript.usage } satisfies ItemsMessage);
       });
     }
     if (has.conversation === conversation.id && has.last !== undefined && has.lastId && transcript.idAt(has.last) === has.lastId) {
-      return { key, conversation: conversation.id, from: has.last, items: transcript.items(has.last) };
+      return { key, conversation: conversation.id, from: has.last, items: transcript.items(has.last), usage: transcript.usage };
     }
     const from = Math.max(0, transcript.length - TAIL_ITEMS);
-    return { key, conversation: conversation.id, from, items: transcript.items(from), reset: true, ...(transcript.missing ? { missing: true as const } : {}) };
+    return { key, conversation: conversation.id, from, items: transcript.items(from), usage: transcript.usage, reset: true, ...(transcript.missing ? { missing: true as const } : {}) };
   }
 
   // ── Requests ───────────────────────────────────────────────────────────
@@ -292,9 +301,11 @@ export function createWebServer(options: WebServerOptions): WebServer {
     request.on('close', () => {
       client.following?.stop();
       if (clients.get(id) === client) clients.delete(id);
+      tellOpen();
       setLooking(clients.size > 0);
     });
     setLooking(true);
+    send(client, 'hello', { build: options.build } satisfies HelloMessage);
     send(client, 'threads', { all: [...threads.values()].map((thread) => thread.info) } satisfies ThreadsMessage);
     send(client, 'shortcuts', readShortcuts(stateDir));
     send(client, 'bots', botsMessage());
@@ -317,6 +328,20 @@ export function createWebServer(options: WebServerOptions): WebServer {
     }
     response.writeHead(200, { ...HEADERS, 'Content-Type': found.type });
     response.end(content);
+  }
+
+  /** Have the bot of a thread do something with it, by the key that bot has for it. */
+  async function withBot<T>(key: string, work: (socket: string, own: string) => Promise<T>): Promise<T> {
+    const { info } = threadOr404(key);
+    const socket = status.socketOf(info.botId);
+    if (!socket) throw new HttpError(503, `${info.bot} isn't running, or runs an older build`);
+    try {
+      return await work(socket, key.slice(info.botId.length + 1));
+    } catch (err) {
+      if (err instanceof MessageRefusedError) throw new HttpError(409, err.message);
+      if (err instanceof BotAwayError) throw new HttpError(503, `${info.bot} isn't answering`);
+      throw err;
+    }
   }
 
   async function handle(request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
@@ -350,19 +375,15 @@ export function createWebServer(options: WebServerOptions): WebServer {
       const asked = sendSchema.safeParse(await readBody(request));
       if (!asked.success) throw new HttpError(400, `A message can have ${MAX_MESSAGE_CHARS.toLocaleString('en')} characters at most`);
       const { id, key, text, client } = asked.data;
-      const { info } = threadOr404(key);
-      const socket = status.socketOf(info.botId);
-      if (!socket) throw new HttpError(503, `${info.bot} isn't running, or runs an older build`);
-      try {
-        json(response, await sendToBot(socket, { id, key: key.slice(info.botId.length + 1), text }, () => {
-          const following = client === undefined ? undefined : clients.get(client);
-          if (following) send(following, 'handled', { id } satisfies HandledMessage);
-        }) satisfies SendAnswer);
-      } catch (err) {
-        if (err instanceof MessageRefusedError) throw new HttpError(409, err.message);
-        if (err instanceof BotAwayError) throw new HttpError(503, `${info.bot} isn't answering`);
-        throw err;
-      }
+      json(response, await withBot(key, (socket, own) => sendToBot(socket, { id, key: own, text }, () => {
+        const following = client === undefined ? undefined : clients.get(client);
+        if (following) send(following, 'handled', { id } satisfies HandledMessage);
+      })) satisfies SendAnswer);
+    } else if (request.method === 'POST' && url.pathname === '/api/tap') {
+      const asked = tapSchema.safeParse(await readBody(request));
+      if (!asked.success) throw new HttpError(400, 'Not a button');
+      const { key, question, data } = asked.data;
+      json(response, await withBot(key, (socket, own) => tapInBot(socket, { key: own, message: question, data })) satisfies TapAnswer);
     } else if (request.method === 'POST' && url.pathname === '/api/older') {
       const asked = olderSchema.safeParse(await readBody(request));
       if (!asked.success) throw new HttpError(400, 'Not a request for older items');

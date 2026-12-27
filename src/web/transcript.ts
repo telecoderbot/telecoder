@@ -19,8 +19,11 @@ import {
 import { messagesInNote } from '../claude/mid-turn-messages.js';
 import { narrationText } from '../claude/narration.js';
 import { unwrapPaste } from '../telegram/prompt-label.js';
-import { markdownToHtml, plainToHtml } from './markdown-html.js';
-import type { Item, ItemKind, ToolCall } from './protocol.js';
+import { CONTEXT_WINDOW } from '../providers/types.js';
+import { contextHealthColor, shortenModelName, type ContextHealth } from '../utils/format.js';
+import { answersIn, isQuestionTool, type Asked } from './answers.js';
+import { escapeHtml, markdownToHtml, plainToHtml } from './markdown-html.js';
+import type { Item, ItemKind, ToolCall, Usage } from './protocol.js';
 
 /** Read this much at a time, so a transcript of 100 MB doesn't hold up everything else. */
 const CHUNK_BYTES = 2 * 1024 * 1024;
@@ -38,6 +41,8 @@ interface Entry {
   /** Made when it is first asked for. */
   html?: string;
 }
+
+const HEALTH: Record<ContextHealth, Usage['health']> = { '🟢': 'fine', '🟡': 'grown', '🟠': 'large', '🔴': 'high' };
 
 /** The input that says most about a tool call, in the order they are looked for. */
 const TELLING_INPUTS = ['description', 'file_path', 'notebook_path', 'command', 'pattern', 'query', 'url', 'skill', 'subject', 'prompt', 'path'];
@@ -66,8 +71,14 @@ function withoutReminders(text: string): string {
   return unwrapPaste(text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ''));
 }
 
+const count = (value: unknown) => (typeof value === 'number' ? value : 0);
+
 export class Transcript {
   private entries: Entry[] = [];
+  /** What the last reply ran on, as the footer in Telegram gives it. */
+  usage: Usage | undefined;
+  /** Questions that have no answer yet, by the id of the call. */
+  private asked = new Map<string, Asked>();
   private offset = 0;
   /** The start of a line whose end hasn't been written yet. */
   private rest: Buffer[] = [];
@@ -110,9 +121,10 @@ export class Transcript {
 
   /** Read what was added since the last time. Calls that overlap share one read. */
   refresh(): Promise<void> {
+    const { usage } = this;
     this.reading ??= this.read()
       .then((from) => {
-        if (from < this.entries.length) for (const listener of this.listeners) listener(from);
+        if (from < this.entries.length || this.usage !== usage) for (const listener of this.listeners) listener(from);
       })
       .finally(() => { this.reading = undefined; });
     return this.reading;
@@ -133,6 +145,8 @@ export class Transcript {
       let firstChanged = this.entries.length;
       if (size < this.offset || (this.inode && ino !== this.inode)) {
         this.entries = [];
+        this.usage = undefined;
+        this.asked.clear();
         this.offset = 0;
         this.rest = [];
         firstChanged = 0;
@@ -186,6 +200,8 @@ export class Transcript {
     const id = typeof rec.uuid === 'string' ? rec.uuid : `line-${this.offset}-${before}`;
 
     if (rec.type === 'system' && rec.subtype === 'compact_boundary') {
+      const left = (rec as { compactMetadata?: { postTokens?: unknown } }).compactMetadata?.postTokens;
+      if (count(left) > 0) this.use(count(left));
       this.entries.push({ id, kind: 'note', at, text: 'Conversation compacted' });
       return before;
     }
@@ -201,8 +217,29 @@ export class Transcript {
     return before;
   }
 
+  private use(used: number, model = this.usage?.model, effort = this.usage?.effort): void {
+    this.usage = {
+      used, window: CONTEXT_WINDOW, health: HEALTH[contextHealthColor(used, CONTEXT_WINDOW)], ...(model ? { model } : {}), ...(effort ? { effort } : {}),
+    };
+  }
+
+  /** The answers to questions of Claude's in what a tool gave back. */
+  private addAnswers(rec: JsonlRecord, id: string, at: number | undefined): void {
+    if (this.asked.size === 0 || !Array.isArray(rec.message?.content)) return;
+    for (const block of rec.message.content as Array<{ type?: unknown; tool_use_id?: unknown; content?: unknown }>) {
+      const asked = block?.type === 'tool_result' ? this.asked.get(String(block.tool_use_id)) : undefined;
+      if (!asked) continue;
+      this.asked.delete(String(block.tool_use_id));
+      const answers = answersIn(asked, block.content, (rec as { toolUseResult?: unknown }).toolUseResult);
+      if (answers.length === 0) continue;
+      const html = answers.map(({ question, answer }) => `<p class="asked">${escapeHtml(question)}</p>${plainToHtml(answer)}`).join('');
+      this.entries.push({ id: `${id}-answer`, kind: 'answer', at, text: '', html });
+    }
+  }
+
   private addUser(rec: JsonlRecord, id: string, at: number | undefined): number {
     const before = this.entries.length;
+    this.addAnswers(rec, id, at);
     if (isSyntheticUserRecord(rec)) return before;
     const content = rec.message?.content;
     const images = Array.isArray(content) ? content.filter((block) => block?.type === 'image').length : 0;
@@ -233,12 +270,19 @@ export class Transcript {
       this.entries.push({ id, kind: 'error', at, text: extractText(content) || 'API error' });
       return before;
     }
+    const { model, usage } = (rec.message ?? {}) as { model?: unknown; usage?: Record<string, unknown> };
+    if (usage) {
+      const used = count(usage.input_tokens) + count(usage.cache_read_input_tokens) + count(usage.cache_creation_input_tokens) + count(usage.output_tokens);
+      const { effort } = rec as { effort?: unknown };
+      this.use(used, typeof model === 'string' ? shortenModelName(model) : undefined, typeof effort === 'string' ? effort : undefined);
+    }
     const blocks: unknown[] = Array.isArray(content) ? content : typeof content === 'string' ? [{ type: 'text', text: content }] : [];
     let firstChanged = before;
     blocks.forEach((raw, i) => {
       if (!raw || typeof raw !== 'object') return;
-      const block = raw as { type?: unknown; text?: unknown; name?: unknown; input?: unknown };
+      const block = raw as { type?: unknown; text?: unknown; name?: unknown; input?: unknown; id?: unknown };
       if (block.type === 'tool_use') {
+        if (isQuestionTool(block.name)) this.asked.set(String(block.id), { input: block.input });
         const last = this.entries.at(-1);
         if (last?.tools) {
           // A new array: the old one may be on its way to a browser.

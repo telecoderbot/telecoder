@@ -3,6 +3,7 @@
  *
  * Runs until Ctrl+C, in a process of its own: a bot neither starts it nor
  * waits for it, so it can't slow one down, and it's off unless you run it.
+ * After a rebuild it starts again by itself (web/restart.ts).
  */
 
 import * as fs from 'fs';
@@ -11,23 +12,27 @@ import * as os from 'os';
 import * as path from 'path';
 import type { CliIo, CommandResult } from '../dispatch.js';
 import { listAllBots } from '../../utils/instances.js';
+import { describeRunningBuild, getFinishedBuild, getRunningBuild } from '../../utils/build-info.js';
 import { PACKAGE_ROOT } from '../../utils/install-mode.js';
 import { ensureStateDir, getStateDir } from '../../utils/json-store.js';
+import { becomeNewBuild, canBecomeNewBuild, programStarts, watchForBuild } from '../../web/restart.js';
 import { createWebServer } from '../../web/server.js';
 import { writeStarterShortcuts } from '../../web/shortcuts-file.js';
 import { webToken } from '../../web/token.js';
 
 export const WEB_SOCKET_NAME = 'web.sock';
 const TUNNEL_PORT = 8722;
+/** Set for the program that takes over after a rebuild. */
+const RESTARTED = 'TELECODER_WEB_RESTARTED';
 
 export function usage(): string[] {
   return [
     'Usage: telecoder web',
     '',
     'Shows the threads of all your bots in a browser: a fast, keyboard-driven list with their',
-    'live status, search and the conversations. You can send messages from it. Buttons and',
-    'files are for Telegram.',
-    'Runs until Ctrl+C.',
+    'live status, search and the conversations. You can send messages and answer questions',
+    'from it. Files are for Telegram.',
+    'Runs until Ctrl+C, and starts again by itself after a rebuild.',
     '',
     'It listens on a socket only your user can open, never on a port. Reach it over SSH, from',
     'the computer your browser is on:',
@@ -88,6 +93,7 @@ export async function run(args: string[], io: CliIo): Promise<CommandResult> {
   const web = createWebServer({
     appDir,
     token,
+    build: getRunningBuild()?.builtAt,
     botNames: () => new Map(listAllBots().map((bot) => [bot.botId, bot.name])),
   });
   await new Promise<void>((resolve, reject) => {
@@ -97,6 +103,27 @@ export async function run(args: string[], io: CliIo): Promise<CommandResult> {
   // Nobody else can enter the directory it is in either.
   fs.chmodSync(socket, 0o600);
 
+  if (process.env[RESTARTED]) {
+    delete process.env[RESTARTED];
+    io.out(`Started again on the new build: ${describeRunningBuild() ?? 'unknown'}`);
+  } else {
+    tellHowToReach(io, socket, token);
+  }
+
+  const over = await new Promise<'stopped' | 'rebuilt'>((resolve) => {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => resolve('stopped'));
+    watchForBuild({ current: () => getFinishedBuild()?.builtAt, works: programStarts }, () => {
+      if (canBecomeNewBuild()) resolve('rebuilt');
+      else io.err('TeleCoder was rebuilt. Stop this with Ctrl+C and run it again to get the new build: this version of Node can\'t do that by itself.');
+    });
+  });
+  await web.close();
+  fs.rmSync(socket, { force: true });
+  if (over === 'rebuilt') becomeNewBuild({ [RESTARTED]: '1' });
+  return 0;
+}
+
+function tellHowToReach(io: CliIo, socket: string, token: string): void {
   io.out('The web app is running. On the computer your browser is on:');
   io.out('');
   io.out(`  ${tunnelCommand(socket)}`);
@@ -105,11 +132,4 @@ export async function run(args: string[], io: CliIo): Promise<CommandResult> {
   io.out('');
   io.out('The link holds the key to the app. Your browser keeps it, so from then on');
   io.out(`http://localhost:${TUNNEL_PORT} will do. Ctrl+C here stops the app.`);
-
-  await new Promise<void>((resolve) => {
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => resolve());
-  });
-  await web.close();
-  fs.rmSync(socket, { force: true });
-  return 0;
 }

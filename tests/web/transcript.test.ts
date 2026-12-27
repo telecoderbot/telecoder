@@ -109,4 +109,51 @@ describe('Transcript', () => {
     await none.refresh();
     expect(none.missing).toBe(true);
   });
+
+  it('shows the answers to questions, and nothing for one that got none', async () => {
+    const asks = (id: string, name: string, input: object) =>
+      ({ type: 'assistant', uuid: `ask-${id}`, message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
+    const result = (id: string, text: string, extra: object = {}) =>
+      ({ type: 'user', uuid: `result-${id}`, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }] }] }, ...extra });
+    const ASK = 'mcp__telecoder-tools__telecoder_ask_user';
+    const { transcript, changes, add } = transcriptOf(
+      asks('1', ASK, { question: 'Pick a <fruit>', options: [] }), result('1', 'User selected: Pear'),
+      asks('2', ASK, { questions: [] }), result('2', 'User answered:\n1. Color? → Teal\n2. Why? → in their own words: it is\n   calm'),
+      asks('3', 'AskUserQuestion', { questions: [] }), result('3', 'The user answered: …', { toolUseResult: { answers: { 'Which?': 'Kiwi' } } }),
+      asks('4', ASK, { question: 'Late?' }), result('4', 'User did not respond within 10 minutes. Proceed using your best judgment or ask again.'),
+      asks('5', ASK, { question: 'More?' }),
+    );
+    await transcript.refresh();
+    const answers = () => transcript.items(0).filter((item) => item.kind === 'answer').map((item) => item.html);
+    expect(answers()).toEqual([
+      '<p class="asked">Pick a &lt;fruit&gt;</p><p class="plain">Pear</p>',
+      '<p class="asked">Color?</p><p class="plain">Teal</p><p class="asked">Why?</p><p class="plain">it is\ncalm</p>',
+      '<p class="asked">Which?</p><p class="plain">Kiwi</p>',
+    ]);
+    const { length } = transcript;
+    add(result('5', 'User answered in their own words: no'));
+    await transcript.refresh();
+    expect(answers()).toHaveLength(4);
+    expect(changes.at(-1)).toBe(length);
+  });
+
+  it('keeps what the last reply ran on, and how full that made the conversation', async () => {
+    const usage = (tokens: number) => ({ input_tokens: 2, cache_read_input_tokens: tokens, cache_creation_input_tokens: 8, output_tokens: 90 });
+    const ran = (tokens: number, model = 'claude-opus-5-6') =>
+      ({ type: 'assistant', uuid: `u${tokens}`, effort: 'high', message: { role: 'assistant', model, usage: usage(tokens), content: [{ type: 'thinking', thinking: '…' }] } });
+    const { transcript, changes, add } = transcriptOf(user('hi'));
+    await transcript.refresh();
+    expect(transcript.usage).toBeUndefined();
+    add(ran(119_900));
+    await transcript.refresh();
+    expect(transcript.usage).toEqual({ model: 'opus-5-6', effort: 'high', used: 120_000, window: 1_000_000, health: 'grown' });
+    // Told of, though there is nothing new to draw.
+    expect(changes).toEqual([0, 1]);
+    add({ ...ran(1), isSidechain: true });
+    await transcript.refresh();
+    expect(transcript.usage!.used).toBe(120_000);
+    add({ type: 'system', subtype: 'compact_boundary', uuid: 'c', compactMetadata: { trigger: 'auto', preTokens: 120_000, postTokens: 9000 } });
+    await transcript.refresh();
+    expect(transcript.usage).toEqual({ model: 'opus-5-6', effort: 'high', used: 9000, window: 1_000_000, health: 'fine' });
+  });
 });

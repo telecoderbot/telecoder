@@ -54,8 +54,9 @@ import { verifyBotTokenOrExit } from './startup/verify-token.js';
 import { warnIfClaudeNotLoggedIn } from './claude/claude-auth.js';
 import { loadsUserSetup } from './claude/pty-spawn-config.js';
 import { redactSecrets, sanitizeError } from './utils/sanitize.js';
-import { setMessageTaker, setStatusSource, startWatchServer, stopWatchServer } from './claude/pty-watch.js';
-import { judgeForWeb, webStatus } from './bot/web-status.js';
+import { setMessageTaker, setStatusSource, setTapTaker, startWatchServer, stopWatchServer } from './claude/pty-watch.js';
+import { takeWebTap } from './bot/web-taps.js';
+import { judgeForWeb, threadDetails, webStatus } from './bot/web-status.js';
 
 export { requestRestart, requestSiblingRestart, requestRestartAll } from './worker-restart.js';
 
@@ -258,7 +259,7 @@ async function main() {
   console.log(`✅ Bot started as @${bot.botInfo.username}`);
   resumeThreadsSetup(bot);
   if (config.PTY_WATCH) {
-    setStatusSource({ botId: BOT_ID, read: webStatus, judge: judgeForWeb });
+    setStatusSource({ botId: BOT_ID, read: webStatus, judge: judgeForWeb, details: threadDetails });
     // Never worth failing the start over: the bot works the same without it.
     await startWatchServer(bot.botInfo.username).catch((err) => {
       console.warn(`[Watch] "telecoder watch" is unavailable: ${sanitizeError(err)}`);
@@ -321,6 +322,7 @@ async function main() {
   runner = run(bot);
   // Not before what waited from before the restart is in line.
   setMessageTaker((message) => takeWebMessage(bot, message));
+  setTapTaker((tap) => takeWebTap(bot, tap));
 
   // The recap in recently used chats after /botrebuild or /botrestart
   let markerHandled = false;

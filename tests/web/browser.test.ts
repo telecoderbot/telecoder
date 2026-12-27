@@ -8,7 +8,9 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import type { AddressInfo } from 'net';
 import * as path from 'path';
-import { setMessageTaker, setStatusSource, startWatchServer, stopWatchServer, type ThreadStatus, type WebMessage } from '../../src/claude/pty-watch.js';
+import {
+  setMessageTaker, setStatusSource, setTapTaker, startWatchServer, stopWatchServer, type ThreadStatus, type WebMessage, type WebTap,
+} from '../../src/claude/pty-watch.js';
 import { createWebServer, type WebServer } from '../../src/web/server.js';
 import { CHROME, openChrome, type Page } from '../helpers/chrome.js';
 import { BOT, makeFixture, reply, tool, user, type Fixture } from './fixture.js';
@@ -34,23 +36,28 @@ const threads = Array.from({ length: THREADS }, (_, t) => ({
 describe.skipIf(!CHROME)('the web app in a browser', () => {
   let fixture: Fixture;
   let web: WebServer;
+  let startWeb: (build: string, port?: number) => Promise<void>;
   let page: Page;
   const sent: WebMessage[] = [];
   const status: ThreadStatus[] = [];
+  const taps: WebTap[] = [];
 
   beforeAll(async () => {
     fixture = makeFixture([...threads, { id: 90, title: 'Lost and found', records: [user('where is it')], deleted: true }]);
     const appDir = path.join(fixture.dir, 'app');
     execFileSync(process.execPath, ['scripts/build-web.mjs', appDir]);
-    setStatusSource({ botId: BOT, read: () => ({ threads: [...status], unjudged: 0 }), judge: async () => true });
+    setStatusSource({ botId: BOT, read: () => ({ threads: [...status], unjudged: 0 }), judge: async () => true, details: () => ({ tasks: 1 }) });
     setMessageTaker(async (message) => {
       if (message.text === 'refuse this') throw new Error('Not now, thanks.');
       sent.push(message);
       return { as: 'prompt', handled: new Promise(() => {}) };
     });
     await startWatchServer('kitchen_bot', path.join(fixture.dir, 'watch'));
-    web = createWebServer({ appDir, token: TOKEN, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch') });
-    await new Promise<void>((resolve) => web.server.listen(0, '127.0.0.1', resolve));
+    startWeb = async (build, port = 0) => {
+      web = createWebServer({ appDir, token: TOKEN, build, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch') });
+      await new Promise<void>((resolve) => web.server.listen(port, '127.0.0.1', resolve));
+    };
+    await startWeb('build-1');
     page = await openChrome(`http://localhost:${(web.server.address() as AddressInfo).port}/#${TOKEN}`);
     await page.until(`document.querySelectorAll('.row').length === 15 && document.querySelector('.item')`);
   }, 60_000);
@@ -60,6 +67,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     stopWatchServer();
     setStatusSource(null);
     setMessageTaker(null);
+    setTapTaker(null);
     fixture?.remove();
   }, 30_000);
 
@@ -229,6 +237,58 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     await page.evaluate('(() => { const box = document.getElementById("message"); box.select(); document.execCommand("delete"); })()');
   }, 20_000);
 
+  it('shows what Claude asks with its buttons, and answers with a click or a key', async () => {
+    const buttons = () => page.evaluate<string[]>('[...document.querySelectorAll("#questions button")].map((b) => b.firstChild.textContent)');
+    const shown = 'document.getElementById("questions").hidden === false';
+    let says: string | undefined;
+    setTapTaker(async (tap) => {
+      taps.push(tap);
+      if (tap.data === 'q:a:1') status.length = 0;
+      return { text: says, handled: Promise.resolve() };
+    });
+    status.push({
+      key: '5:1', state: 'waiting', detail: 'question',
+      questions: [{ id: 7, text: 'Pick a fruit', rows: [[{ text: 'Apple', data: 'q:a:0' }, { text: 'Pear', data: 'q:a:1' }], [{ text: 'Cancel', data: 'q:a:x' }]] }],
+    });
+    await page.until(shown);
+    expect(await buttons()).toEqual(['Apple', 'Pear', 'Cancel']);
+    expect(await page.evaluate('document.querySelector("#questions kbd").textContent')).toBe('Ctrl Alt 1');
+    expect(await page.evaluate(TO_END)).toBeLessThan(2);
+    // The box stays yours to type in.
+    await page.type('own answer');
+    expect(await page.evaluate('document.getElementById("message").value')).toBe('own answer');
+
+    says = 'Not that one';
+    await page.evaluate('document.querySelector("#questions button").click()');
+    await page.until('document.querySelector("#questions .said").textContent === "Not that one"');
+    expect(await page.evaluate('document.querySelector("#questions .pressed").textContent')).toContain('Apple');
+    await page.until('!document.querySelector("#questions button:disabled")', 10_000);
+    says = undefined;
+    await page.press('2', ['ctrl', 'alt'], 'Digit2');
+    await page.until('document.getElementById("questions").hidden');
+    expect(taps).toEqual([{ key: '5:1', message: 7, data: 'q:a:0' }, { key: '5:1', message: 7, data: 'q:a:1' }]);
+    expect(await page.evaluate('document.activeElement.id')).toBe('message');
+
+    // What can only be answered in Telegram is said to be there.
+    status.push({ key: '5:1', state: 'waiting', detail: 'poll' });
+    await page.until(`${shown} && document.getElementById("questions").textContent.includes("in Telegram: poll")`);
+    status.length = 0;
+    await page.until('document.getElementById("questions").hidden');
+    await page.evaluate('(() => { const box = document.getElementById("message"); box.select(); document.execCommand("delete"); })()');
+  }, 30_000);
+
+  it('says what the thread runs on and how full it is, as it goes', async () => {
+    const bar = () => page.evaluate<string[]>('[...document.querySelectorAll("#status > :not([hidden])")].map((e) => e.textContent)');
+    fixture.append(1, { type: 'assistant', uuid: 'usage-1', effort: 'high', message: {
+      role: 'assistant', model: 'claude-opus-5-6', content: [{ type: 'thinking', thinking: '…' }],
+      usage: { input_tokens: 1000, cache_read_input_tokens: 340_000, output_tokens: 1000 },
+    } });
+    await page.until('document.querySelector("#status .model").textContent === "opus-5-6"');
+    expect(await bar()).toEqual(['opus-5-6', 'high effort', '34% context, 342k of 1.0M', '1 task']);
+    expect(await page.evaluate('document.querySelector("#status .gauge i").style.width')).toBe('34%');
+    expect(await page.evaluate('document.querySelector("#status .context").dataset.health')).toBe('high');
+  });
+
   it('follows the thread as it grows fast, and stops only when you scroll up', async () => {
     for (let i = 0; i < 15; i++) {
       fixture.append(1, reply(`Part ${i}\n\n${paragraph.repeat(i % 4 + 1)}`));
@@ -304,12 +364,27 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     await page.send('Network.setBlockedURLs', { urls: ['*/api/*'] });
     await page.send('Page.reload');
     await page.until('document.getElementById("title")?.textContent === "Thread 5" && document.querySelectorAll(".scroller:not(.away) .item").length > 10');
-    await page.until('!document.getElementById("offline").hidden');
+    await page.until('!document.getElementById("offline").hidden', 15_000);
     await page.send('Network.setBlockedURLs', { urls: [] });
     page.errors.length = 0;
     await page.until('document.getElementById("offline").hidden', 15_000);
     expect(page.errors.filter((error) => !error.includes('ERR_BLOCKED_BY_CLIENT'))).toEqual([]);
   }, 30_000);
+
+  it('loads itself again when the server is of a new build, with what you were typing', async () => {
+    const { port } = web.server.address() as AddressInfo;
+    await page.evaluate('window.before = true');
+    await page.type('half a sent');
+    await web.close();
+    await startWeb('build-2', port);
+    await page.until('window.before === undefined && document.querySelector(".item") !== null', 30_000);
+    expect(await page.evaluate('document.getElementById("message").value')).toBe('half a sent');
+    // Only the once.
+    await page.evaluate('window.before = true');
+    await settle(1500);
+    expect(await page.evaluate('window.before')).toBe(true);
+    page.errors.length = 0;
+  }, 45_000);
 
   it('keeps the key from its link, and gets nothing from the server without the right one', async () => {
     const kept = () => page.evaluate<string>('localStorage.getItem("telecoder:token")');

@@ -3,7 +3,9 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as net from 'net';
 import * as path from 'path';
-import { setMessageTaker, setStatusSource, startWatchServer, stopWatchServer, type ThreadStatus, type WebMessage } from '../../src/claude/pty-watch.js';
+import {
+  NotNowError, setMessageTaker, setStatusSource, setTapTaker, startWatchServer, stopWatchServer, type ThreadStatus, type WebMessage, type WebTap,
+} from '../../src/claude/pty-watch.js';
 import { createWebServer, isLocalHost, TAIL_ITEMS, type WebServer } from '../../src/web/server.js';
 import type { ItemsMessage, ThreadsMessage } from '../../src/web/protocol.js';
 import { TOKEN_FILE_NAME, webToken } from '../../src/web/token.js';
@@ -23,7 +25,7 @@ beforeEach(async () => {
   fixture = makeFixture(threads);
   socketPath = path.join(fixture.dir, 'web.sock');
   web = createWebServer({
-    appDir: path.join(fixture.dir, 'app'), token: TOKEN, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch'), botNames: () => new Map([[BOT, 'Kitchen']]), settleMs: 0,
+    appDir: path.join(fixture.dir, 'app'), token: TOKEN, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch'), botNames: () => new Map([[BOT, 'Kitchen']]), settleMs: 0, build: 'build-1',
   });
   await new Promise<void>((resolve) => web.server.listen(socketPath, resolve));
 });
@@ -32,6 +34,7 @@ afterEach(async () => {
   stopWatchServer();
   setStatusSource(null);
   setMessageTaker(null);
+  setTapTaker(null);
   fixture.remove();
 });
 
@@ -249,6 +252,64 @@ describe('the web server', () => {
     expect((await send({ ...message, text: '\u0001'.repeat(40_000) })).status).toBe(200);
     expect((await send({ ...message, key: `${BOT}/5:404` })).status).toBe(404);
     expect((await request('/api/send', { method: 'POST', body: message, headers: { authorization: '' } })).status).toBe(401);
+    app.close();
+  });
+
+  it('says first which build it is', async () => {
+    const app = await listen('client-one');
+    expect(await app.next('hello')).toEqual({ build: 'build-1' });
+    app.close();
+  });
+
+  it('shows what a bot asks, and hands it the button you press', async () => {
+    const question = { id: 9, text: 'Pick <one>', plan: '- step', rows: [[{ text: 'Pear', data: 'q:ab:0' }]] };
+    let asks: ThreadStatus[] = [{ key: '5:2', state: 'waiting', questions: [question] }];
+    setStatusSource({ botId: BOT, read: () => ({ threads: asks, unjudged: 0 }), judge: async () => true });
+    await startWatchServer('kitchen_bot', path.join(fixture.dir, 'watch'));
+    const app = await listen('client-one');
+    const of = (data: ThreadsMessage) => (data.changed ?? data.all)!.find((thread) => thread.key === key(2));
+    const told = await app.next('threads', (data: ThreadsMessage) => !!of(data)?.questions) as ThreadsMessage;
+    expect(of(told)!.questions).toEqual([{
+      id: 9, rows: question.rows, html: '<div class="plan item"><ul><li>step</li></ul></div><div class="plain">Pick &lt;one&gt;</div>',
+    }]);
+
+    const tap = (body: object = {}) => request('/api/tap', { method: 'POST', body: { key: key(2), question: 9, data: 'q:ab:0', ...body } });
+    expect((await tap()).status).toBe(503); // the bot is starting
+    const taken: WebTap[] = [];
+    setTapTaker(async (got) => {
+      if (got.data === 'late') throw new Error('This question is closed.');
+      if (got.data === 'closing') throw new NotNowError('The bot is restarting.');
+      taken.push(got);
+      asks = [];
+      return { text: 'Noted', handled: Promise.resolve() };
+    });
+    expect(JSON.parse((await tap()).text)).toEqual({ text: 'Noted' });
+    expect(taken).toEqual([{ key: '5:2', message: 9, data: 'q:ab:0' }]);
+    await app.next('threads', (data: ThreadsMessage) => !!data.changed?.some((thread) => thread.key === key(2) && !thread.questions));
+    const late = await tap({ data: 'late' });
+    expect([late.status, late.text]).toEqual([409, 'This question is closed.']);
+    expect((await tap({ data: 'closing' })).status).toBe(503);
+    expect((await tap({ question: 'x' })).status).toBe(400);
+    expect((await request('/api/tap', { method: 'POST', body: {}, headers: { authorization: '' } })).status).toBe(401);
+    app.close();
+  });
+
+  it('gets more of the threads that are open, and only of those', async () => {
+    const asked: string[] = [];
+    setStatusSource({
+      botId: BOT, read: () => ({ threads: [], unjudged: 0 }), judge: async () => true,
+      details: (of) => { asked.push(of); return { effort: 'max', tasks: 2 }; },
+    });
+    const app = await listen('client-one');
+    await post('/api/open', { key: key(2), client: 'client-one' });
+    // The bot comes up after the thread was opened.
+    await startWatchServer('kitchen_bot', path.join(fixture.dir, 'watch'));
+    const has = (id: number) => (data: ThreadsMessage) => !!data.changed?.some((thread) => thread.key === key(id) && thread.details?.effort === 'max');
+    await app.next('threads', has(2));
+    expect(new Set(asked)).toEqual(new Set(['5:2']));
+    await post('/api/open', { key: key(1), client: 'client-one' });
+    const moved = await app.next('threads', has(1)) as ThreadsMessage;
+    expect(moved.changed!.find((thread) => thread.key === key(2))?.details).toBeUndefined();
     app.close();
   });
 

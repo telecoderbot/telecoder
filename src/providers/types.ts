@@ -25,6 +25,13 @@ export interface AgentUsage {
 }
 
 /**
+ * The context window the bot reckons with. It runs claude with the user's
+ * 1m-context entitlement (the banner reads "Opus 4.8 (1M context) · Claude
+ * Max"), and the session log doesn't say how large the window is.
+ */
+export const CONTEXT_WINDOW = 1_000_000;
+
+/**
  * Tokens the context holds: the whole prompt of the last call — uncached,
  * cache-read and cache-written alike — plus the reply it produced.
  */

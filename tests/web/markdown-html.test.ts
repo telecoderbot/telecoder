@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { markdownToHtml, plainToHtml } from '../../src/web/markdown-html.js';
+import { entitiesToHtml, markdownToHtml, plainToHtml } from '../../src/web/markdown-html.js';
 
 describe('markdownToHtml', () => {
   it('shows HTML as text, wherever it is', () => {
@@ -24,5 +24,19 @@ describe('markdownToHtml', () => {
       '<div class="table"><table><tr><th>a</th><th class="right">b</th></tr><tr><td>1</td><td class="right">2</td></tr></table></div>');
     expect(markdownToHtml('```ts\nx < 1\n```')).toBe('<pre><code>x &lt; 1</code></pre>');
     expect(markdownToHtml('# Title')).toBe('<h3>Title</h3>');
+  });
+});
+
+describe('entitiesToHtml', () => {
+  it('draws what Telegram has formatted, one inside another, and the rest as text', () => {
+    expect(entitiesToHtml('Run rm <x> now?', [
+      { type: 'code', offset: 4, length: 6 }, { type: 'bold', offset: 0, length: 10 }, { type: 'italic', offset: 11, length: 3 },
+    ])).toBe('<div class="plain"><strong>Run <code>rm &lt;x&gt;</code></strong> <em>now</em>?</div>');
+    expect(entitiesToHtml('a <b>')).toBe('<div class="plain">a &lt;b&gt;</div>');
+  });
+
+  it('links only to where a link may go', () => {
+    expect(entitiesToHtml('here', [{ type: 'text_link', offset: 0, length: 4, url: 'https://a.example/' }])).toContain('<a href="https://a.example/"');
+    expect(entitiesToHtml('here', [{ type: 'text_link', offset: 0, length: 4, url: 'javascript:alert(1)' }])).not.toContain('<a');
   });
 });

@@ -9,10 +9,29 @@
  */
 
 import { sessionHistory } from '../claude/session-history.js';
-import type { ThreadStatus } from '../claude/pty-watch.js';
+import { hasPendingForm } from '../claude/ask-user-form.js';
+import { isQuestionPending } from '../claude/ask-user.js';
+import type { ThreadDetails, ThreadStatus } from '../claude/pty-watch.js';
+import { hasPendingSecret } from '../claude/secret-request.js';
 import { judgeThreadsCached, keptVerdict, type JudgeItem } from '../claude/thread-judge-haiku.js';
+import { getPtyProvider } from '../providers/claude-provider.js';
+import { getActiveProviderName, getEffort, getModel } from '../providers/provider-router.js';
+import { questionMessagesOf, type QuestionMessage } from '../telegram/question-messages.js';
+import { taskTracker } from '../telegram/task-tracker.js';
 import { isThreadForgotten } from './deleted-threads.js';
+import { getBgProcesses } from './handlers/command/tasks.js';
 import { MAX_JUDGED, threadState } from './handlers/command/threads.js';
+
+/** Whether somebody still waits for an answer from this button. */
+function isAwaited(sessionKey: string, data: string): boolean {
+  const [kind, id = ''] = data.split(':');
+  return kind === 'q' ? isQuestionPending(id) : kind === 'qf' ? hasPendingForm(id) : hasPendingSecret(sessionKey);
+}
+
+/** The questions of a session that can be answered with a button now. */
+export function openQuestions(sessionKey: string): QuestionMessage[] {
+  return questionMessagesOf(sessionKey).filter((question) => isAwaited(sessionKey, question.rows[0]![0]!.data));
+}
 
 function survey(): { threads: ThreadStatus[]; unjudged: JudgeItem[] } {
   const threads: ThreadStatus[] = [];
@@ -21,7 +40,9 @@ function survey(): { threads: ThreadStatus[]; unjudged: JudgeItem[] } {
     if (isThreadForgotten(key)) continue;
     const { state, detail, since } = threadState(key);
     if (state === 'waiting' || state === 'working') {
-      threads.push({ key, state, ...(detail ? { detail } : {}), ...(since ? { since } : {}) });
+      const questions = state === 'waiting'
+        ? openQuestions(key).map(({ messageId, text, entities, rows, plan }) => ({ id: messageId, text, entities, rows, plan })) : [];
+      threads.push({ key, state, ...(detail ? { detail } : {}), ...(since ? { since } : {}), ...(questions.length > 0 ? { questions } : {}) });
     } else if (entry.lastAssistantPreview) {
       finished.push({
         sessionKey: key,
@@ -49,4 +70,24 @@ export function webStatus(): { threads: ThreadStatus[]; unjudged: number } {
 export async function judgeForWeb(): Promise<boolean> {
   const { unjudged } = survey();
   return unjudged.length === 0 || !(await judgeThreadsCached(unjudged)).failed;
+}
+
+/**
+ * What the footer in Telegram says about a thread and its log doesn't: what the
+ * user picked for it, and what runs in the background. The rest the web app
+ * reads from the log.
+ */
+export function threadDetails(key: string): ThreadDetails {
+  const running = taskTracker.getTasks(key);
+  const monitors = running.filter((task) => task.taskType === 'monitor_mcp').length;
+  const pid = getPtyProvider().getSessionPid(key);
+  const details: ThreadDetails = {
+    effort: getEffort(key),
+    model: getModel(key),
+    ccr: getActiveProviderName(key) === 'ccr' || undefined,
+    tasks: running.length - monitors || undefined,
+    monitors: monitors || undefined,
+    shells: (pid !== undefined && getBgProcesses(pid).length) || undefined,
+  };
+  return JSON.parse(JSON.stringify(details)) as ThreadDetails;
 }

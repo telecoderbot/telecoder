@@ -18,6 +18,8 @@
 <link rel="modulepreload" href="/app/overlay.js">
 <link rel="modulepreload" href="/app/composer.js">
 <link rel="modulepreload" href="/app/pending.js">
+<link rel="modulepreload" href="/app/questions.js">
+<link rel="modulepreload" href="/app/status-bar.js">
 <link rel="modulepreload" href="/app/keys.js">
 <link rel="modulepreload" href="/app/actions.js">
 <script type="module" src="/app/main.js"></script>
@@ -51,10 +53,12 @@
   <div id="pane">
     <button type="button" id="to-end" data-action="scroll_bottom" aria-label="Go to the end of the thread" hidden>↓</button>
   </div>
+  <div id="questions" role="region" aria-label="Claude asks" hidden></div>
   <div id="composer">
     <textarea id="message" rows="1" aria-label="Message" placeholder="Message Claude" autocomplete="off"></textarea>
     <button type="button" id="send" disabled>Send</button>
   </div>
+  <footer id="status" aria-label="Status of this thread"></footer>
 </main>
 <div id="overlay" hidden></div>
 </body>

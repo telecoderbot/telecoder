@@ -15,10 +15,12 @@ import * as path from 'path';
 import { z } from 'zod';
 import { sessionHistoryDataSchema, type SessionHistoryEntry } from '../claude/session-history.js';
 import { sessionJsonlPath } from '../claude/session-jsonl.js';
+import type { ThreadQuestion } from '../claude/pty-watch.js';
 import { readJsonFile } from '../utils/json-store.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import type { BotStatus } from './bot-status.js';
-import type { ThreadInfo } from './protocol.js';
+import { entitiesToHtml, markdownToHtml } from './markdown-html.js';
+import type { Question, ThreadInfo } from './protocol.js';
 
 /** What of a prompt or a reply goes along to search in. */
 const PREVIEW_CHARS = 400;
@@ -61,6 +63,19 @@ export function displayName(title: Title | undefined, entry: SessionHistoryEntry
   if (name.startsWith(project)) name = name.slice(project.length);
   const rest = name || entry.topic || preview(entry.lastMessagePreview).slice(0, 80) || 'New conversation';
   return `${mark}${rest}`;
+}
+
+/** By the question as the bot has it: the list is made twice a second, and a plan can be long. */
+const drawn = new WeakMap<ThreadQuestion, Question>();
+
+function questionFor(asked: ThreadQuestion): Question {
+  let question = drawn.get(asked);
+  if (!question) {
+    const plan = asked.plan ? `<div class="plan item">${markdownToHtml(asked.plan)}</div>` : '';
+    question = { id: asked.id, html: plan + entitiesToHtml(asked.text, asked.entities), rows: asked.rows };
+    drawn.set(asked, question);
+  }
+  return question;
 }
 
 /** A bot's files, each read again only when it changed. */
@@ -135,6 +150,9 @@ export class ThreadStore {
         const info: ThreadInfo = { ...thread.info, bot, state: now?.state ?? 'idle' };
         if (now?.detail) info.detail = now.detail;
         if (now?.since) info.since = now.since;
+        if (now?.questions) info.questions = now.questions.map(questionFor);
+        const details = thread.info.deleted ? undefined : status?.details[thread.info.key.slice(botId.length + 1)];
+        if (details) info.details = details;
         if (status && !info.deleted && thread.chatId > 0) {
           info.link = `https://t.me/${status.username}${thread.threadId === undefined ? '' : `/${thread.threadId}`}`;
         }

@@ -23,16 +23,21 @@
  *   → {"op":"send","id","key","text"}
  *                              ← {"type":"sent","id","as"} or {"type":"refused","id","message","later"}
  *                              ← {"type":"handled","id"}, once the turn it started is over
+ *   → {"op":"tap","id","key","message","data"}
+ *                              ← {"type":"tapped","id","text"} or {"type":"refused",…}
  *
- * The last three are for `telecoder web`: how each thread is doing, and what the
- * user types there, which goes the way of a message from Telegram
- * (bot/web-messages.ts).
+ * The last four are for `telecoder web`: how each thread is doing, with the
+ * questions it asks, what the user types there, which goes the way of a message
+ * from Telegram (bot/web-messages.ts), and the buttons they press
+ * (bot/web-taps.ts). `status` can name the threads that somebody has open, with
+ * "open":[keys], and gets "details" of those.
  */
 
 import * as fs from 'fs';
 import * as net from 'net';
 import * as path from 'path';
 import type headless from '@xterm/headless';
+import type { MessageEntity } from 'grammy/types';
 import { getStateDir } from '../utils/json-store.js';
 import { screenSnapshot } from './screen-render.js';
 
@@ -46,6 +51,8 @@ const MAX_REQUEST_CHARS = 512 * 1024;
 
 /** How often the threads' status is looked at while somebody follows it. */
 const STATUS_POLL_MS = 500;
+/** How many threads one follower can have open. */
+const MAX_OPEN = 50;
 
 export interface WatchSessionInfo {
   /** The bot's session key: chat id, or chat id and thread id. */
@@ -57,6 +64,30 @@ export interface WatchSessionInfo {
   lastActiveAt: number;
 }
 
+/** Something Claude asks with buttons, as its message in Telegram has it. */
+export interface ThreadQuestion {
+  /** Of that message. */
+  id: number;
+  text: string;
+  entities?: MessageEntity[];
+  rows: { text: string; data: string }[][];
+  /** The plan it asks to approve, in Markdown. */
+  plan?: string;
+}
+
+/** What only the bot knows of a thread that somebody has open. */
+export interface ThreadDetails {
+  /** What the user picked for it, if anything. */
+  effort?: string;
+  model?: string;
+  /** It goes through Claude Code Router, so the model's name is only what that was asked for. */
+  ccr?: true;
+  /** What runs in the background: agents and commands, monitors, and processes of the terminal. */
+  tasks?: number;
+  monitors?: number;
+  shells?: number;
+}
+
 /** How a thread is doing. One that isn't listed is idle, and nobody has looked at whether it is finished. */
 export interface ThreadStatus {
   /** The bot's session key. */
@@ -65,6 +96,7 @@ export interface ThreadStatus {
   detail?: string;
   /** When the wait started. */
   since?: number;
+  questions?: ThreadQuestion[];
 }
 
 export interface StatusSource {
@@ -72,6 +104,7 @@ export interface StatusSource {
   /** `unjudged` counts the finished threads that `judge` would look at. */
   read: () => { threads: ThreadStatus[]; unjudged: number };
   judge: () => Promise<boolean>;
+  details?: (key: string) => ThreadDetails;
 }
 
 /** Something the user typed in the web app. `id` is the app's own, the same when it sends one again. */
@@ -86,6 +119,23 @@ export interface WebMessageTaken {
   as: 'prompt' | 'answer' | 'command';
   handled: Promise<void>;
 }
+
+/** A button pressed in the web app. */
+export interface WebTap {
+  key: string;
+  /** The question's message in Telegram. */
+  message: number;
+  data: string;
+}
+
+export interface WebTapDone {
+  /** What the button says to that. */
+  text?: string;
+  handled: Promise<void>;
+}
+
+/** Turns a press down by throwing what to tell the user. */
+export type WebTapTaker = (tap: WebTap) => Promise<WebTapDone>;
 
 /** Thrown for a message that can go in a moment, when there is a bot again. */
 export class NotNowError extends Error {}
@@ -112,8 +162,9 @@ let socketPath: string | null = null;
 let botName = '';
 let statusSource: StatusSource | null = null;
 let messageTaker: WebMessageTaker | null = null;
-/** Who follows the status, and what each was last told. */
-const statusFollowers = new Map<net.Socket, string>();
+let tapTaker: WebTapTaker | null = null;
+/** Who follows the status, what each was last told, and which threads they have open. */
+const statusFollowers = new Map<net.Socket, { told: string; open: string[] }>();
 let statusTimer: NodeJS.Timeout | null = null;
 
 export function getWatchDir(): string {
@@ -208,6 +259,27 @@ export function setMessageTaker(taker: WebMessageTaker | null): void {
   messageTaker = taker;
 }
 
+/** Who gets the buttons pressed in the web app. */
+export function setTapTaker(taker: WebTapTaker | null): void {
+  tapTaker = taker;
+}
+
+async function takeTap(socket: net.Socket, id: string, tap: WebTap): Promise<void> {
+  if (!tapTaker) {
+    send(socket, { type: 'refused', id, message: 'The bot is starting.', later: true });
+    return;
+  }
+  try {
+    const { text, handled } = await tapTaker(tap);
+    send(socket, { type: 'tapped', id, text });
+    tellStatus();
+    await handled;
+    tellStatus();
+  } catch (err) {
+    send(socket, { type: 'refused', id, message: err instanceof Error ? err.message : 'It went wrong.', later: err instanceof NotNowError });
+  }
+}
+
 async function takeMessage(socket: net.Socket, { id, key, text }: WebMessage): Promise<void> {
   if (!messageTaker) {
     send(socket, { type: 'refused', id, message: 'The bot is starting.', later: true });
@@ -232,17 +304,29 @@ function tellStatus(): void {
     console.debug('[Watch] Could not read the threads\' status:', err instanceof Error ? err.message : err);
     return;
   }
-  const now = JSON.stringify(status);
-  for (const [socket, told] of statusFollowers) {
-    if (told === now) continue;
-    statusFollowers.set(socket, now);
-    send(socket, { type: 'status', bot: botName, botId: statusSource.botId, ...status });
+  const details = new Map<string, ThreadDetails | undefined>();
+  for (const [socket, follower] of statusFollowers) {
+    for (const key of follower.open) if (!details.has(key)) details.set(key, detailsOf(key));
+    const mine = follower.open.length > 0 ? { details: Object.fromEntries(follower.open.map((key) => [key, details.get(key)])) } : {};
+    const now = JSON.stringify({ ...status, ...mine });
+    if (follower.told === now) continue;
+    follower.told = now;
+    send(socket, { type: 'status', bot: botName, botId: statusSource.botId, ...status, ...mine });
+  }
+}
+
+function detailsOf(key: string): ThreadDetails | undefined {
+  try {
+    return statusSource?.details?.(key);
+  } catch (err) {
+    console.debug('[Watch] Could not read what a thread is on:', err instanceof Error ? err.message : err);
+    return undefined;
   }
 }
 
 /** Looked at on a timer, and only while followed: what makes up a status is kept in half a dozen places. */
-function followStatus(socket: net.Socket): void {
-  statusFollowers.set(socket, '');
+function followStatus(socket: net.Socket, open: string[]): void {
+  statusFollowers.set(socket, { told: '', open });
   tellStatus();
   if (statusTimer) return;
   statusTimer = setInterval(tellStatus, STATUS_POLL_MS);
@@ -285,7 +369,7 @@ function onConnection(socket: net.Socket): void {
     while ((newline = buffered.indexOf('\n')) !== -1) {
       const line = buffered.slice(0, newline);
       buffered = buffered.slice(newline + 1);
-      let request: { op?: unknown; key?: unknown; id?: unknown; text?: unknown };
+      let request: { op?: unknown; key?: unknown; id?: unknown; text?: unknown; message?: unknown; data?: unknown; open?: unknown };
       try {
         request = JSON.parse(line);
       } catch {
@@ -298,11 +382,14 @@ function onConnection(socket: net.Socket): void {
         unsubscribe(watcher);
         watcher = subscribe(socket, request.key);
       } else if (request?.op === 'status' && statusSource) {
-        followStatus(socket);
+        followStatus(socket, Array.isArray(request.open) ? request.open.filter((key) => typeof key === 'string').slice(0, MAX_OPEN) : []);
       } else if (request?.op === 'judge' && statusSource) {
         void judge(socket);
       } else if (request?.op === 'send' && typeof request.id === 'string' && typeof request.key === 'string' && typeof request.text === 'string') {
         void takeMessage(socket, { id: request.id, key: request.key, text: request.text });
+      } else if (request?.op === 'tap' && typeof request.id === 'string' && typeof request.key === 'string'
+        && typeof request.message === 'number' && typeof request.data === 'string') {
+        void takeTap(socket, request.id, { key: request.key, message: request.message, data: request.data });
       } else {
         send(socket, { type: 'error', message: 'Unknown request.' });
       }

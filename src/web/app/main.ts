@@ -4,9 +4,11 @@ import type { ShortcutsMessage } from '../protocol.js';
 import { DEFAULT_KEYS, on, run, type ActionName } from './actions.js';
 import { byId, setText } from './dom.js';
 import { Composer } from './composer.js';
-import { bind, isForBox, isTyping, namesOf } from './keys.js';
+import { bind, isForBox, isTyping, namesOf, showKeys } from './keys.js';
 import { Overlay } from './overlay.js';
 import { Store, TOKEN_KEY } from './store.js';
+import { Questions } from './questions.js';
+import { StatusBar, statusLine } from './status-bar.js';
 import { ProjectRail } from './project-rail.js';
 import { moveProject, projectsOf, type Project } from './projects.js';
 import { describeState, wantYou } from './search.js';
@@ -20,11 +22,17 @@ const PROJECT_ORDER = 'telecoder:project-order';
 /** The thread last open in each project. */
 const LAST_THREADS = 'telecoder:last-threads';
 const TIMES_MS = 30_000;
+/** A server that starts again on a new build is back within this. */
+const BACK_WITHIN_MS = 5000;
+/** After a rebuild the page loads anew, once you haven't typed for this long. */
+const QUIET_MS = 3000;
 
 const search = byId<HTMLInputElement>('search');
 const box = byId<HTMLTextAreaElement>('message');
 const telegram = byId<HTMLAnchorElement>('telegram');
 
+let offline: ReturnType<typeof setTimeout> | undefined;
+let typedAt = 0;
 let bindings = bind(DEFAULT_KEYS, []);
 let shortcuts: ShortcutsMessage | undefined;
 let previousKey: string | undefined;
@@ -46,17 +54,29 @@ const store = new Store({
     renderAround();
     if (!list.openKey) openFirst();
   },
-  items: (key) => view.update(key),
+  items: (key) => {
+    view.update(key);
+    renderStatus();
+  },
   pending: (key) => view.updateTail(key),
   shortcuts: (message) => {
     shortcuts = message;
     bindings = bind(DEFAULT_KEYS, message.shortcuts);
+    questions.redraw();
+    renderAround();
     const problem = message.error ?? bindings.problems[0];
     notice('shortcuts-problem', problem && `Shortcuts file: ${problem}`);
   },
-  connection: (state) => notice('offline', state === 'up' ? undefined
-    : state === 'locked' ? 'This browser has no key to the app, or an old one. Open the link that "telecoder web" printed.'
-    : 'Not connected. Is the SSH tunnel up, and "telecoder web" running?'),
+  connection: (state) => {
+    // It tries again every few seconds, and says so each time.
+    if (state === 'down' && offline) return;
+    clearTimeout(offline);
+    offline = undefined;
+    if (state === 'up') notice('offline', undefined);
+    else if (state === 'locked') notice('offline', 'This browser has no key to the app, or an old one. Open the link that "telecoder web" printed.');
+    else offline = setTimeout(() => notice('offline', 'Not connected. Is the SSH tunnel up, and "telecoder web" running?'), BACK_WITHIN_MS);
+  },
+  rebuilt: reloadWhenQuiet,
   bots: ({ silent }) => notice('silent', silent.length === 0 ? undefined
     : `No live status from ${silent.length === 1 ? `@${silent[0]}` : `${silent.length} bots`}: they run an older build. /botrebuild updates them.`),
 });
@@ -72,6 +92,11 @@ const composer = new Composer(box, byId<HTMLButtonElement>('send'), (key, text) 
   // You want to see it, wherever you were reading.
   view.toEnd();
 });
+const questions = new Questions(byId('questions'), (key, question, data) => store.tap(key, question, data), (n) => {
+  const keys = [...bindings.commands].find(([, command]) => command === `answer_${n}`)?.[0];
+  return keys && showKeys(keys);
+});
+const statusBar = new StatusBar(byId('status'));
 const rail = new ProjectRail(byId('projects'), showProject);
 const overlay = new Overlay(() => composer.focus());
 
@@ -79,6 +104,20 @@ function notice(id: string, text: string | undefined): void {
   const element = byId(id);
   setText(element, text ?? '');
   element.hidden = !text;
+}
+
+/** The page is of an older build than the server. What you typed stays; a message that isn't sent yet wouldn't. */
+function reloadWhenQuiet(): void {
+  const waiting = setInterval(() => {
+    if (store.pending.sending || overlay.isOpen || Date.now() - typedAt < QUIET_MS) return;
+    clearInterval(waiting);
+    location.reload();
+  }, 500);
+}
+
+function renderStatus(): void {
+  const key = list.openKey;
+  statusBar.show(statusLine(key ? store.threads.get(key) : undefined, key ? store.conversation(key)?.usage : undefined));
 }
 
 function open(key: string): void {
@@ -125,6 +164,8 @@ function renderAround(): void {
     composer.show(thread.key, thread.deleted ? 'This thread was deleted in Telegram' : undefined);
     view.updateTail(thread.key);
   }
+  questions.show(thread);
+  renderStatus();
   projects = projectsOf(list.listed(), projectOrder);
   rail.render(projects, list.project);
   const project = projects.find((other) => other.path === list.project);
@@ -208,6 +249,7 @@ for (let i = 1; i <= 9; i++) {
     const thread = list.shown[i - 1];
     if (thread) open(thread.key);
   });
+  on(`answer_${i}` as ActionName, () => questions.press(i));
   on(`project_${i}` as ActionName, () => {
     const project = projects[i - 1];
     if (project) showProject(project.path);
@@ -263,6 +305,7 @@ function searchKey(event: KeyboardEvent): boolean {
 
 // Ahead of everything else in the page, so a key does one thing.
 window.addEventListener('keydown', (event) => {
+  typedAt = Date.now();
   if (event.isComposing) return;
   const inField = event.target instanceof HTMLInputElement;
   const inBox = event.target === box;

@@ -65,7 +65,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
     load: () => import('./commands/watch.js'),
   },
   web: {
-    summary: 'Show the threads of all your bots in a browser, and send messages',
+    summary: 'Show the threads of all your bots in a browser, and answer them',
     load: () => import('./commands/web.js'),
   },
   help: {

@@ -34,6 +34,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { InputFile, type Context } from 'grammy';
 import type { TuiModal } from './tui-modal.js';
+import { noteQuestionPlan } from '../telegram/question-messages.js';
 import { sendMarkdown } from '../telegram/send.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { sanitizeError, sanitizePath } from '../utils/sanitize.js';
@@ -204,6 +205,8 @@ export async function showPlan(
 ): Promise<string | undefined> {
   const file = planFileOn(screenText);
   const plan = file ? await readPlan(file, cwd) : null;
+  // The web app shows it with the question itself, every time that is asked.
+  noteQuestionPlan(sessionKey, plan);
   const digest = digestOf(plan);
   if (digest === shown) return shown;
 

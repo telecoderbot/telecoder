@@ -1,6 +1,7 @@
 // What is typed in the web app reaches Claude as if it had been typed in the thread:
 // it shows up there, starts a turn whose reply comes in Telegram, and answers an open
-// question. The scenario talks to the bot's socket, as `telecoder web` does.
+// question. So does a button pressed in the app. The scenario talks to the bot's socket, as
+// `telecoder web` does.
 import { randomBytes, randomUUID } from 'node:crypto';
 import net from 'node:net';
 import { homedir } from 'node:os';
@@ -53,5 +54,27 @@ export default {
     const answer = await type('Mango');
     if (answer.as !== 'answer') throw new Error(`An answer was taken as ${JSON.stringify(answer)}`);
     await user.waitFor((m) => /FRUIT=\W*Mango/i.test(m.text), { after: question.id, what: 'Claude repeating the typed answer' });
+
+    // The same question once more, answered with its button as the app shows it.
+    const again = await type('Call the telecoder_ask_user tool again with the same question and options. When it returns, reply with only FRUIT=<my answer>.');
+    if (again.as !== 'prompt') throw new Error(`The second request was taken as ${JSON.stringify(again)}`);
+    const second = await user.waitForButton(/Pear/, { after: question.id, what: 'the second question' });
+    const status = ask({ op: 'status', open: [sessions[0].key] });
+    let shown;
+    let details;
+    while (!shown) {
+      const { threads, details: more } = await status.next();
+      shown = threads.find((thread) => thread.key === sessions[0].key)?.questions?.[0];
+      details = more?.[sessions[0].key];
+    }
+    status.close();
+    if (!details) throw new Error(`No details of the open thread`);
+    const button = shown.rows.flat().find(({ text }) => text.endsWith('Pear'));
+    const tap = ask({ op: 'tap', id: randomUUID(), key: sessions[0].key, message: shown.id, data: button.data });
+    const tapped = await tap.next();
+    tap.close();
+    if (tapped.type !== 'tapped') throw new Error(`The bot said ${JSON.stringify(tapped)} to the button`);
+    await user.waitFor((m) => /FRUIT=\W*Pear/i.test(m.text), { after: second.id, what: 'Claude repeating the answer of the button' });
+    await user.waitFor((m) => m.id === second.id && m.text.includes('Answered: Pear'), { after: second.id - 1, what: 'the question closing in Telegram' });
   },
 };

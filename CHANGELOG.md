@@ -60,7 +60,10 @@ reasoning — the commit bodies are the long form, this is the index.
   browser: your projects, the threads in each, and whether a thread waits on
   you, asked you something, is working, or is finished or unfinished. It has a search
   that finds deleted threads too, and the conversations themselves. You can send
-  messages from it, which the bot treats like ones from Telegram and posts there too.
+  messages from it, which the bot treats like ones from Telegram and posts there too, and
+  answer questions, forms, permission prompts and plans with their buttons. A status bar has the
+  model, the effort and how full the context is, also while Claude works. After a rebuild it
+  starts again by itself.
   It's made to be fast and for the keyboard, with shortcuts you can change. It only runs when you start it, on a socket only your
   user can open, which you reach over SSH. The link it prints holds a key, so nothing
   else on your computer reads along through the tunnel.

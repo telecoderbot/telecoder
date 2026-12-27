@@ -34,7 +34,7 @@ import {
   resolveVerbosityFlags,
   type VerbosityLevel,
 } from '../../../utils/verbosity.js';
-import { contextHealthColor, fmtTokens, getProgressBar } from '../../../utils/format.js';
+import { contextHealthColor, fmtTokens, getProgressBar, shortenModelName } from '../../../utils/format.js';
 import { getSessionKeyFromCtx, type SettingsScope } from '../../../utils/session-key.js';
 import {
   PERMISSION_MODES,
@@ -189,14 +189,6 @@ export async function handleEffortCallback(ctx: Context): Promise<void> {
 // the current state right above the compose box without scrolling. On by
 // default (STATUS_LINE_DEFAULT); /footer turns it off per chat. It
 // follows the reply, which already rang the phone, so it's sent silently.
-
-function shortenModelName(model: string): string {
-  // Strip "vendor/" prefix (OpenRouter / CCR style: "anthropic/claude-4-sonnet-...")
-  const slashIdx = model.lastIndexOf('/');
-  const stripped = slashIdx >= 0 ? model.substring(slashIdx + 1) : model;
-  // claude-opus-4-8 → opus-4-8; trim trailing -YYYYMMDD release tags.
-  return stripped.replace(/^claude-/, '').replace(/-\d{8}$/, '');
-}
 
 // The last few prompts rather than only the latest: a turn often starts from
 // an "ok" or a "yeah", which says nothing without the prompts before it.
