@@ -1,15 +1,18 @@
 // /loop without an interval is Claude Code's own self-paced /loop: the first
 // run is a turn, Claude schedules its own wake-up, and the wake-up's run comes
 // to the chat by itself, headed ⏰. Once Claude stops the loop, nothing more.
+import { isStatusLine } from '../lib/user.mjs';
+
 export default {
   async run({ user }) {
     const sent = await user.send(
       '/loop Reply with only TICK followed by the number of this run (TICK1, then TICK2). ' +
       'Wake up again after 60 seconds. After TICK2, stop the loop.',
     );
-    await user.waitFor((m) => /\bTICK1\b/.test(m.text), { after: sent.id, what: 'the first run (TICK1)', timeout: 120_000 });
-    const woke = await user.waitFor((m) => /\bTICK2\b/.test(m.text),
-      { after: sent.id, what: 'the wake-up run (TICK2)', timeout: 240_000 });
+    const first = await user.waitFor((m) => /\bTICK1\b/.test(m.text), { after: sent.id, what: 'the first run (TICK1)', timeout: 120_000 });
+    // The first run's reply can say that TICK2 is next, and so can the line under it.
+    const woke = await user.waitFor((m) => /\bTICK2\b/.test(m.text) && !isStatusLine(m),
+      { after: first.id, what: 'the wake-up run (TICK2)', timeout: 240_000 });
     if (!/⏰/.test(woke.text) || !/resuming \/loop wakeup/i.test(woke.text)) {
       throw new Error(`The wake-up's reply isn't headed ⏰: ${woke.text}`);
     }
