@@ -48,8 +48,7 @@ open there.
 - A ring around the icon means Claude is working there.
 - *All* at the top lists the threads of every project together.
 
-Projects are in order of their names. Alt+Shift+↑ and Alt+Shift+↓ move the one you're in, and
-your browser remembers the order.
+The project with the latest activity is on top. Claude stopping to ask you something counts too.
 
 ## Threads and their status
 
@@ -63,8 +62,8 @@ Next to the projects are the threads of the one you're in, each with how it's do
 | Unfinished | Its turn is over, with loose ends |
 | Finished | Its turn is over, and the work looks done |
 
-Threads that wait on you are on top, the longest wait first. The rest follow by when they were
-last used.
+Threads that wait on you are on top, the longest wait first. The rest follow by their latest
+activity: a message of yours or a reply.
 
 *Asked you something*, *Unfinished* and *Finished* are Haiku's guess from the end of the
 conversation, as in [`/threads`](threads-and-branches.md), so it can be wrong. While the app

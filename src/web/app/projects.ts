@@ -4,6 +4,7 @@
  */
 
 import type { ThreadInfo } from '../protocol.js';
+import { lastActive } from './search.js';
 
 export interface Project {
   /** Its directory, which is what tells it from another. */
@@ -17,6 +18,8 @@ export interface Project {
   needsYou: number;
   stopped: boolean;
   working: boolean;
+  /** When something last happened in one of its threads. */
+  active: number;
 }
 
 const parts = (path: string) => path.split('/').filter(Boolean);
@@ -61,18 +64,20 @@ export function colourProjects(paths: string[]): Map<string, number> {
   return hues;
 }
 
-/** The projects of these threads: in the order given, then the others by name. */
-export function projectsOf(threads: Iterable<ThreadInfo>, order: string[] = []): Project[] {
+/** The projects of these threads, the one with the latest activity first. */
+export function projectsOf(threads: Iterable<ThreadInfo>): Project[] {
   const projects = new Map<string, Project>();
   for (const thread of threads) {
     let project = projects.get(thread.projectPath);
     if (!project) {
-      project = { path: thread.projectPath, name: '', short: '', hue: 0, needsYou: 0, stopped: false, working: false };
+      project = { path: thread.projectPath, name: '', short: '', hue: 0, needsYou: 0, stopped: false, working: false, active: 0 };
       projects.set(thread.projectPath, project);
     }
     if (thread.state === 'waiting' || thread.state === 'asks') project.needsYou++;
     if (thread.state === 'waiting') project.stopped = true;
     if (thread.state === 'working') project.working = true;
+    // Looking something up in a deleted thread doesn't bring its project up.
+    if (!thread.deleted) project.active = Math.max(project.active, lastActive(thread));
   }
   const names = nameProjects([...projects.keys()]);
   const hues = colourProjects([...projects.keys()]);
@@ -81,19 +86,5 @@ export function projectsOf(threads: Iterable<ThreadInfo>, order: string[] = []):
     project.short = abbreviate(project.name);
     project.hue = hues.get(project.path)!;
   }
-  const place = (project: Project) => { const at = order.indexOf(project.path); return at === -1 ? Infinity : at; };
-  return [...projects.values()].sort((a, b) => {
-    const [x, y] = [place(a), place(b)];
-    return x === y ? a.name.localeCompare(b.name) || a.path.localeCompare(b.path) : x - y;
-  });
-}
-
-/** The order with one project moved a place up or down. */
-export function moveProject(projects: Project[], path: string, by: 1 | -1): string[] {
-  const order = projects.map((project) => project.path);
-  const at = order.indexOf(path);
-  const to = at + by;
-  if (at === -1 || to < 0 || to >= order.length) return order;
-  [order[at], order[to]] = [order[to]!, order[at]!];
-  return order;
+  return [...projects.values()].sort((a, b) => b.active - a.active || a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
 }

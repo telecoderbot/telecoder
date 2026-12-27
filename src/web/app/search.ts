@@ -22,7 +22,12 @@ export function searchThreads(threads: ThreadInfo[], query: string): ThreadInfo[
     .map(({ thread }) => thread);
 }
 
-/** The list as it stands: threads that wait on you first, the longest wait on top, then the last used. */
+/** When something last happened in a thread. Claude stopping for you counts. */
+export function lastActive({ state, since, lastActivity }: Pick<ThreadInfo, 'state' | 'since' | 'lastActivity'>): number {
+  return state === 'waiting' ? Math.max(since ?? 0, lastActivity) : lastActivity;
+}
+
+/** The list as it stands: threads that wait on you first, the longest wait on top, then the latest activity. */
 export function orderThreads(threads: ThreadInfo[]): ThreadInfo[] {
   return [...threads].sort((a, b) => {
     const waiting = Number(b.state === 'waiting') - Number(a.state === 'waiting');

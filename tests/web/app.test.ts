@@ -3,7 +3,7 @@ import { ACTION_NAMES, DEFAULT_KEYS } from '../../src/web/app/actions.js';
 import { applyItems, prependItems } from '../../src/web/app/conversation.js';
 import { bind, isForBox, isTyping, namesOf, normalizeKeys, showKeys } from '../../src/web/app/keys.js';
 import { describePending, Pending } from '../../src/web/app/pending.js';
-import { abbreviate, colourProjects, moveProject, nameProjects, projectsOf } from '../../src/web/app/projects.js';
+import { abbreviate, colourProjects, nameProjects, projectsOf } from '../../src/web/app/projects.js';
 import { describeState, orderThreads, searchThreads, wantYou } from '../../src/web/app/search.js';
 import type { Item, ItemsMessage, ThreadInfo } from '../../src/web/protocol.js';
 
@@ -117,12 +117,14 @@ describe('projects', () => {
     expect(shop).toMatchObject({ name: 'shop', needsYou: 2, stopped: true, working: false });
   });
 
-  it('keep the order you put them in, with new ones after', () => {
-    const threads = ['/a', '/b', '/c'].map((projectPath) => thread(projectPath, { projectPath }));
-    const order = moveProject(projectsOf(threads), '/c', -1);
-    expect(order).toEqual(['/a', '/c', '/b']);
-    expect(moveProject(projectsOf(threads), '/a', -1)).toEqual(['/a', '/b', '/c']);
-    expect(projectsOf([...threads, thread('n', { projectPath: '/aa' })], order).map((project) => project.path)).toEqual(['/a', '/c', '/b', '/aa']);
+  it('go by their latest activity, a question from Claude included, and then by name', () => {
+    const paths = (...threads: ThreadInfo[]) => projectsOf(threads).map((project) => project.path);
+    const threads = [
+      thread('a', { projectPath: '/a', lastActivity: 5 }), thread('b1', { projectPath: '/b', lastActivity: 1 }), thread('b2', { projectPath: '/b', lastActivity: 9 }),
+      thread('c', { projectPath: '/c', lastActivity: 5 }), thread('d', { projectPath: '/d', lastActivity: 20, deleted: true }),
+    ];
+    expect(paths(...threads)).toEqual(['/b', '/a', '/c', '/d']);
+    expect(paths(...threads, thread('c2', { projectPath: '/c', lastActivity: 2, state: 'waiting', since: 10 }))).toEqual(['/c', '/b', '/a', '/d']);
   });
 });
 
@@ -138,7 +140,7 @@ describe('threads in the list', () => {
     expect(searchThreads(threads, 'nothing')).toEqual([]);
   });
 
-  it('puts the threads that wait on top, the longest wait first', () => {
+  it('puts the threads that wait on top, the longest wait first, and then the latest activity', () => {
     expect(names(orderThreads([
       thread('old', { lastActivity: 1 }), thread('new', { lastActivity: 9 }),
       thread('w2', { state: 'waiting', since: 5 }), thread('w1', { state: 'waiting', since: 3 }),
@@ -147,9 +149,9 @@ describe('threads in the list', () => {
 
   it('knows which want something from you, the ones that are stuck without it first', () => {
     expect(names(wantYou([
-      thread('asked', { state: 'asks', lastActivity: 9 }), thread('stuck', { state: 'waiting' }), thread('done', { state: 'done' }),
+      thread('asked', { state: 'asks', lastActivity: 9 }), thread('stuck', { state: 'waiting', since: 5 }), thread('stuck longest', { state: 'waiting', since: 3 }), thread('done', { state: 'done' }),
       thread('gone', { state: 'asks', deleted: true }),
-    ]))).toEqual(['stuck', 'asked']);
+    ]))).toEqual(['stuck longest', 'stuck', 'asked']);
     expect(describeState({ state: 'waiting', detail: 'question' })).toBe('Waits on you: question');
     expect(describeState({ state: 'done' })).toBe('Finished');
     expect(describeState({ state: 'idle' })).toBe('');

@@ -29,6 +29,7 @@ export class ProjectRail {
       needsYou: projects.reduce((sum, project) => sum + project.needsYou, 0),
       stopped: projects.some((project) => project.stopped),
       working: projects.some((project) => project.working),
+      active: 0,
     };
     const elements = [all, ...projects].map((project) => this.tile(project, project.path === (chosen ?? '')));
     const same = elements.length === this.host.childNodes.length && elements.every((element, i) => element === this.host.childNodes[i]);

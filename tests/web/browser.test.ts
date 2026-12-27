@@ -112,25 +112,29 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
   it('goes through projects, and back to the thread you had open in each', async () => {
     const project = () => page.evaluate<string>('document.getElementById("project").textContent');
     const tiles = 'JSON.stringify([...document.querySelectorAll(".tile")].map((t) => t.querySelector(".icon").textContent + " " + t.querySelector(".label").textContent))';
-    expect(JSON.parse(await page.evaluate(tiles))).toEqual(['∗ All', 'Me old/mealplan', 'SO sjs-ops', 'Me work/mealplan']);
+    expect(JSON.parse(await page.evaluate(tiles))).toEqual(['∗ All', 'Me work/mealplan', 'SO sjs-ops', 'Me old/mealplan']);
     await page.press('2', ['ctrl'], 'Digit2');
     expect(await project()).toBe('sjs-ops');
     expect(await page.evaluate('document.querySelectorAll(".row").length')).toBe(5);
     await page.press('3', ['alt'], 'Digit3');
     expect(await title()).toBe('Thread 18');
     await page.press('Tab', ['ctrl']);
-    expect(await project()).toBe('work/mealplan');
-    // Past the last one it starts over, and so do the threads in a project.
-    await page.press('Tab', ['ctrl']);
     expect(await project()).toBe('old/mealplan');
     await page.press('1', ['alt'], 'Digit1');
     expect(await title()).toBe('Thread 21');
+    // Past the last one it starts over, and so do the threads in a project.
     await page.press('Tab', ['ctrl', 'alt', 'shift']);
     expect(await title()).toBe('Thread 25');
     await page.press('Tab', ['ctrl']);
+    expect(await project()).toBe('work/mealplan');
+    await page.press('Tab', ['ctrl']);
     expect([await project(), await title()]).toEqual(['sjs-ops', 'Thread 18']);
-    await page.press('ArrowUp', ['alt', 'shift']);
-    expect(JSON.parse(await page.evaluate(tiles)).slice(1, 3)).toEqual(['SO sjs-ops', 'Me old/mealplan']);
+    // Something happens in the last project, and it goes to the top. You stay where you are.
+    status.push({ key: '5:23', state: 'waiting', since: Date.now() });
+    await page.until('document.querySelectorAll(".tile")[1].textContent.includes("old/mealplan")');
+    expect([await project(), await title()]).toEqual(['sjs-ops', 'Thread 18']);
+    status.length = 0;
+    await page.until('document.querySelectorAll(".tile")[1].textContent.includes("work/mealplan")');
     await page.press('0', ['alt'], 'Digit0');
     expect(await title()).toBe('Thread 18');
   });

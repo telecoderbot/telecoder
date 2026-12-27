@@ -10,7 +10,7 @@ import { Store, TOKEN_KEY } from './store.js';
 import { Questions } from './questions.js';
 import { StatusBar, statusLine } from './status-bar.js';
 import { ProjectRail } from './project-rail.js';
-import { moveProject, projectsOf, type Project } from './projects.js';
+import { projectsOf, type Project } from './projects.js';
 import { describeState, wantYou } from './search.js';
 import { ThreadList } from './thread-list.js';
 import { ThreadView } from './thread-view.js';
@@ -18,7 +18,6 @@ import { ThreadView } from './thread-view.js';
 const OPEN_THREAD = 'telecoder:open';
 const SIDEBAR = 'telecoder:sidebar';
 const PROJECT = 'telecoder:project';
-const PROJECT_ORDER = 'telecoder:project-order';
 /** The thread last open in each project. */
 const LAST_THREADS = 'telecoder:last-threads';
 const TIMES_MS = 30_000;
@@ -37,7 +36,6 @@ let bindings = bind(DEFAULT_KEYS, []);
 let shortcuts: ShortcutsMessage | undefined;
 let previousKey: string | undefined;
 let projects: Project[] = [];
-let projectOrder = readSetting<string[]>(PROJECT_ORDER, []);
 const lastThreads = readSetting<Record<string, string>>(LAST_THREADS, {});
 
 function readSetting<T>(name: string, otherwise: T): T {
@@ -166,7 +164,7 @@ function renderAround(): void {
   }
   questions.show(thread);
   renderStatus();
-  projects = projectsOf(list.listed(), projectOrder);
+  projects = projectsOf(list.listed());
   rail.render(projects, list.project);
   const project = projects.find((other) => other.path === list.project);
   setText(byId('project'), project?.name ?? 'All projects');
@@ -208,14 +206,6 @@ function stepProject(by: 1 | -1): void {
   if (next) showProject(next.path);
 }
 
-function shiftProject(by: 1 | -1): void {
-  if (!list.project) return;
-  projectOrder = moveProject(projects, list.project, by);
-  localStorage.setItem(PROJECT_ORDER, JSON.stringify(projectOrder));
-  renderAround();
-  rail.showChosen();
-}
-
 function step(by: 1 | -1): void {
   const key = list.neighbour(by);
   if (key) open(key);
@@ -242,8 +232,6 @@ on('last_thread', () => { if (previousKey && store.threads.has(previousKey)) ope
 on('next_project', () => stepProject(1));
 on('previous_project', () => stepProject(-1));
 on('all_projects', () => showProject(undefined));
-on('move_project_up', () => shiftProject(-1));
-on('move_project_down', () => shiftProject(1));
 for (let i = 1; i <= 9; i++) {
   on(`thread_${i}` as ActionName, () => {
     const thread = list.shown[i - 1];
