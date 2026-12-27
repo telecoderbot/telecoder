@@ -65,6 +65,14 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Fixed
 
+- **A long turn no longer gets the bot blocked by Telegram, and an answer it refuses
+  isn't lost.** The bot kept editing the live message at the same pace however often
+  Telegram asked it to slow down. After ten hours of one turn Telegram refused
+  everything it sent for sixteen hours, and Claude's answers in that time were
+  dropped. The live message, action log and background card now share one pace per
+  chat, which slows down with what the chat had in the past hour and day and with each
+  refusal. An answer that is refused is kept on disk and sent when Telegram takes it.
+  A prompt sent meanwhile still reaches Claude.
 - **A vote in Claude's poll reaches Claude.** Every vote was turned away as coming
   from nobody, since Telegram doesn't say in which chat it was given, so each poll
   ran out of time. In a private chat your vote counts, in a group that of anyone

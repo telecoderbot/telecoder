@@ -122,6 +122,7 @@ import { letTapsGoUnanswered } from '../telegram/unanswered-taps.js';
 import { trackCardBurial } from '../telegram/background-activity-card.js';
 import { initThreadTitles } from '../telegram/thread-titles.js';
 import { initWaitingMark } from '../telegram/waiting-mark.js';
+import { watchPace } from '../telegram/live-pace.js';
 import { startDeletedThreadSweep, watchForDeletedThreads } from './deleted-threads.js';
 import { startPtyIdleReaper } from '../claude/pty-idle-reaper.js';
 import { handleThreadDelete, handleThreadDeleteCallback, handleThreadKeep } from './handlers/command/thread.js';
@@ -291,6 +292,9 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   startDeletedThreadSweep(bot);
   // And end PTY claudes left idle.
   startPtyIdleReaper();
+
+  // Ahead of auto-retry, which would hide the short refusals from it.
+  watchPace(bot);
 
   // Auto-retry on transient network errors (ECONNRESET, socket hang up, etc.)
   // Also handles 429 rate limits by respecting Telegram's retry_after

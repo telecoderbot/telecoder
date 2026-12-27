@@ -35,6 +35,7 @@ import { syncBotNameOnStartup } from './telegram/botname-settings.js';
 import { autoResumeAfterReload } from './startup/auto-resume.js';
 import { autoContinueOnStartup } from './startup/auto-continue.js';
 import { adoptRunningClaudes } from './startup/adopt-claudes.js';
+import { resumeOutbox } from './telegram/outbox.js';
 import { carryOnTurns } from './startup/carry-on-turns.js';
 import { takeRequests } from './claude/pty-backend.js';
 import { actionLogger } from './telegram/action-logger.js';
@@ -262,6 +263,8 @@ async function main() {
       console.warn(`[Watch] "telecoder watch" is unavailable: ${sanitizeError(err)}`);
     });
   }
+  // What Telegram refused goes out first, once it takes it.
+  resumeOutbox(bot.api);
   // The relay posts what background work reports between turns, and for a
   // claude that kept running that may be waiting to go out already.
   setMonitorRelayBot(bot);

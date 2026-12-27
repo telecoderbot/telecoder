@@ -2,6 +2,8 @@ import { Context, InputFile, GrammyError } from 'grammy';
 import { config } from '../config.js';
 import { formatMarkdown, markdownToEntities, splitEntityMessage, MAX_MESSAGE_LENGTH } from './markdown.js';
 import { editFormatted, isMessageGone, replyFormatted } from './send.js';
+import { blockedUntil, liveGap } from './live-pace.js';
+import { hold, inThreadOf, isRefusedForNow, sendOrHold } from './outbox.js';
 import {
   getSpinnerFrame,
   getThinkingVerb,
@@ -200,7 +202,7 @@ interface StreamState {
   liveEdits: Set<Promise<boolean>>;
   /** Set once finish or cancel has begun; no live edit starts after it. */
   ended: boolean;
-  /** Gap between edits that show new text; grows after Telegram rate-limits us. */
+  /** Usual gap between edits that show new text; see {@link liveGap}. */
   streamIntervalMs: number;
   lastUpdate: number;
   // The live status line
@@ -230,11 +232,21 @@ const MIN_EDIT_INTERVAL_MS = 10000; // Minimum time between status-only edits (~
  * Minimum time between edits that show more of the reply. Telegram allows a
  * bot about one message a second in a private chat and twenty a minute in a
  * group, edits included, and the status line and action log draw on the same
- * allowance. A 429 doubles the gap, up to {@link MAX_STREAM_EDIT_INTERVAL_MS}.
+ * allowance. These are the usual gaps; live-pace.ts makes them longer in a busy chat.
  */
 const STREAM_EDIT_INTERVAL_MS = 1500;
 const GROUP_STREAM_EDIT_INTERVAL_MS = 3500;
-const MAX_STREAM_EDIT_INTERVAL_MS = 15000;
+
+/** Longer than this a timer goes off at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** A turn that runs without a live message, because Telegram took none. */
+interface UnseenTurn {
+  journal: Journal;
+  timer: NodeJS.Timeout | null;
+  /** The live message on its way after all. */
+  showing: Promise<void>;
+}
 
 /** How long after new text the status line keeps saying "Writing". */
 const WRITING_WINDOW_MS = 4000;
@@ -355,6 +367,7 @@ function messageKey(message: EntityMessage): string {
 
 export class MessageSender {
   private streamStates: Map<string, StreamState> = new Map();
+  private unseen = new Map<string, UnseenTurn>();
 
   constructor() {
     // A task-list card is posted by a timer as often as by a tool call, so it
@@ -407,10 +420,12 @@ export class MessageSender {
     return lastMessageId;
   }
 
-  /** Post one message of a longer text; its id, or null when it couldn't be sent. */
+  /** Post one message of a longer text; its id, or null when it couldn't be sent, or waits until Telegram takes it (outbox.ts). */
   private async sendPart(ctx: Context, part: EntityMessage): Promise<number | null> {
+    const chatId = ctx.chat?.id;
     try {
-      return (await replyFormatted(ctx, part)).message_id;
+      if (chatId === undefined) return (await replyFormatted(ctx, part)).message_id;
+      return await sendOrHold(ctx.api, { ...inThreadOf(ctx), chat_id: chatId, text: part.text, entities: part.entities }, () => replyFormatted(ctx, part));
     } catch (error) {
       console.error('[Send] Failed to send part:', error instanceof Error ? error.message : error);
       try {
@@ -560,7 +575,7 @@ export class MessageSender {
     // animation on the CPU for as long as it is up, which renewed every few
     // seconds is the whole turn.
     const now = Date.now();
-    const live = journal.get<KeptLive>('live') ?? await uninterrupted(async () => {
+    const kept = journal.get<KeptLive>('live') ?? await uninterrupted(async () => {
       const posted: KeptLive = {
         messageId: (await ctx.reply(initialText)).message_id,
         overflowIds: [],
@@ -571,7 +586,13 @@ export class MessageSender {
       };
       journal.set('live', posted);
       return posted;
+    }).catch((error: unknown) => {
+      if (!isRefusedForNow(error)) throw error;
+      this.goUnseen(ctx, sessionKey, prompt, journal, error.parameters.retry_after ?? 60);
+      return undefined;
     });
+    if (!kept) return;
+    const live = kept;
 
     const state: StreamState = {
       journal,
@@ -626,6 +647,39 @@ export class MessageSender {
 
     this.startSpinnerAnimation(ctx, state);
     if (live.moves) this.scheduleMoveDown(ctx, sessionKey);
+  }
+
+  /**
+   * Telegram takes no live message now, because the bot sent too much. The turn
+   * goes on without one, and gets it once Telegram does, if it's still running.
+   */
+  private goUnseen(ctx: Context, sessionKey: string, prompt: string, journal: Journal, retryAfter: number): void {
+    const until = Math.max(blockedUntil(parseSessionKey(sessionKey).chatId), Date.now() + retryAfter * 1000);
+    const wait = until - Date.now();
+    console.warn(`[Stream] No live message for ${sessionKey}: Telegram takes nothing for ${Math.ceil(wait / 1000)}s`);
+    const unseen: UnseenTurn = { journal, timer: null, showing: Promise.resolve() };
+    this.unseen.set(sessionKey, unseen);
+    unseen.timer = setTimeout(() => {
+      if (this.unseen.get(sessionKey) !== unseen) return;
+      unseen.showing = this.startStreaming(ctx, prompt, journal).then(
+        () => { if (this.unseen.get(sessionKey) === unseen) this.unseen.delete(sessionKey); },
+        (error: unknown) => console.error('[Stream] Could not post the live message later on:', error),
+      );
+    }, Math.min(wait + 1000, MAX_TIMER_MS));
+    unseen.timer.unref?.();
+  }
+
+  /** The turn that has no live message is over: its journal, or undefined when it has got one after all. */
+  private async endUnseen(sessionKey: string): Promise<Journal | undefined> {
+    for (let unseen; (unseen = this.unseen.get(sessionKey));) {
+      if (unseen.timer) clearTimeout(unseen.timer);
+      // It may be on its way to the chat right now, or be refused once more.
+      await unseen.showing;
+      if (this.unseen.get(sessionKey) !== unseen) continue;
+      this.unseen.delete(sessionKey);
+      return this.streamStates.has(sessionKey) ? undefined : unseen.journal;
+    }
+    return undefined;
   }
 
   /** Periodic refresh so the elapsed timer and spinner update even during long tool runs. */
@@ -738,6 +792,8 @@ export class MessageSender {
     if (!flags.useActionLog || !(flags.showToolResults || flags.showDiffs)) return false;
     const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
     if (!sessionKey) return false;
+    // Nobody can see what this turn does now, and in messages of their own these would pile up.
+    if (this.unseen.has(sessionKey)) return true;
     if (!actionLogger.isActive(sessionKey)) {
       // No log for this session. Only open one if a turn is actually
       // streaming — otherwise this is a straggler arriving after the turn
@@ -925,8 +981,9 @@ export class MessageSender {
 
     const now = Date.now();
     const newText = state.content !== state.shownContent;
-    const interval = newText ? state.streamIntervalMs : MIN_EDIT_INTERVAL_MS;
-    const wait = Math.max(state.rateLimitedUntil - now, immediate ? 0 : state.lastUpdate + interval - now);
+    const interval = liveGap(state.chatId, newText ? state.streamIntervalMs : MIN_EDIT_INTERVAL_MS);
+    const blocked = Math.max(state.rateLimitedUntil, blockedUntil(state.chatId));
+    const wait = Math.max(blocked - now, immediate ? 0 : state.lastUpdate + interval - now);
     if (wait > 0) {
       // New text is worth coming back for; a status-only change is picked up
       // by the next spinner tick.
@@ -962,8 +1019,7 @@ export class MessageSender {
   /**
    * Edit the bubble and its overflow messages to `messages`, posting overflow
    * messages that don't exist yet and deleting ones no longer needed. False if
-   * Telegram rate-limited us; the throttle is widened and a retry scheduled
-   * by the caller's next refresh.
+   * Telegram rate-limited us; the caller's next refresh tries again.
    */
   private async showLive(ctx: Context, state: StreamState, messages: EntityMessage[]): Promise<boolean> {
     try {
@@ -991,7 +1047,6 @@ export class MessageSender {
         const retryAfter = error.parameters.retry_after ?? 60;
         state.rateLimitedUntil = Date.now() + retryAfter * 1000;
         state.lastRateLimitDurationMs = retryAfter * 1000;
-        state.streamIntervalMs = Math.min(state.streamIntervalMs * 2, MAX_STREAM_EDIT_INTERVAL_MS);
         console.warn(`[Stream] Rate limited, backing off for ${retryAfter}s (session:${state.sessionKey})`);
         return false;
       }
@@ -1019,6 +1074,13 @@ export class MessageSender {
       if (error instanceof Error && error.message.includes('message is not modified')) return;
       throw error;
     }
+  }
+
+  /** Give the live message its last text once Telegram takes it, so that it doesn't look like a turn that runs. */
+  private editLater(ctx: Context, state: StreamState, message: EntityMessage, refusal?: GrammyError): void {
+    const { text, entities } = message;
+    const retryAfter = refusal?.parameters.retry_after ?? Math.ceil((state.rateLimitedUntil - Date.now()) / 1000);
+    hold(ctx.api, 'editMessageText', { chat_id: state.chatId, message_id: state.messageId, text, entities }, retryAfter);
   }
 
   /** Delete the overflow messages past the first `keep`. */
@@ -1239,8 +1301,18 @@ export class MessageSender {
     options: { nextPromptSuggestion?: string; stopped?: boolean } = {},
   ): Promise<void> {
     const sessionKey = getSessionKeyFromCtx(ctx)?.sessionKey;
-    const state = sessionKey ? this.streamStates.get(sessionKey) : undefined;
-    if (!sessionKey || !state) return;
+    if (!sessionKey) return;
+    const unseen = await this.endUnseen(sessionKey);
+    if (unseen) {
+      const journal = scoped(unseen, 'answer');
+      // Where the answer goes, also for a bot after this one that can post a live message.
+      await journal.step('below', () => true);
+      const ending = options.stopped ? '🛑 Cancelled' : '✅ Done';
+      await journal.wait('placed', () => this.sendMessage(ctx, finalContent.trim() ? finalContent : ending, journal));
+      return;
+    }
+    const state = this.streamStates.get(sessionKey);
+    if (!state) return;
     const journal = scoped(state.journal, 'answer');
 
     // Stop the spinner and any held-back refresh
@@ -1286,10 +1358,11 @@ export class MessageSender {
   /** The answer as new messages, with the live message above them pointing down. The id of the last. */
   private async answerBelow(ctx: Context, state: StreamState, text: string, ending: string, journal: Journal): Promise<number> {
     await this.dropOverflow(ctx, state, 0);
+    const pointer = plain(text.trim() ? '✅ Done — full response below ↓' : ending);
     try {
-      const pointer = plain(text.trim() ? '✅ Done — full response below ↓' : ending);
       await this.editLive(ctx, state.chatId, state.messageId, pointer);
     } catch (err) {
+      if (isRefusedForNow(err)) this.editLater(ctx, state, pointer, err);
       console.debug('[Stream] Pointer edit failed:', err instanceof Error ? err.message : err);
     }
     const sentId = text.trim() ? await this.sendMessage(ctx, text, journal) : null;
@@ -1322,7 +1395,9 @@ export class MessageSender {
     await this.dropOverflow(ctx, state, 0);
     try {
       await ctx.api.deleteMessage(chatId, state.messageId);
-    } catch { /* ignore */ }
+    } catch (error) {
+      if (isRefusedForNow(error)) hold(ctx.api, 'deleteMessage', { chat_id: chatId, message_id: state.messageId }, error.parameters.retry_after);
+    }
     return this.sendMessage(ctx, text, journal);
   }
 
@@ -1347,6 +1422,7 @@ export class MessageSender {
     if (!keyInfo) return;
     const { sessionKey } = keyInfo;
 
+    await this.endUnseen(sessionKey);
     const state = this.streamStates.get(sessionKey);
     if (state) {
       this.stopSpinnerAnimation(state);
@@ -1354,7 +1430,10 @@ export class MessageSender {
 
       // Shown in full, unthrottled: this is the last edit the turn makes.
       state.shown = [];
-      await this.showLive(ctx, state, this.liveMessages(state, plain(banner)));
+      const messages = this.liveMessages(state, plain(banner));
+      if (!await this.showLive(ctx, state, messages) && state.rateLimitedUntil > Date.now()) {
+        this.editLater(ctx, state, messages[0]);
+      }
     }
 
     this.streamStates.delete(sessionKey);
@@ -1380,6 +1459,8 @@ export class MessageSender {
     const chatId = ctx.chat?.id;
     if (chatId !== undefined && !resolveVerbosityFlags(chatId).sendCompletionPing) return;
 
+    // Also when it had no live message: then its answer is a message of its own, or waits.
+    if (blockedUntil(ctx.chat?.id ?? 0) > Date.now()) return;
     if ((journal.get<KeptLive>('live')?.posts ?? 0) > 0) return;
 
     try {

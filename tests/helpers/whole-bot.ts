@@ -42,6 +42,8 @@ const fx = vi.hoisted(() => {
     nextId: 5000,
     /** Calls to Telegram, by the text in them or their method, that don't land until `until` resolves. */
     held: undefined as { text?: RegExp; method?: string; until: Promise<void> } | undefined,
+    /** Until when Telegram refuses whatever is sent, edited or deleted, because the bot sent too much. */
+    refusesUntil: 0,
     /** What opens a branch, in place of the real thing. */
     openBranch: undefined as BranchOpener | undefined,
     /** Claude Code's /btw, for the tests that ask it something: what was asked, and the answer it gives. */
@@ -174,6 +176,11 @@ export async function start(): Promise<Running> {
     // A dead process sends nothing.
     if (now.bot !== bot) await new Promise<never>(() => {});
     if (method === 'getMe') return { ok: true, result: bot.botInfo } as never;
+    const refusedFor = Math.ceil((fx.refusesUntil - Date.now()) / 1000);
+    if (refusedFor > 0 && /^(send|edit|delete)/.test(method)) {
+      const description = `Too Many Requests: retry after ${refusedFor}`;
+      return { ok: false, error_code: 429, description, parameters: { retry_after: refusedFor } } as never;
+    }
     const call: (typeof fx.calls)[number] = { method, payload: payload as Record<string, unknown> };
     fx.calls.push(call);
     if (fx.held && (fx.held.method === method || fx.held.text?.test(String(call.payload.text)))) await fx.held.until;
@@ -203,6 +210,7 @@ export async function restart({ goneFor = 0, crashes = false }: { goneFor?: numb
   fx.prompts.length = 0;
   fx.ends.clear();
   const { bot, queue, turns, closing } = await start();
+  (await import('../../src/telegram/outbox.js')).resumeOutbox(bot.api);
   if (crashes) closing.beginClosing();
   const notified = new Set<string>();
   // Where those end up is of no interest when it crashes, and they never get there.
@@ -361,6 +369,7 @@ export function useWholeBot(): void {
     fx.prompts.length = 0;
     fx.ends.clear();
     fx.held = undefined;
+    fx.refusesUntil = 0;
     fx.btw = undefined;
     fx.openBranch = undefined;
     fx.busy = undefined;

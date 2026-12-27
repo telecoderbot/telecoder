@@ -34,6 +34,7 @@
  */
 
 import { GrammyError, type Bot } from 'grammy';
+import { blockedUntil, liveGap } from './live-pace.js';
 import { EntityText, sliceMessage, type EntityMessage } from './entities.js';
 import { sendFormatted, editFormatted } from './send.js';
 import { parseSessionKey } from '../utils/session-key.js';
@@ -477,8 +478,8 @@ function scheduleFlush(state: CardState): void {
   const now = Date.now();
   // The first post of a card lands immediately; only edits are throttled.
   const earliest = state.messageId === null
-    ? Math.max(now, state.rateLimitedUntil)
-    : Math.max(state.lastEditAt + MIN_EDIT_INTERVAL_MS, state.rateLimitedUntil);
+    ? Math.max(now, state.rateLimitedUntil, blockedUntil(state.chatId))
+    : Math.max(state.lastEditAt + liveGap(state.chatId, MIN_EDIT_INTERVAL_MS), state.rateLimitedUntil, blockedUntil(state.chatId));
   const delay = Math.max(0, earliest - now);
   if (delay === 0) {
     void flush(state);

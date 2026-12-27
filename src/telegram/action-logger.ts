@@ -19,6 +19,7 @@
 
 import { GrammyError, type Api, type Context } from 'grammy';
 import { finish, memoryJournal, uninterrupted, type Journal } from '../claude/journal.js';
+import { blockedUntil, liveGap } from './live-pace.js';
 import { EntityText, type EntityMessage } from './entities.js';
 import { promptLabel, cutLabel } from './prompt-label.js';
 import { isMessageGone } from './send.js';
@@ -343,9 +344,10 @@ export class ActionLogger {
 
     const now = Date.now();
     const due = Math.max(
-      state.messageId === null || immediate ? now : state.lastUpdate + MIN_EDIT_INTERVAL_MS,
+      state.messageId === null || immediate ? now : state.lastUpdate + liveGap(state.chatId, MIN_EDIT_INTERVAL_MS),
       // Respect Telegram's retry_after backoff on 429
       state.rateLimitedUntil,
+      blockedUntil(state.chatId),
       state.notBefore,
     );
     if (due <= now) {

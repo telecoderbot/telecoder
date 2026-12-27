@@ -27,7 +27,9 @@ import { isUndelivered } from '../claude/undelivered.js';
 import { sendToAgent } from '../providers/provider-router.js';
 import type { AgentResponse } from '../providers/types.js';
 import { messageSender } from '../telegram/message-sender.js';
-import { sendParts } from '../telegram/send.js';
+import { plain } from '../telegram/entities.js';
+import { splitEntityMessage } from '../telegram/markdown.js';
+import { replyOrHold, sendOrHold } from '../telegram/outbox.js';
 import { taskListDisplay } from '../telegram/task-list.js';
 import { turnCallbacks } from '../telegram/turn-callbacks.js';
 import { unlessClosing } from '../utils/closing.js';
@@ -229,13 +231,13 @@ async function reportFailure(ctx: Context, sessionKey: SessionKey, spec: TurnSpe
   const unanswered = unansweredDialogNotice(error);
   if (unanswered) {
     console.warn(`[${spec.label}] ${sessionKey}: stopped waiting on a dialog nobody answered`);
-    if (unanswered.reply) await ctx.reply(unanswered.reply, offer);
+    if (unanswered.reply) await replyOrHold(ctx, unanswered.reply, offer);
     return;
   }
   console.error(`[${spec.label}] Turn failed:`, error);
   // An auth failure gets a reply saying how to sign in rather than the
   // CLI's own "Please run /login", which nobody can do from a phone.
-  await ctx.reply(turnErrorReply(error), offer);
+  await replyOrHold(ctx, turnErrorReply(error), offer);
 }
 
 function reportCutOff(ctx: Context, sessionKey: SessionKey, { prompt, label }: TurnSpec): Promise<void> {
@@ -251,11 +253,12 @@ function reportCutOff(ctx: Context, sessionKey: SessionKey, { prompt, label }: T
 export async function tellCutOff(api: Api, sessionKey: SessionKey, prompt: string): Promise<void> {
   const { chatId, threadId } = parseSessionKey(sessionKey);
   const inThread = threadId !== undefined ? { message_thread_id: threadId } : {};
+  const say = (text: string) => sendOrHold(api, { chat_id: chatId, text, ...inThread }, () => api.sendMessage(chatId, text, inThread));
   try {
-    await api.sendMessage(chatId, '⚠️ I was interrupted while running a task. The last action may not have completed.', inThread);
+    await say('⚠️ I was interrupted while running a task. The last action may not have completed.');
     if (prompt) {
-      await api.sendMessage(chatId, '📝 Last prompt:', inThread);
-      await sendParts(api, chatId, prompt, inThread);
+      await say('📝 Last prompt:');
+      for (const part of splitEntityMessage(plain(prompt))) await say(part.text);
     }
   } catch (err) {
     console.error(`[Turns] ${sessionKey}: could not say that its turn was cut off:`, sanitizeError(err));

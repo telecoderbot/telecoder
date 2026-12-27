@@ -62,6 +62,10 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
 - `/terminal` continues a session in your terminal
 - Messages waiting for Claude survive a restart or a crash of the bot, and go out once it's
   back, together with those you sent meanwhile
+- When Telegram refuses the bot for a while because it sent too much, Claude goes on
+  working. Its answers are kept, also over a restart, and go out in order as soon as
+  Telegram takes them. In a long or busy turn the live message is updated less often, so
+  that it rarely comes to that
 - Chats carry on by themselves after a restart, and with several bots (or one in an
   `instances.json`) Claude Code [keeps running through it](multiple-bots.md): the turn it is
   on goes on in the same live message, and so do its background tasks
