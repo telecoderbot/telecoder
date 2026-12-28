@@ -3,6 +3,7 @@ import { config } from '../config.js';
 import { formatMarkdown, markdownToEntities, splitEntityMessage, MAX_MESSAGE_LENGTH } from './markdown.js';
 import { editFormatted, isMessageGone, replyFormatted } from './send.js';
 import { blockedUntil, liveGap } from './live-pace.js';
+import { notInFeed } from './chat-feed.js';
 import { hold, inThreadOf, isRefusedForNow, sendOrHold } from './outbox.js';
 import {
   getSpinnerFrame,
@@ -407,7 +408,7 @@ export class MessageSender {
   async sendMessage(ctx: Context, text: string, journal: Journal = memoryJournal()): Promise<number | null> {
     let lastMessageId: number | null = null;
     for (const [i, part] of formatMarkdown(text, config.MAX_MESSAGE_LENGTH).entries()) {
-      lastMessageId = await journal.step(`part/${i}`, () => this.sendPart(ctx, part)) ?? lastMessageId;
+      lastMessageId = await journal.step(`part/${i}`, () => notInFeed(() => this.sendPart(ctx, part))) ?? lastMessageId;
     }
     // Posted during a turn, this is the lowest message of the turn so far:
     // finishStreaming anchors the branch button here when nothing follows it.
@@ -512,10 +513,10 @@ export class MessageSender {
       inline_keyboard: [[{ text: SUGGESTION_CARD_BUTTON, callback_data: `sgt:${suggestion.id}` }]],
     };
     try {
-      await replyFormatted(ctx, buildSuggestionCardText(suggestion.text), {
+      await notInFeed(() => replyFormatted(ctx, buildSuggestionCardText(suggestion.text), {
         reply_markup,
         disable_notification: true,
-      });
+      }));
     } catch (err) {
       // The answer itself already landed; a missing suggestion is cosmetic.
       console.debug('[Suggestion] card send failed:', err instanceof Error ? err.message : err);
@@ -577,7 +578,7 @@ export class MessageSender {
     const now = Date.now();
     const kept = journal.get<KeptLive>('live') ?? await uninterrupted(async () => {
       const posted: KeptLive = {
-        messageId: (await ctx.reply(initialText)).message_id,
+        messageId: (await notInFeed(() => ctx.reply(initialText))).message_id,
         overflowIds: [],
         posts: 0,
         lastPostId: null,
@@ -769,7 +770,7 @@ export class MessageSender {
     else b.bold('Scheduled fire');
     b.newline().code(preview);
     try {
-      await replyFormatted(ctx, b.build());
+      await notInFeed(() => replyFormatted(ctx, b.build()));
     } catch (error) {
       console.error('[Schedule] Failed to post scheduled header:', error instanceof Error ? error.message : error);
     }
@@ -850,7 +851,7 @@ export class MessageSender {
 
     const text = `${icon} ${label} ${verb}\n${detailLine}${body}`;
     try {
-      await replyFormatted(ctx, text);
+      await notInFeed(() => replyFormatted(ctx, text));
       this.noteInterveningPost(getSessionKeyFromCtx(ctx)?.sessionKey);
     } catch (err) {
       console.error('[ToolResult] Failed to post:', err instanceof Error ? err.message : err);
@@ -891,7 +892,7 @@ export class MessageSender {
 
     const text = lines.join('\n');
     try {
-      await replyFormatted(ctx, text);
+      await notInFeed(() => replyFormatted(ctx, text));
       this.noteInterveningPost(getSessionKeyFromCtx(ctx)?.sessionKey);
     } catch (err) {
       console.error('[EditDiff] Failed to post:', err instanceof Error ? err.message : err);
@@ -1033,7 +1034,7 @@ export class MessageSender {
           await uninterrupted(async () => {
             // Silent: the bubble above already raised the turn's notification,
             // and the final reply raises its own.
-            const sent = await replyFormatted(ctx, messages[i], { disable_notification: true });
+            const sent = await notInFeed(() => replyFormatted(ctx, messages[i], { disable_notification: true }));
             state.overflowIds[i - 1] = sent.message_id;
             this.keepLive(state);
           });
@@ -1251,7 +1252,7 @@ export class MessageSender {
       const messages = this.liveMessages(state, this.liveFooter(state));
       const first = messages[0];
       // Silent: the user is looking at the chat, having just answered.
-      const sent = await replyFormatted(ctx, first, { disable_notification: true });
+      const sent = await notInFeed(() => replyFormatted(ctx, first, { disable_notification: true }));
       const old = [state.messageId, ...state.overflowIds];
       state.messageId = sent.message_id;
       state.overflowIds = [];
@@ -1475,7 +1476,7 @@ export class MessageSender {
       const duration = seconds >= 60
         ? `${Math.floor(seconds / 60)}m ${seconds % 60}s`
         : `${seconds}s`;
-      await ctx.reply(`✅ Done (${duration})`);
+      await notInFeed(() => ctx.reply(`✅ Done (${duration})`));
     } catch (error) {
       console.error('[Notification] Failed to send completion notification:', error);
     }

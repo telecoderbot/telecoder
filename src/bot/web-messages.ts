@@ -20,6 +20,7 @@ import { NotNowError, type WebMessage, type WebMessageTaken } from '../claude/pt
 import { mayBeSecret, secretInDoubt } from '../claude/secret-request.js';
 import { sessionHistory } from '../claude/session-history.js';
 import { pickTaker } from '../claude/typed-answer.js';
+import { notInFeed, waitsForReply } from '../telegram/chat-feed.js';
 import { clip } from '../telegram/entities.js';
 import { sendOrHold } from '../telegram/outbox.js';
 import { isClosing } from '../utils/closing.js';
@@ -83,6 +84,8 @@ async function passOn(bot: Bot, id: string, key: string, text: string): Promise<
   const { chatId, threadId } = parseSessionKey(key);
   const messageId = await post(bot, chatId, threadId, text);
   const command = commandIn(text);
+  // In Telegram the box opens with the reply already attached.
+  const asked = command ? undefined : waitsForReply(key);
   const known = resolveUser(String(chatId));
   const from = { id: chatId, is_bot: false, first_name: known?.name ?? '', ...(known?.username ? { username: known.username } : {}) };
   const update = {
@@ -93,6 +96,9 @@ async function passOn(bot: Bot, id: string, key: string, text: string): Promise<
       chat: { id: chatId, type: 'private', first_name: from.first_name },
       from,
       text,
+      ...(asked?.messageId === undefined ? {} : {
+        reply_to_message: { message_id: asked.messageId, date: Math.floor(asked.at / 1000), chat: { id: chatId, type: 'private' }, from: bot.botInfo, text: asked.text },
+      }),
       // grammY finds commands by their entity.
       ...(command ? { entities: [{ type: 'bot_command', offset: 0, length: /^\S+/.exec(text)![0].length }] } : {}),
       ...(threadId === undefined ? {} : { message_thread_id: threadId, is_topic_message: true }),
@@ -100,7 +106,7 @@ async function passOn(bot: Bot, id: string, key: string, text: string): Promise<
   } as Update;
 
   const as = command && getBotCommandNames().has(command) ? 'command'
-    : !command && (mayBeSecret(key, update.message!) || pickTaker(key, update.message!)) ? 'answer'
+    : asked || (!command && (mayBeSecret(key, update.message!) || pickTaker(key, update.message!))) ? 'answer'
     : 'prompt';
   const handled = bot.handleUpdate(update).catch((err: unknown) => {
     console.error('[Web] Handling a message from the web app failed:', sanitizeError(err));
@@ -122,7 +128,7 @@ async function post(bot: Bot, chatId: number, threadId: number | undefined, text
   };
   let timer: NodeJS.Timeout | undefined;
   const tooLong = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), POST_TIMEOUT_MS); });
-  const posted = sendOrHold(bot.api, { ...options, chat_id: chatId, text: shown }, () => bot.api.sendMessage(chatId, shown, options))
+  const posted = notInFeed(() => sendOrHold(bot.api, { ...options, chat_id: chatId, text: shown }, () => bot.api.sendMessage(chatId, shown, options)))
     .catch((err: unknown) => {
       console.warn('[Web] Could not post a message from the web app in its thread:', sanitizeError(err));
       return null;

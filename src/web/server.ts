@@ -35,6 +35,7 @@ import type { BotsMessage, HandledMessage, HelloMessage, ItemsMessage, SendAnswe
 import { BotAwayError, MessageRefusedError, sendToBot, tapInBot } from './send.js';
 import { readShortcuts } from './shortcuts-file.js';
 import { tokenCheck } from './token.js';
+import { ThreadFeed } from './thread-feed.js';
 import { ThreadStore, type StoredThread } from './threads.js';
 import { Transcript } from './transcript.js';
 
@@ -46,6 +47,8 @@ const KEEPALIVE_MS = 20_000;
 /** Items a thread opens with when the app has none of it yet. */
 export const TAIL_ITEMS = 120;
 const MAX_OLDER_ITEMS = 5000;
+/** When more than this changed at once, the app gets the end anew. */
+const MAX_CHANGED_ITEMS = 500;
 /** Conversations kept parsed for the next time they are opened. */
 const MAX_TRANSCRIPTS = 60;
 const MAX_BODY_BYTES = 256 * 1024;
@@ -96,7 +99,7 @@ interface Client {
   id: string;
   response: http.ServerResponse;
   /** The thread it has open. */
-  following?: { key: string; conversation?: string; stop: () => void };
+  following?: { key: string; conversation?: string; stop: () => void; look?: () => void };
 }
 
 export interface WebServerOptions {
@@ -225,6 +228,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
         for (const transcript of transcripts.values()) {
           if (transcript.followed) transcript.refresh().catch(logError);
         }
+        for (const { following } of clients.values()) following?.look?.();
       }, TRANSCRIPT_POLL_MS),
       setInterval(() => {
         for (const client of clients.values()) client.response.write(':\n\n');
@@ -272,21 +276,48 @@ export function createWebServer(options: WebServerOptions): WebServer {
       tellOpen();
     }
     const following = client?.following;
-    if (!conversation) return { key, conversation: '', from: 0, items: [], reset: true };
-
-    const transcript = transcriptOf(conversation.file);
-    await transcript.refresh();
+    const transcript = conversation && transcriptOf(conversation.file);
+    await transcript?.refresh();
+    const feed = feedOf(key, transcript);
+    const id = conversation?.id ?? '';
+    const usage = () => (transcript?.usage ? { usage: transcript.usage } : {});
+    const end = (): ItemsMessage => {
+      const from = Math.max(0, feed.length - TAIL_ITEMS);
+      return { key, conversation: id, from, items: feed.items(from), ...usage(), reset: true, ...(transcript?.missing ? { missing: true as const } : {}) };
+    };
     // From here on nothing is awaited, so no item falls between the answer and what follows it.
     if (client && following && client.following === following && clients.get(client.id) === client) {
-      following.stop = transcript.onChange((from) => {
-        send(client, 'items', { key, conversation: conversation.id, from, items: transcript.items(from), usage: transcript.usage } satisfies ItemsMessage);
-      });
+      const tell = (from: number) => send(client, 'items', feed.length - from > MAX_CHANGED_ITEMS
+        ? end() : { key, conversation: id, from, items: feed.items(from), ...usage() } satisfies ItemsMessage);
+      let toldUsage = transcript?.usage;
+      if (transcript) {
+        following.stop = transcript.onChange((changed) => {
+          const from = feed.update({ from: changed }) ?? (transcript.usage === toldUsage ? undefined : feed.length);
+          toldUsage = transcript.usage;
+          if (from !== undefined) tell(from);
+        });
+      }
+      let seen: string | undefined = store.feedStamp(threadOr404(key).info.botId);
+      following.look = () => {
+        const { botId } = threads.get(key)?.info ?? {};
+        const stamp = botId && store.feedStamp(botId);
+        if (!botId || stamp === seen) return;
+        seen = stamp;
+        const from = feed.update({ said: store.saidIn(botId, key.slice(botId.length + 1)) });
+        if (from !== undefined) tell(from);
+      };
     }
-    if (has.conversation === conversation.id && has.last !== undefined && has.lastId && transcript.idAt(has.last) === has.lastId) {
-      return { key, conversation: conversation.id, from: has.last, items: transcript.items(has.last), usage: transcript.usage };
+    if (has.conversation === id && has.last !== undefined && has.lastId && feed.idAt(has.last) === has.lastId) {
+      // What the bot said can have changed since, unlike what is in the log.
+      const from = Math.min(has.last, feed.firstSaid(Math.max(0, feed.length - TAIL_ITEMS)) ?? Infinity);
+      return { key, conversation: id, from, items: feed.items(from), ...usage() };
     }
-    const from = Math.max(0, transcript.length - TAIL_ITEMS);
-    return { key, conversation: conversation.id, from, items: transcript.items(from), usage: transcript.usage, reset: true, ...(transcript.missing ? { missing: true as const } : {}) };
+    return end();
+  }
+
+  function feedOf(key: string, transcript: Transcript | undefined): ThreadFeed {
+    const { botId } = threadOr404(key).info;
+    return new ThreadFeed(transcript, store.saidIn(botId, key.slice(botId.length + 1)));
   }
 
   // ── Requests ───────────────────────────────────────────────────────────
@@ -389,11 +420,11 @@ export function createWebServer(options: WebServerOptions): WebServer {
       if (!asked.success) throw new HttpError(400, 'Not a request for older items');
       const { key, conversation, before, limit } = asked.data;
       const current = threadOr404(key).conversation;
-      if (current?.id !== conversation) throw new HttpError(409, 'The thread is in another conversation now');
-      const transcript = transcriptOf(current.file);
-      await transcript.refresh();
+      if ((current?.id ?? '') !== conversation) throw new HttpError(409, 'The thread is in another conversation now');
+      const transcript = current && transcriptOf(current.file);
+      await transcript?.refresh();
       const from = Math.max(0, before - limit);
-      json(response, { key, conversation, from, items: transcript.items(from, before) } satisfies ItemsMessage);
+      json(response, { key, conversation, from, items: feedOf(key, transcript).items(from, before) } satisfies ItemsMessage);
     } else {
       throw new HttpError(404, 'Not found');
     }

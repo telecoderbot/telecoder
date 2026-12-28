@@ -208,6 +208,6 @@ describe('messages on their way', () => {
     expect(says()).toBe('Not sent. No connection');
     pending.retry(id);
     pending.sent(id, 'command');
-    expect(says()).toBe('The answer is in Telegram');
+    expect(says()).toBe('The bot has it');
   });
 });

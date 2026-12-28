@@ -17,6 +17,7 @@
  * timezone rather than the server's.
  */
 
+import { notInFeed } from './chat-feed.js';
 import { GrammyError, type Api, type Context } from 'grammy';
 import { finish, memoryJournal, uninterrupted, type Journal } from '../claude/journal.js';
 import { blockedUntil, liveGap } from './live-pace.js';
@@ -382,7 +383,7 @@ export class ActionLogger {
       if (state.messageId === null) {
         const sendOpts = state.threadId !== undefined ? { message_thread_id: state.threadId } : {};
         await uninterrupted(async () => {
-          const message = await state.api.sendMessage(state.chatId, text, { entities, ...sendOpts });
+          const message = await notInFeed(() => state.api.sendMessage(state.chatId, text, { entities, ...sendOpts }));
           state.messageId = message.message_id;
           this.keepLog(state);
         });

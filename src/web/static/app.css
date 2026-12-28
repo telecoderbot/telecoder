@@ -231,12 +231,12 @@ h1 { font-size: 16px; font-weight: 600; line-height: 1.35; }
 /* Drawn as a reply is. */
 .plan.item { content-visibility: visible; margin-bottom: 12px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
 .answers { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.answers button { display: flex; align-items: center; gap: 10px; text-align: left; padding: 7px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); color: var(--text); }
-.answers button:hover:enabled { border-color: var(--teal); }
+.answers button, .answers .button { display: flex; align-items: center; gap: 10px; text-align: left; padding: 7px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); color: var(--text); }
+.answers button:hover:enabled, .answers .button:hover { border-color: var(--teal); }
 .answers button:disabled { opacity: 0.55; cursor: default; }
 .answers button.pressed { opacity: 1; border-color: var(--teal); background: var(--teal-wash); }
 .answers kbd { opacity: 0.7; font-size: 11px; }
-.said { margin: 6px 2px 0; font-size: 13px; color: var(--wait); }
+#questions .said, .told { margin: 6px 2px 0; font-size: 13px; color: var(--wait); }
 .elsewhere { margin: 8px 2px 0; font-size: 13.5px; color: var(--wait); }
 
 /* What the thread runs on */
@@ -263,6 +263,9 @@ h1 { font-size: 16px; font-weight: 600; line-height: 1.35; }
 .item.answer p { margin: 0 0 2px; }
 .item.answer .asked { color: var(--soft); font-size: 13.5px; }
 .item.answer .plain + .asked { margin-top: 8px; }
+/* What the bot said itself. */
+.item.said { margin: 10px 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; font-size: 14px; }
+.item.said .answers button, .item.said .answers .button { padding: 5px 10px; font-size: 13px; text-decoration: none; }
 .item.command { font-family: var(--mono); font-size: 13.5px; }
 .item.note { color: var(--soft); font-size: 13px; text-align: center; }
 .item.error { color: var(--bad); }

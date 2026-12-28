@@ -14,7 +14,7 @@ async function press(label: string, key = KEY) {
   const question = openQuestions(key)[0]!;
   const button = question.rows.flat().find(({ text }) => text.endsWith(label));
   if (!button) throw new Error(`No ${label} in ${JSON.stringify(question.rows)}`);
-  return takeWebTap(now.bot, { key, message: question.messageId, data: button.data });
+  return takeWebTap(now.bot, { key, message: question.id, data: button.data! });
 }
 const open = async (key = KEY) => (await import('../../src/bot/web-status.js')).openQuestions(key);
 
@@ -118,13 +118,13 @@ describe('a button pressed in the web app', () => {
     await shown;
     const [question] = await open();
     const { takeWebTap } = await import('../../src/bot/web-taps.js');
-    const tap = { key: KEY, message: question!.messageId, data: question!.rows[0]![0]!.data };
-    await expect(takeWebTap(now.bot, { ...tap, data: 'botrestart:now' })).rejects.toThrow('closed, or it changed');
-    await expect(takeWebTap(now.bot, { ...tap, key: '2' })).rejects.toThrow('closed, or it changed');
+    const tap = { key: KEY, message: question!.id, data: question!.rows[0]![0]!.data! };
+    await expect(takeWebTap(now.bot, { ...tap, data: 'botrestart:now' })).rejects.toThrow('gone, or it changed');
+    await expect(takeWebTap(now.bot, { ...tap, key: '2' })).rejects.toThrow('gone, or it changed');
     await expect(takeWebTap(now.bot, { ...tap, key: String(GROUP) })).rejects.toThrow('group');
     await (await takeWebTap(now.bot, tap)).handled;
     await got;
-    await expect(takeWebTap(now.bot, tap)).rejects.toThrow('closed, or it changed');
+    await expect(takeWebTap(now.bot, tap)).rejects.toThrow('gone, or it changed');
 
     const next = asking();
     await next.shown;
@@ -156,7 +156,7 @@ describe('a button pressed in the web app', () => {
 
 describe('the plan of a question', () => {
   it('comes with the question that is about it, and no other', async () => {
-    const { noteQuestionPlan } = await import('../../src/telegram/question-messages.js');
+    const { noteQuestionPlan } = await import('../../src/telegram/chat-feed.js');
     noteQuestionPlan(KEY, '# The plan');
     await now.bot.api.sendMessage(CHAT, 'something else');
     await asking().shown;

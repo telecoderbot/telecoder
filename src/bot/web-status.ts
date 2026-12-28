@@ -16,7 +16,7 @@ import { hasPendingSecret } from '../claude/secret-request.js';
 import { judgeThreadsCached, keptVerdict, type JudgeItem } from '../claude/thread-judge-haiku.js';
 import { getPtyProvider } from '../providers/claude-provider.js';
 import { getActiveProviderName, getEffort, getModel } from '../providers/provider-router.js';
-import { questionMessagesOf, type QuestionMessage } from '../telegram/question-messages.js';
+import { feedOf, type FeedEntry } from '../telegram/chat-feed.js';
 import { taskTracker } from '../telegram/task-tracker.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { isThreadForgotten } from './deleted-threads.js';
@@ -31,9 +31,9 @@ function isAwaited(sessionKey: string, data: string): boolean {
 }
 
 /** The questions of a session that can be answered with a button now. */
-export function openQuestions(sessionKey: string): QuestionMessage[] {
+export function openQuestions(sessionKey: string): FeedEntry[] {
   return [
-    ...questionMessagesOf(sessionKey).filter((question) => isAwaited(sessionKey, question.rows[0]![0]!.data)),
+    ...feedOf(sessionKey).filter(({ kind, rows }) => kind === 'question' && rows.length > 0 && isAwaited(sessionKey, rows[0]![0]!.data!)),
     ...questionsAboutSetAside(sessionKey),
   ];
 }
@@ -47,7 +47,9 @@ function survey(): { threads: ThreadStatus[]; unjudged: JudgeItem[] } {
     if (state === 'waiting' || state === 'working') {
       // In a group, everybody should see who answered, so that is done in Telegram.
       const questions = state === 'waiting' && parseSessionKey(key).chatId > 0
-        ? openQuestions(key).map(({ messageId, text, entities, rows, plan }) => ({ id: messageId, text, entities, rows, plan })) : [];
+        ? openQuestions(key).map(({ id, text, entities, rows, plan }) => ({
+          id, text, entities, plan, rows: rows.map((row) => row.map((button) => ({ text: button.text, data: button.data! }))),
+        })) : [];
       threads.push({ key, state, ...(detail ? { detail } : {}), ...(since ? { since } : {}), ...(questions.length > 0 ? { questions } : {}) });
     } else if (entry.lastAssistantPreview) {
       finished.push({

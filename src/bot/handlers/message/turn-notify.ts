@@ -9,6 +9,7 @@
  * `closeTurn`.
  */
 
+import { notInFeed } from '../../../telegram/chat-feed.js';
 import { Context } from 'grammy';
 import { sessionManager } from '../../../claude/session-manager.js';
 import { lastAssistantTurnText, readTurnInLog } from '../../../claude/session-jsonl.js';
@@ -86,7 +87,7 @@ export async function relayCatchUpIfMissed(
       return;
     }
 
-    await replyFormatted(ctx, new EntityText().add('📨 ').bold('Catch-up').add(' — recovered from session log').build());
+    await notInFeed(() => replyFormatted(ctx, new EntityText().add('📨 ').bold('Catch-up').add(' — recovered from session log').build()));
     await messageSender.sendMessage(ctx, missing);
     sessionManager.setLastRelayedAssistantText(sessionKey, jsonlText);
   } catch (err) {
@@ -135,13 +136,14 @@ export async function closeTurn(
   prompt: string,
   options?: StatusLineOptions,
 ): Promise<void> {
-  await sendCompactionNotification(ctx, response.compaction);
+  // The web app has the log for the first, and a status bar for the second.
+  await notInFeed(() => sendCompactionNotification(ctx, response.compaction));
   const chatId = ctx.chat?.id;
   if (chatId === undefined) return;
   // Not every response carries a usage: a cancelled turn's doesn't. The line
   // then shows what the session last had, rather than no model and no context.
   const usage = response.usage ?? getCachedUsage(sessionKey);
-  await sendStatusLine(ctx, chatId, sessionKey, usage, prompt, { replyTo: promptMessageId(ctx), ...options });
+  await notInFeed(() => sendStatusLine(ctx, chatId, sessionKey, usage, prompt, { replyTo: promptMessageId(ctx), ...options }));
   // The reply buried the card; tasks still running get it back below.
   bringCardDown(sessionKey);
 }
@@ -170,6 +172,6 @@ function promptMessageId(ctx: Context): number | undefined {
 export async function closeSelfStartedTurn(ctx: Context, sessionKey: string): Promise<void> {
   const chatId = ctx.chat?.id;
   if (chatId === undefined) return;
-  await sendStatusLine(ctx, chatId, sessionKey, getPtyProvider().refreshUsage(sessionKey));
+  await notInFeed(() => sendStatusLine(ctx, chatId, sessionKey, getPtyProvider().refreshUsage(sessionKey)));
   bringCardDown(sessionKey);
 }

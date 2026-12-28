@@ -67,7 +67,15 @@ export interface ThreadInfo {
   deleted?: true;
 }
 
-export type ItemKind = 'prompt' | 'reply' | 'tools' | 'command' | 'answer' | 'note' | 'error';
+/** `said`: by the bot itself, and not by Claude. */
+export type ItemKind = 'prompt' | 'reply' | 'tools' | 'command' | 'answer' | 'note' | 'error' | 'said';
+
+/** A button of something the bot said: what to send back when it is pressed, or the link it opens. */
+export interface ItemButton {
+  text: string;
+  data?: string;
+  url?: string;
+}
 
 export interface ToolCall {
   name: string;
@@ -83,6 +91,9 @@ export interface Item {
   /** Safe to put in the page as it is: made by markdown-html.ts. */
   html?: string;
   tools?: ToolCall[];
+  rows?: ItemButton[][];
+  /** What to call it when a button of it is pressed. */
+  message?: number;
 }
 
 /** What Claude's last reply ran on, and how full the conversation is. */
@@ -97,7 +108,8 @@ export interface Usage {
 }
 
 /**
- * Items of a thread's conversation from number `from` on. Whoever has items
+ * Items of a thread's conversation from number `from` on: what is in Claude Code's
+ * log, with what the bot said itself in between. Whoever has items
  * from there on already drops them: they changed, or a /rewind took them back.
  */
 export interface ItemsMessage {
@@ -163,13 +175,14 @@ export interface SendRequest {
 }
 
 export interface SendAnswer {
-  /** Something for Claude, the answer to an open question, or a command of the bot's, answered in Telegram. */
+  /** Something for Claude, the answer to an open question, or a command of the bot's. */
   as: 'prompt' | 'answer' | 'command';
 }
 
-/** A button of a question that the user pressed. */
+/** A button that the user pressed. */
 export interface TapRequest {
   key: string;
+  /** The question, or the item's `message`. */
   question: number;
   data: string;
 }

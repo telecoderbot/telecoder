@@ -16,6 +16,7 @@ import { z } from 'zod';
 import { sessionHistoryDataSchema, type SessionHistoryEntry } from '../claude/session-history.js';
 import { sessionJsonlPath } from '../claude/session-jsonl.js';
 import type { ThreadQuestion } from '../claude/pty-watch.js';
+import { feedFileName, feedSchema, type FeedEntry } from '../telegram/chat-feed-file.js';
 import { readJsonFile } from '../utils/json-store.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import type { BotStatus } from './bot-status.js';
@@ -80,7 +81,8 @@ function questionFor(asked: ThreadQuestion): Question {
 
 /** A bot's files, each read again only when it changed. */
 class CachedFile<T> {
-  private stamp = '';
+  /** Of the file as it was read last. */
+  stamp = '';
   private value: T | undefined;
 
   constructor(private readonly file: string, private readonly schema: z.ZodType<T>) {}
@@ -107,6 +109,7 @@ interface BotFiles {
   sessions: CachedFile<z.infer<typeof sessionHistoryDataSchema>>;
   titles: CachedFile<z.infer<typeof titlesSchema>>;
   deleted: CachedFile<z.infer<typeof deletedSchema>>;
+  feed: CachedFile<z.infer<typeof feedSchema>>;
   threads: StoredThread[];
 }
 
@@ -130,6 +133,7 @@ export class ThreadStore {
           sessions: new CachedFile(path.join(this.dir, `sessions-${id}.json`), sessionHistoryDataSchema),
           titles: new CachedFile(path.join(this.dir, `thread-titles-${id}.json`), titlesSchema),
           deleted: new CachedFile(path.join(this.dir, `deleted-threads-${id}.json`), deletedSchema),
+          feed: new CachedFile(path.join(this.dir, feedFileName(id)), feedSchema),
           threads: [],
         };
         this.bots.set(id, files);
@@ -137,6 +141,20 @@ export class ThreadStore {
       const changed = [files.sessions.refresh(), files.titles.refresh(), files.deleted.refresh()];
       if (changed.includes(true)) files.threads = threadsOf(id, files);
     }
+  }
+
+  /** Changes whenever a bot said something. */
+  feedStamp(botId: string): string {
+    const feed = this.bots.get(botId)?.feed;
+    feed?.refresh();
+    return feed?.stamp ?? '';
+  }
+
+  /** What a bot said in a thread itself, the oldest first. */
+  saidIn(botId: string, sessionKey: string): FeedEntry[] {
+    const feed = this.bots.get(botId)?.feed;
+    feed?.refresh();
+    return (feed?.get()?.entries ?? []).filter((entry) => entry.sessionKey === sessionKey && entry.kind !== 'question');
   }
 
   /** Every thread, with what the bots say each is doing. */

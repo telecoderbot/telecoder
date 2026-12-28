@@ -119,7 +119,8 @@ import { groupMentionMiddleware } from './middleware/group-mention.middleware.js
 import { groupRoleMiddleware } from './middleware/group-role.middleware.js';
 import { trackForceReplyPrompts } from '../telegram/force-reply-tracker.js';
 import { answerWebTaps } from './web-taps.js';
-import { trackQuestionMessages } from '../telegram/question-messages.js';
+import { noteCommand } from '../telegram/chat-feed.js';
+import { trackChat } from '../telegram/track-chat.js';
 import { letTapsGoUnanswered } from '../telegram/unanswered-taps.js';
 import { trackCardBurial } from '../telegram/background-activity-card.js';
 import { initThreadTitles } from '../telegram/thread-titles.js';
@@ -135,7 +136,8 @@ import { initThreadsSetup } from '../telegram/threads-setup.js';
 import { handlePollVote } from './handlers/poll-vote.js';
 import { captureSecretMessages, handleSecretCallback } from '../claude/secret-request.js';
 import { captureTypedAnswers } from '../claude/typed-answer.js';
-import { registerBotCommandName } from '../claude/command-parser.js';
+import { getSessionKeyFromCtx } from '../utils/session-key.js';
+import { commandIn, getBotCommandNames, registerBotCommandName } from '../claude/command-parser.js';
 import { buildCommandMenu, setCommandCatalog } from './command-catalog.js';
 import { handleCommandFixCallback } from './handlers/command-fallback.js';
 import { withRunningNote } from './handlers/running-note.js';
@@ -308,8 +310,8 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
 
   // What a button does is no matter of whether Telegram gets the answer to the tap.
   letTapsGoUnanswered(bot);
-  // What the web app shows of the questions in the chats, and what it hears of a button pressed there.
-  trackQuestionMessages(bot);
+  // What the web app shows of what the bot says and asks, and what it hears of a button pressed there.
+  trackChat(bot);
   answerWebTaps(bot);
 
   // Register command menu for autocomplete (non-blocking). The list lives in
@@ -397,6 +399,15 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // the user's own words, and leaves the stream here for the same reason. So
   // does one sent at a Claude Code dialog that takes text.
   bot.use(captureTypedAnswers);
+
+  // A command of the bot's goes in what the web app shows, ahead of its answer.
+  bot.use((ctx, next) => {
+    const text = ctx.message?.text;
+    const name = text === undefined ? undefined : commandIn(text);
+    const keyInfo = name !== undefined && getBotCommandNames().has(name) ? getSessionKeyFromCtx(ctx) : null;
+    if (keyInfo) noteCommand(keyInfo.sessionKey, keyInfo.chatId, text!);
+    return next();
+  });
 
   // Register through `cmd` rather than `bot.command` directly so the set of
   // names TeleCoder claims stays discoverable at runtime. Registration order

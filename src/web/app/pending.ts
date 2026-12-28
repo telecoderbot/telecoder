@@ -130,8 +130,8 @@ export function describePending({ state, as, waits, problem }: PendingMessage): 
   if (state === 'sending') return 'Sending…';
   if (state === 'delayed') return 'The bot is away. It goes as soon as that is back.';
   if (state === 'failed') return `Not sent. ${problem ?? ''}`.trim();
-  if (as === 'command') return 'The answer is in Telegram';
+  if (as === 'command') return 'The bot has it';
   if (as === 'answer') return 'Your answer to the question';
-  if (state === 'over') return 'Not in this conversation. Telegram says what came of it.';
+  if (state === 'over') return 'Not in this conversation';
   return waits ? 'Claude gets it at its next step' : 'Sent';
 }

@@ -156,7 +156,7 @@ import { sanitizeError } from '../../utils/sanitize.js';
 import { forceReplyFlow } from '../../telegram/force-reply-tracker.js';
 import { isRefusedForGood, takesNothingYet } from '../../telegram/outbox.js';
 import { getSessionKeyFromCtx, parseSessionKey, type SessionKey } from '../../utils/session-key.js';
-import type { QuestionMessage } from '../../telegram/question-messages.js';
+import { notInFeed, type FeedEntry } from '../../telegram/chat-feed.js';
 import { albumParts, allIn, bundleParts, firstWords, leading, wasSplit } from './gathered.js';
 import { stripBotMention } from './group-mention.middleware.js';
 import { isSecondPass, markSecondPass } from './second-pass.js';
@@ -682,14 +682,17 @@ function reminderButtons({ messageId }: ParkedMessage): { text: string; callback
  * the web app. In Telegram the question is a reply to the message, which is what
  * shows what it's about. Here the message is quoted below it.
  */
-export function questionsAboutSetAside(sessionKey: SessionKey): QuestionMessage[] {
+export function questionsAboutSetAside(sessionKey: SessionKey): FeedEntry[] {
   return [...parked.values()].flatMap((message) => {
     if (message.sessionKey !== sessionKey || message.reminderId === undefined) return [];
     const asks = `${questionFor(message).split('\n')[0]}\n`;
     const about = wordsOf(message);
     return [{
+      id: message.reminderId,
+      kind: 'question' as const,
       sessionKey,
       chatId: message.chatId,
+      at: 0,
       messageId: message.reminderId,
       text: asks + about,
       entities: [{ type: 'blockquote' as const, offset: asks.length, length: about.length }],
@@ -702,7 +705,8 @@ export function questionsAboutSetAside(sessionKey: SessionKey): QuestionMessage[
 async function postReminder(api: Api, key: string, message: ParkedMessage): Promise<void> {
   const again = message.reminderId !== undefined;
   try {
-    const sent = await api.sendMessage(message.chatId, questionFor(message), {
+    // The web app shows it as a question of its own, from questionsAboutSetAside.
+    const sent = await notInFeed(() => api.sendMessage(message.chatId, questionFor(message), {
       // Unlike the ack this does buzz: its whole job is to reach someone who has
       // looked away. Asked again it doesn't, since that only keeps it in view.
       // The message it hangs off is what shows what's being asked about, and
@@ -711,7 +715,7 @@ async function postReminder(api: Api, key: string, message: ParkedMessage): Prom
       reply_markup: { inline_keyboard: [reminderButtons(message)] },
       ...(again ? { disable_notification: true } : {}),
       ...(message.threadId !== undefined ? { message_thread_id: message.threadId } : {}),
-    });
+    }));
     // The notice, or the question this one replaces, would only sit above the
     // reply saying what this now says below it.
     const superseded = again ? message.reminderId : message.noticeId;

@@ -62,7 +62,9 @@ reasoning — the commit bodies are the long form, this is the index.
   that finds deleted threads too, and the conversations themselves. You can send
   messages from it, which the bot treats like ones from Telegram and posts there too, and
   answer questions, forms, permission prompts and plans with their buttons. A status bar has the
-  model, the effort and how full the context is, also while Claude works. After a rebuild it
+  model, the effort and how full the context is, also while Claude works. What the bot
+  says itself, like the answer to `/model`, shows there with its buttons. That and Claude's
+  questions don't go through Telegram, so they work while Telegram refuses the bot's messages. After a rebuild it
   starts again by itself.
   It's made to be fast and for the keyboard, with shortcuts you can change. It only runs when you start it, on a socket only your
   user can open, which you reach over SSH. The link it prints holds a key, so nothing

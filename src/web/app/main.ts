@@ -84,6 +84,7 @@ const view = new ThreadView(byId('pane'), {
   older: (key, limit) => store.older(key, limit),
   pending: (key) => store.pending.of(key),
   isWorking: (key) => store.threads.get(key)?.state === 'working',
+  press: (key, message, data) => store.tap(key, message, data),
 }, byId('to-end'));
 const composer = new Composer(box, byId<HTMLButtonElement>('send'), (key, text) => {
   store.send(key, text);

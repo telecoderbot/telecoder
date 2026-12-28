@@ -29,6 +29,8 @@ import type { Item, ItemKind, ToolCall, Usage } from './protocol.js';
 const CHUNK_BYTES = 2 * 1024 * 1024;
 const MAX_TOOL_DETAIL = 200;
 const NEWLINE = 10;
+// eslint-disable-next-line no-control-regex
+const ANSI_STYLE = /\x1b\[[\d;]*m/g;
 
 interface Entry {
   id: string;
@@ -97,6 +99,10 @@ export class Transcript {
 
   idAt(index: number): string | undefined {
     return this.entries[index]?.id;
+  }
+
+  timeAt(index: number): number | undefined {
+    return this.entries[index]?.at;
   }
 
   items(from: number, to = this.entries.length): Item[] {
@@ -248,6 +254,12 @@ export class Transcript {
 
     const kind = said ? userTextKind(said) : 'prompt';
     if (kind === 'note') {
+      const printed = /^<local-command-stdout>([\s\S]*)<\/local-command-stdout>$/.exec(said)?.[1];
+      // Of a /compact the log has a note of its own.
+      if (printed?.trim() && !/^\W*(?:\[\d+m)?Compacted\b/.test(printed)) {
+        this.entries.push({ id, kind: 'said', at, text: printed.replace(ANSI_STYLE, '').trim() });
+        return before;
+      }
       if (!/^\[Request interrupted/.test(said)) return before;
       this.entries.push({ id, kind: 'note', at, text: 'Interrupted' });
       return before;

@@ -1,13 +1,21 @@
 // What is typed in the web app reaches Claude as if it had been typed in the thread:
 // it shows up there, starts a turn whose reply comes in Telegram, and answers an open
-// question. So does a button pressed in the app. The scenario talks to the bot's socket, as
+// question. So does a button pressed in the app. What the bot says itself is there for the app. The scenario talks to the bot's socket, as
 // `telecoder web` does.
 import { randomBytes, randomUUID } from 'node:crypto';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import net from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
 const SOCKET = path.join(homedir(), '.telecoder/watch/telecoder_e2e_bot.sock');
+
+/** The feed written last: the test bot's, which has just answered. */
+const FEED = () => {
+  const dir = path.join(homedir(), '.telecoder');
+  return readdirSync(dir).filter((name) => /^chat-feed-\d+\.json$/.test(name)).map((name) => path.join(dir, name))
+    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+};
 
 /** Ask the bot something, and get its first answer. `later` resolves to the one after. */
 function ask(request) {
@@ -76,5 +84,25 @@ export default {
     if (tapped.type !== 'tapped') throw new Error(`The bot said ${JSON.stringify(tapped)} to the button`);
     await user.waitFor((m) => /FRUIT=\W*Pear/i.test(m.text), { after: second.id, what: 'Claude repeating the answer of the button' });
     await user.waitFor((m) => m.id === second.id && m.text.includes('Answered: Pear'), { after: second.id - 1, what: 'the question closing in Telegram' });
+
+    // What the bot says itself is in its file for the app, and a button there does what it does in Telegram.
+    const { key } = sessions[0];
+    const feed = () => JSON.parse(readFileSync(FEED(), 'utf8')).entries.filter((entry) => entry.sessionKey === key);
+    const command = await type('/footer');
+    if (command.as !== 'command') throw new Error(`A command was taken as ${JSON.stringify(command)}`);
+    const menu = await user.waitForButton(/Show session: On/, { after: second.id, what: 'the menu of /footer' });
+    const [typed, said] = feed().slice(-2);
+    if (typed.kind !== 'command' || typed.text !== '/footer') throw new Error(`The feed has ${JSON.stringify(typed)} for the command`);
+    const toggle = said.rows.flat().find(({ text }) => text.includes('Show session: On'));
+    const pressed = ask({ op: 'tap', id: randomUUID(), key, message: said.id, data: toggle.data });
+    const told = await pressed.next();
+    pressed.close();
+    if (told.type !== 'tapped') throw new Error(`The bot said ${JSON.stringify(told)} to the button of /footer`);
+    await user.waitFor((m) => m.id === menu.id && m.text.includes('Show session: ON'), { after: menu.id - 1, what: 'the menu changing in Telegram' });
+    if (!feed().at(-1).text.includes('Show session: ON')) throw new Error('The feed still has the menu as it was');
+    // Claude's words are in its log. Here they would show twice.
+    const twice = feed().filter(({ kind, text }) => kind === 'said' && !text.startsWith('📍 Footer') && (text.includes('FRUIT=') || text.includes(word.toLowerCase())));
+    if (twice.length > 0) throw new Error(`The feed has what Claude said: ${JSON.stringify(twice)}`);
+    console.log(`    The feed: ${feed().map(({ kind, text }) => `${kind} ${JSON.stringify(text.slice(0, 40))}`).join(', ')}`);
   },
 };

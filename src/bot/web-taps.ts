@@ -3,8 +3,8 @@
  * socket (claude/pty-watch.ts).
  *
  * A press goes through the whole middleware chain as a tap in Telegram does, on
- * the question's own message. So the same code answers it, and closes it in
- * Telegram too. What Telegram would show for a moment over the chat goes back to
+ * the message the button is on. So the same code sees to it, and changes the
+ * message in Telegram too. What Telegram would show for a moment over the chat goes back to
  * the app.
  */
 
@@ -12,6 +12,7 @@ import { randomInt } from 'crypto';
 import type { Bot } from 'grammy';
 import type { Update } from 'grammy/types';
 import { NotNowError, type WebTap, type WebTapDone } from '../claude/pty-watch.js';
+import { feedOf } from '../telegram/chat-feed.js';
 import { isClosing } from '../utils/closing.js';
 import { sanitizeError } from '../utils/sanitize.js';
 import { parseSessionKey } from '../utils/session-key.js';
@@ -37,41 +38,43 @@ export function answerWebTaps(bot: Bot): void {
 }
 
 /** Press a button. Resolves with what it says to that, once the press is taken. */
-export async function takeWebTap(bot: Bot, { key, message: messageId, data }: WebTap): Promise<WebTapDone> {
+export async function takeWebTap(bot: Bot, { key, message: id, data }: WebTap): Promise<WebTapDone> {
   const { chatId, threadId } = parseSessionKey(key);
   if (chatId < 0) throw new Error('A question in a group is answered in Telegram, where everybody sees who did.');
-  const question = openQuestions(key).find((one) => one.messageId === messageId);
+  const pressed = openQuestions(key).find((one) => one.id === id)
+    ?? feedOf(key).find((one) => one.id === id && one.kind === 'said');
   // What the app shows can be a moment old.
-  if (!question?.rows.flat().some((button) => button.data === data)) throw new Error('This question is closed, or it changed.');
+  if (!pressed?.rows.flat().some((button) => button.data === data)) throw new Error('This button is gone, or it changed.');
   if (isClosing()) throw new NotNowError('The bot is restarting.');
 
   const known = resolveUser(String(chatId));
   const from = { id: chatId, is_bot: false, first_name: known?.name ?? '', ...(known?.username ? { username: known.username } : {}) };
-  const id = `${OURS}${randomInt(2 ** 47)}`;
+  const tapId = `${OURS}${randomInt(2 ** 47)}`;
   const update = {
     update_id: UPDATE_IDS_BELOW - randomInt(2 ** 47),
     callback_query: {
-      id,
+      id: tapId,
       from,
       chat_instance: OURS,
       data,
       message: {
-        message_id: messageId,
+        // Its own id until Telegram has given it one. An edit under it gets there too (telegram/track-chat.ts).
+        message_id: pressed.messageId ?? pressed.id,
         date: Math.floor(Date.now() / 1000),
         chat: { id: chatId, type: 'private', first_name: from.first_name },
         from: bot.botInfo,
-        text: question.text,
-        ...(question.entities ? { entities: question.entities } : {}),
-        reply_markup: { inline_keyboard: question.rows.map((row) => row.map((button) => ({ text: button.text, callback_data: button.data }))) },
+        text: pressed.text,
+        ...(pressed.entities ? { entities: pressed.entities } : {}),
+        reply_markup: { inline_keyboard: pressed.rows.map((row) => row.map(({ text, data: sends, url }) => (url ? { text, url } : { text, callback_data: sends }))) },
         ...(threadId === undefined ? {} : { message_thread_id: threadId, is_topic_message: true }),
       },
     },
   } as Update;
 
-  const answered = new Promise<string | undefined>((resolve) => { answers.set(id, resolve); });
+  const answered = new Promise<string | undefined>((resolve) => { answers.set(tapId, resolve); });
   const handled = bot.handleUpdate(update)
     .catch((err: unknown) => console.error('[Web] A button pressed in the web app failed:', sanitizeError(err)))
-    .finally(() => answers.delete(id));
+    .finally(() => answers.delete(tapId));
   const text = await Promise.race([answered, handled.then(() => undefined)]);
   return { ...(text ? { text } : {}), handled };
 }

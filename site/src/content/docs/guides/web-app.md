@@ -84,8 +84,7 @@ A message goes to the bot, which treats it like one from Telegram:
 
 - While Claude works, it gets there at Claude's next step, or as the next prompt.
 - While a question is open, it's the answer in your own words, if the question takes one.
-- Commands work too. What Claude Code answers shows in the thread. What TeleCoder answers, as to
-  `/model`, shows in Telegram only.
+- Commands work too, and the answer shows in the thread, from Claude Code as well as from TeleCoder.
 
 The bot also posts what you send in the Telegram thread, with 💻 in front, so the conversation is
 whole there too. When Telegram takes no messages for a while, Claude still gets yours.
@@ -96,6 +95,21 @@ sent stays there, to try again or edit. Threads in a group take messages in Tele
 
 The thread follows what comes in while you're at its end. Scroll up and it stays where you are.
 The ↓ button takes you back, and is filled in when something new arrived.
+
+## What TeleCoder says
+
+What TeleCoder itself says in a thread stands between the messages, in a frame: the answers to its
+commands, notices such as *⏳ Queued behind the running turn*, and errors. The buttons work as they do
+in Telegram, so `/model` and then a click changes the model. When TeleCoder asks you to reply, as `/dir`
+does for a path, your next message is that reply.
+
+The app gets this directly and not through Telegram, and the same goes for what Claude asks. So when
+Telegram takes nothing from the bot for a while, you can go on in the app: answer questions,
+give commands and read the replies. What Telegram missed follows there once it takes messages again,
+except for questions you have answered by then and most answers to commands.
+
+A file the bot sends shows by its name only. The file itself is in Telegram. How a turn is going (the live
+message, the action log, the footer) has its own place in the app, and isn't repeated.
 
 ## Answering questions
 

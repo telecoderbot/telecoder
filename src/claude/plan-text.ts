@@ -34,7 +34,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { InputFile, type Context } from 'grammy';
 import type { TuiModal } from './tui-modal.js';
-import { noteQuestionPlan } from '../telegram/question-messages.js';
+import { noteQuestionPlan, notInFeed } from '../telegram/chat-feed.js';
 import { sendMarkdown } from '../telegram/send.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { sanitizeError, sanitizePath } from '../utils/sanitize.js';
@@ -221,13 +221,13 @@ export async function showPlan(
         thread,
       );
     } else if (plan.length > MAX_INLINE_CHARS) {
-      await ctx.api.sendDocument(
+      await notInFeed(() => ctx.api.sendDocument(
         chatId,
         new InputFile(Buffer.from(plan, 'utf8'), path.basename(file ?? 'plan.md')),
         { ...thread, caption: "📋 Claude's plan. It is too long to post as messages, so here is the file." },
-      );
+      ));
     } else {
-      await sendMarkdown(ctx.api, chatId, `📋 **Claude's plan**\n\n${plan}`, thread);
+      await notInFeed(() => sendMarkdown(ctx.api, chatId, `📋 **Claude's plan**\n\n${plan}`, thread));
     }
     return digest;
   } catch (err) {

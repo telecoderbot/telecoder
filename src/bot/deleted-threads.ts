@@ -27,6 +27,7 @@
  * disk, so /threadcleanup doesn't offer a deleted thread again after a restart.
  */
 
+import { notInFeed } from '../telegram/chat-feed.js';
 import * as path from 'path';
 import { z } from 'zod';
 import { GrammyError, type Api, type Bot } from 'grammy';
@@ -143,11 +144,11 @@ export async function probeThread(
   threadId: number,
 ): Promise<'alive' | 'gone' | 'unknown' | 'unsendable-sent'> {
   try {
-    const sent = await api.sendMessage(chatId, '.', {
+    const sent = await notInFeed(() => api.sendMessage(chatId, '.', {
       message_thread_id: threadId,
       disable_notification: true,
       reply_markup: UNSENDABLE_MARKUP,
-    });
+    }));
     console.error(`[DeletedThreads] The probe of ${chatId}:${threadId} was sent as a message; deleting it`);
     await api.deleteMessage(chatId, sent.message_id).catch(() => {});
     return 'unsendable-sent';

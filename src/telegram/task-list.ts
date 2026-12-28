@@ -22,6 +22,7 @@
  * colours (green tick, orange square) have no equivalent either.
  */
 
+import { notInFeed } from './chat-feed.js';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -399,7 +400,7 @@ export class TaskListDisplay {
     }
 
     await uninterrupted(async () => {
-      const sent = await sendFormatted(api, chatId, message, threadId !== undefined ? { message_thread_id: threadId } : {});
+      const sent = await notInFeed(() => sendFormatted(api, chatId, message, threadId !== undefined ? { message_thread_id: threadId } : {}));
       s.messageId = sent.message_id;
       s.lastText = message.text;
       s.shownFor = id;
@@ -426,7 +427,7 @@ export class TaskListDisplay {
     if (!message) return false;
     const { threadId, chatId } = parseSessionKey(sessionKey);
     try {
-      await sendFormatted(api, chatId, message, threadId !== undefined ? { message_thread_id: threadId } : {});
+      await notInFeed(() => sendFormatted(api, chatId, message, threadId !== undefined ? { message_thread_id: threadId } : {}));
     } catch (err) {
       console.error('[TaskList] Failed to show restored list:', err instanceof Error ? err.message : err);
       return false;

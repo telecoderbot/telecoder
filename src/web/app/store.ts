@@ -14,7 +14,7 @@ import { Pending } from './pending.js';
 import { applyItems, prependItems, type Conversation } from './conversation.js';
 
 /** Raise when Item or its HTML changes: what browsers kept is dropped then. */
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const KEPT_ITEMS = 120;
 const FETCH_AHEAD = 40;
 const FETCHES_AT_ONCE = 3;
@@ -250,7 +250,7 @@ export class Store {
     void this.deliver({ id, key, text, client: clientId });
   }
 
-  /** Press a button of a question. Resolves with what the bot says to it, if anything. */
+  /** Press a button of a question, or of something the bot said. Resolves with what the bot says to it, if anything. */
   async tap(key: string, question: number, data: string): Promise<string | undefined> {
     return (await post<TapAnswer>('/api/tap', { key, question, data } satisfies TapRequest)).text;
   }

@@ -197,7 +197,7 @@ export async function start(): Promise<Running> {
   // Telegram refuses, so it goes round the stand-in once more.
   (await import('../../src/telegram/live-pace.js')).watchPace(bot);
   // And so do these, which keep what the web app shows of a question and hears of a button.
-  (await import('../../src/telegram/question-messages.js')).trackQuestionMessages(bot);
+  (await import('../../src/telegram/track-chat.js')).trackChat(bot);
   (await import('../../src/bot/web-taps.js')).answerWebTaps(bot);
   for (const chat of [CHAT, GROUP]) sessionManager.createSession(String(chat), HOME);
   if (fx.btw) sessionManager.setClaudeSessionId(String(CHAT), 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');

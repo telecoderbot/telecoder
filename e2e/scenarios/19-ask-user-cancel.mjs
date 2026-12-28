@@ -24,7 +24,8 @@ export default {
     await user.waitFor((m) => m.id === question.id && /🛑 Cancelled/.test(m.text) && m.buttons.flat().length === 0,
       { after: question.id - 1, what: 'the question closing as cancelled', timeout: 60_000 });
     await promptAfter(user, question.id);
-    const carriedOn = (await user.waitForQuiet({ after: question.id, quietMs: 3000 })).find((m) => /FRUIT=/.test(m.text));
+    // At the start of a line: the footer's recap can quote the prompt.
+    const carriedOn = (await user.waitForQuiet({ after: question.id, quietMs: 3000 })).find((m) => /^FRUIT=/m.test(m.text));
     if (carriedOn) throw new Error(`Claude carried on after Cancel: ${carriedOn.text.slice(0, 120)}`);
 
     const sent2 = await user.send(

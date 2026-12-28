@@ -281,6 +281,36 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     await page.evaluate('(() => { const box = document.getElementById("message"); box.select(); document.execCommand("delete"); })()');
   }, 30_000);
 
+  it('shows what the bot says itself, and presses its buttons', async () => {
+    const entry = { kind: 'said', sessionKey: '5:1', chatId: 5, messageId: 9 };
+    const model = (text: string, ...labels: string[]) => ({
+      ...entry, id: 3e9 + 1, at: Date.now(), text, rows: [labels.map((label) => ({ text: label, data: `model:${label}` })), [{ text: 'Docs', url: 'https://example.com' }]],
+    });
+    const say = (...entries: object[]) => fs.writeFileSync(path.join(fixture.dir, `chat-feed-${BOT}.json`), JSON.stringify({ entries }));
+    const command = { ...entry, id: 3e9, kind: 'command', at: Date.now(), text: '/model', rows: [] };
+    await page.press('0', ['alt'], 'Digit0');
+    await page.press('1', ['alt'], 'Digit1');
+    expect(await title()).toBe('Thread 1');
+    const last = 'document.querySelector(".scroller:not(.away) .content").lastElementChild';
+    say(command, model('On <Opus>', 'Sonnet', 'Haiku'));
+    await page.until(`${last}.matches(".item.said")`);
+    expect(await page.evaluate(`${last}.querySelector(".plain").textContent + "|" + ${last}.previousElementSibling.textContent`)).toBe('On <Opus>|/model');
+    expect(await page.evaluate(`${last}.querySelector("a.button").href`)).toBe('https://example.com/');
+    await page.until(`Math.abs(${TO_END}) < 2`);
+
+    taps.length = 0;
+    setTapTaker(async (tap) => {
+      taps.push(tap);
+      say(command, model('On Sonnet', 'Opus', 'Haiku'));
+      return { text: 'Model set', handled: Promise.resolve() };
+    });
+    await page.evaluate(`${last}.querySelector("button").click()`);
+    await page.until(`${last}.querySelector(".plain").textContent === "On Sonnet"`);
+    expect(taps).toEqual([{ key: '5:1', message: 3e9 + 1, data: 'model:Sonnet' }]);
+    say();
+    await page.until(`!${last}.matches(".item.said")`);
+  });
+
   it('says what the thread runs on and how full it is, as it goes', async () => {
     const bar = () => page.evaluate<string[]>('[...document.querySelectorAll("#status > :not([hidden])")].map((e) => e.textContent)');
     fixture.append(1, { type: 'assistant', uuid: 'usage-1', effort: 'high', message: {

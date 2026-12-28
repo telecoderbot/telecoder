@@ -9,6 +9,7 @@
  * run again (bot.ts), and asks again when it had no answer yet.
  */
 
+import { inFeed } from '../../../telegram/chat-feed.js';
 import { Context } from 'grammy';
 import { sessionManager } from '../../../claude/session-manager.js';
 import { scoped, type Journal } from '../../../claude/journal.js';
@@ -63,7 +64,7 @@ async function askBtw(ctx: Context, sessionKey: string, question: string): Promi
         console.debug('[btw] receipt edit failed:', err instanceof Error ? err.message : err);
       }
     }
-    if ('answer' in outcome) await messageSender.sendMessage(ctx, formatSideAnswer(question, outcome.answer));
+    if ('answer' in outcome) await inFeed(() => messageSender.sendMessage(ctx, formatSideAnswer(question, outcome.answer)));
     else await ctx.reply(outcome.problem);
   });
 }

@@ -9,7 +9,7 @@
  * what you read in place when a guess turns out wrong.
  */
 
-import type { Item } from '../protocol.js';
+import type { Item, ItemButton } from '../protocol.js';
 import type { Conversation } from './conversation.js';
 import { el } from './dom.js';
 import { describePending, type PendingMessage } from './pending.js';
@@ -53,11 +53,27 @@ function toolsElement(item: Item, open: boolean): HTMLElement {
   return details;
 }
 
+function buttonElement({ text, data, url }: ItemButton, message: number | undefined): HTMLElement {
+  if (url !== undefined) {
+    const link = el('a', 'button', text) as HTMLAnchorElement;
+    if (/^(?:https?|tg):/.test(url)) link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    return link;
+  }
+  const made = el('button', '', text) as HTMLButtonElement;
+  made.type = 'button';
+  made.dataset.press = data;
+  made.dataset.message = String(message);
+  return made;
+}
+
 function itemElement(item: Item, toolsOpen: boolean): HTMLElement {
   const element = el('article', `item ${item.kind}`);
   if (item.kind === 'tools') element.append(toolsElement(item, toolsOpen));
   // Escaped by the server (markdown-html.ts), and the page's policy runs no script in it.
   else element.innerHTML = item.html ?? '';
+  if (item.rows) element.append(...item.rows.map((row) => el('div', 'answers', ...row.map((button) => buttonElement(button, item.message)))));
   if (item.at) element.title = new Date(item.at).toLocaleString();
   return element;
 }
@@ -78,7 +94,8 @@ function pendingElement(message: PendingMessage): HTMLElement {
 
 /** Whether two versions of an item are drawn the same. */
 function same(a: Item | undefined, b: Item | undefined): boolean {
-  return a === b || (!!a && !!b && a.id === b.id && a.html === b.html && a.tools?.length === b.tools?.length);
+  return a === b || (!!a && !!b && a.id === b.id && a.html === b.html && a.tools?.length === b.tools?.length
+    && JSON.stringify(a.rows) === JSON.stringify(b.rows));
 }
 
 export class ThreadView {
@@ -97,10 +114,36 @@ export class ThreadView {
       older: (key: string, limit: number) => Promise<void>;
       pending: (key: string) => PendingMessage[];
       isWorking: (key: string) => boolean;
+      /** Press a button of something the bot said. Resolves with what it says to that, if anything. */
+      press: (key: string, message: number, data: string) => Promise<string | undefined>;
     },
     /** Shown while you are further up: goes to the end. */
     private readonly jump: HTMLElement,
-  ) {}
+  ) {
+    host.addEventListener('click', (event) => {
+      const button = (event.target as Element).closest<HTMLButtonElement>('button[data-press]');
+      if (button && this.current) void this.press(this.current.key, button);
+    });
+  }
+
+  /** What the button does shows by itself, when the bot changes what it said. */
+  private async press(key: string, button: HTMLButtonElement): Promise<void> {
+    const item = button.closest('.item')!;
+    const buttons = [...item.querySelectorAll<HTMLButtonElement>('button[data-press]')];
+    for (const one of buttons) one.disabled = true;
+    button.classList.add('pressed');
+    item.querySelector('.told')?.remove();
+    let told: string | undefined;
+    try {
+      told = await this.source.press(key, Number(button.dataset.message), button.dataset.press!);
+    } catch (err) {
+      told = err instanceof Error && err.message ? err.message : 'That didn\'t get there. Try again.';
+    }
+    for (const one of buttons) one.disabled = false;
+    button.classList.remove('pressed');
+    if (told) item.append(el('p', 'told', told));
+    this.follow();
+  }
 
   /** Put a thread on the screen, from what is here already. */
   show(key: string): void {

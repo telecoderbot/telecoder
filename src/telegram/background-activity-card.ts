@@ -33,6 +33,7 @@
  * with events on it stays where they happened.
  */
 
+import { notInFeed } from './chat-feed.js';
 import { GrammyError, type Bot } from 'grammy';
 import { blockedUntil, liveGap } from './live-pace.js';
 import { EntityText, sliceMessage, type EntityMessage } from './entities.js';
@@ -578,12 +579,13 @@ function retireReplaced(state: CardState): void {
  */
 async function sendCard(state: CardState, card: EntityMessage, silent: boolean): Promise<number | null> {
   if (!botRef) return null;
+  const { api } = botRef;
   const opts = {
     ...(state.threadId !== undefined ? { message_thread_id: state.threadId } : {}),
     ...(silent ? { disable_notification: true } : {}),
   };
   try {
-    const msg = await sendFormatted(botRef.api, state.chatId, card, opts);
+    const msg = await notInFeed(() => sendFormatted(api, state.chatId, card, opts));
     return msg.message_id;
   } catch (err) {
     if (noteRateLimit(state, err)) return null;
