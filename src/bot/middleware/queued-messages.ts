@@ -768,7 +768,7 @@ async function remindWhereIdle(): Promise<void> {
       }
       if (!sessionIsIdle(message.sessionKey)) continue;
       // Refused now, or still to come below an answer that was: ask later.
-      if (takesNothingYet(message.chatId)) continue;
+      if (takesNothingYet(message.chatId, message.threadId)) continue;
       // A turn Claude started itself is only over once its reply is in the chat,
       // and the question belongs below that.
       await whenRepliesSent(message.sessionKey);

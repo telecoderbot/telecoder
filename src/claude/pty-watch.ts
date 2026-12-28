@@ -143,6 +143,14 @@ export class NotNowError extends Error {}
 /** Turns a message down by throwing what to tell the user. */
 export type WebMessageTaker = (message: WebMessage) => Promise<WebMessageTaken>;
 
+/** Threads that start in the web app, and what puts one in Telegram. */
+export interface WebThreads {
+  /** Start one like the thread `key` is, with this message. Resolves with the key of the new one. */
+  start: (message: WebMessage) => Promise<WebMessageTaken & { key: string }>;
+  /** Resolves to a link to the thread. */
+  putInTelegram: (key: string) => Promise<string>;
+}
+
 interface Watcher {
   socket: net.Socket;
   /** Output that arrived before the snapshot was taken; null once live. */
@@ -163,6 +171,7 @@ let botName = '';
 let statusSource: StatusSource | null = null;
 let messageTaker: WebMessageTaker | null = null;
 let tapTaker: WebTapTaker | null = null;
+let webThreads: WebThreads | null = null;
 /** Who follows the status, what each was last told, and which threads they have open. */
 const statusFollowers = new Map<net.Socket, { told: string; open: string[] }>();
 let statusTimer: NodeJS.Timeout | null = null;
@@ -264,6 +273,20 @@ export function setTapTaker(taker: WebTapTaker | null): void {
   tapTaker = taker;
 }
 
+/** Who sees to threads that start in the web app. */
+export function setWebThreads(threads: WebThreads | null): void {
+  webThreads = threads;
+}
+
+async function putInTelegram(socket: net.Socket, id: string, key: string): Promise<void> {
+  try {
+    if (!webThreads) throw new NotNowError('The bot is starting.');
+    send(socket, { type: 'placed', id, url: await webThreads.putInTelegram(key) });
+  } catch (err) {
+    send(socket, { type: 'refused', id, message: err instanceof Error ? err.message : 'It went wrong.', later: err instanceof NotNowError });
+  }
+}
+
 async function takeTap(socket: net.Socket, id: string, tap: WebTap): Promise<void> {
   if (!tapTaker) {
     send(socket, { type: 'refused', id, message: 'The bot is starting.', later: true });
@@ -280,14 +303,15 @@ async function takeTap(socket: net.Socket, id: string, tap: WebTap): Promise<voi
   }
 }
 
-async function takeMessage(socket: net.Socket, { id, key, text }: WebMessage): Promise<void> {
-  if (!messageTaker) {
+async function takeMessage(socket: net.Socket, { id, key, text }: WebMessage, taker: WebThreads['start'] | WebMessageTaker | null | undefined): Promise<void> {
+  if (!taker) {
     send(socket, { type: 'refused', id, message: 'The bot is starting.', later: true });
     return;
   }
   try {
-    const { as, handled } = await messageTaker({ id, key, text });
-    send(socket, { type: 'sent', id, as });
+    const taken = await taker({ id, key, text });
+    const { as, handled } = taken;
+    send(socket, { type: 'sent', id, as, ...('key' in taken ? { key: taken.key } : {}) });
     await handled;
     send(socket, { type: 'handled', id });
   } catch (err) {
@@ -385,8 +409,10 @@ function onConnection(socket: net.Socket): void {
         followStatus(socket, Array.isArray(request.open) ? request.open.filter((key) => typeof key === 'string').slice(0, MAX_OPEN) : []);
       } else if (request?.op === 'judge' && statusSource) {
         void judge(socket);
-      } else if (request?.op === 'send' && typeof request.id === 'string' && typeof request.key === 'string' && typeof request.text === 'string') {
-        void takeMessage(socket, { id: request.id, key: request.key, text: request.text });
+      } else if ((request?.op === 'send' || request?.op === 'start') && typeof request.id === 'string' && typeof request.key === 'string' && typeof request.text === 'string') {
+        void takeMessage(socket, { id: request.id, key: request.key, text: request.text }, request.op === 'send' ? messageTaker : webThreads?.start);
+      } else if (request?.op === 'telegram' && typeof request.id === 'string' && typeof request.key === 'string') {
+        void putInTelegram(socket, request.id, request.key);
       } else if (request?.op === 'tap' && typeof request.id === 'string' && typeof request.key === 'string'
         && typeof request.message === 'number' && typeof request.data === 'string') {
         void takeTap(socket, request.id, { key: request.key, message: request.message, data: request.data });

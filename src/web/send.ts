@@ -17,6 +17,8 @@ interface Answer {
   as?: WebMessageTaken['as'];
   message?: string;
   text?: string;
+  key?: string;
+  url?: string;
   later?: boolean;
 }
 
@@ -46,7 +48,7 @@ function askBot(socketPath: string, request: object, onHandled?: () => void): Pr
         if (taken) {
           if (answer.type === 'handled') onHandled?.();
           socket.destroy();
-        } else if (answer.type === 'sent' || answer.type === 'tapped') {
+        } else if (answer.type === 'sent' || answer.type === 'tapped' || answer.type === 'placed') {
           taken = true;
           resolve(answer);
           if (!onHandled) socket.destroy();
@@ -71,6 +73,17 @@ function askBot(socketPath: string, request: object, onHandled?: () => void): Pr
 export async function sendToBot(socketPath: string, message: WebMessage, onHandled: () => void): Promise<Pick<WebMessageTaken, 'as'>> {
   const { as } = await askBot(socketPath, { op: 'send', ...message }, onHandled);
   return { as: as! };
+}
+
+/** The same for the first message of a new thread, one like the thread of `message.key`. Resolves with the new one's key too. */
+export async function startInBot(socketPath: string, message: WebMessage, onHandled: () => void): Promise<Pick<WebMessageTaken, 'as'> & { key: string }> {
+  const { as, key } = await askBot(socketPath, { op: 'start', ...message }, onHandled);
+  return { as: as!, key: key! };
+}
+
+/** Put a thread in Telegram. Resolves with the link to it there. */
+export async function putInTelegram(socketPath: string, key: string): Promise<string> {
+  return (await askBot(socketPath, { op: 'telegram', id: randomUUID(), key })).url!;
 }
 
 /** Press a button of a question. Resolves with what the bot says to it, if anything. */

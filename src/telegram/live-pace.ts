@@ -11,6 +11,7 @@
  */
 
 import type { Bot } from 'grammy';
+import { staysInApp } from './own-threads.js';
 
 const HOUR_MS = 60 * 60_000;
 /** What a chat gets in an hour, and in a day, before the live edits slow down. */
@@ -43,7 +44,7 @@ export function watchPace(bot: Bot): void {
   bot.api.config.use(async (prev, method, payload, signal) => {
     const res = await prev(method, payload, signal);
     const chatId = (payload as { chat_id?: unknown }).chat_id;
-    if (typeof chatId !== 'number') return res;
+    if (typeof chatId !== 'number' || staysInApp(payload)) return res;
     if (res.ok) {
       if (/^(send(?!ChatAction)|editMessage)/.test(method)) countSent(chatId);
     } else if (res.error_code === 429) {

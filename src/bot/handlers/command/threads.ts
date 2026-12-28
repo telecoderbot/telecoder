@@ -30,6 +30,7 @@ import { judgeThreadsCached, type ThreadSummary, type ThreadVerdict } from '../.
 import { waitingOn, type WaitKind } from '../../../claude/waiting-on-user.js';
 import { hasRunningTasks } from '../../../telegram/background-activity-card.js';
 import { EntityText, type EntityMessage } from '../../../telegram/entities.js';
+import { threadUrl } from '../../../telegram/own-threads.js';
 import { cutLabel } from '../../../telegram/prompt-label.js';
 import { editCallbackMessage, editFormatted, replyFormatted } from '../../../telegram/send.js';
 import { hasImplicitName, threadDisplayName, threadName } from '../../../telegram/thread-titles.js';
@@ -159,8 +160,10 @@ export function renderStatus(
     for (const row of group.slice(0, MAX_LINES_PER_GROUP)) {
       const name = cutLabel(row.name, MAX_NAME_CHARS);
       text.newline().add('• ');
-      if (opts.botUsername) text.link(name, `https://t.me/${opts.botUsername}/${row.threadId}`);
+      const url = threadUrl(opts.botUsername, parseSessionKey(row.sessionKey).chatId, row.threadId);
+      if (url) text.link(name, url);
       else text.add(name);
+      if (opts.botUsername && !url) text.add(' · web app only');
       text.add(' · ');
       if (row.detail) text.add(`${row.detail} · `);
       text.add(formatSpan(row.ageMs));

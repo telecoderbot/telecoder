@@ -54,8 +54,9 @@ import { verifyBotTokenOrExit } from './startup/verify-token.js';
 import { warnIfClaudeNotLoggedIn } from './claude/claude-auth.js';
 import { loadsUserSetup } from './claude/pty-spawn-config.js';
 import { redactSecrets, sanitizeError } from './utils/sanitize.js';
-import { setMessageTaker, setStatusSource, setTapTaker, startWatchServer, stopWatchServer } from './claude/pty-watch.js';
+import { setMessageTaker, setStatusSource, setTapTaker, setWebThreads, startWatchServer, stopWatchServer } from './claude/pty-watch.js';
 import { takeWebTap } from './bot/web-taps.js';
+import { putInTelegram, startWebThread } from './bot/web-threads.js';
 import { judgeForWeb, threadDetails, webStatus } from './bot/web-status.js';
 
 export { requestRestart, requestSiblingRestart, requestRestartAll } from './worker-restart.js';
@@ -323,6 +324,7 @@ async function main() {
   // Not before what waited from before the restart is in line.
   setMessageTaker((message) => takeWebMessage(bot, message));
   setTapTaker((tap) => takeWebTap(bot, tap));
+  setWebThreads({ start: (message) => startWebThread(bot, message), putInTelegram: (key) => putInTelegram(bot, key) });
 
   // The recap in recently used chats after /botrebuild or /botrestart
   let markerHandled = false;

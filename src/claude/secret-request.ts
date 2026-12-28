@@ -54,6 +54,7 @@ import { sanitizeError } from '../utils/sanitize.js';
 import { getSessionKeyFromCtx, parseSessionKey } from '../utils/session-key.js';
 import { isSecondPass } from '../bot/middleware/second-pass.js';
 import { config } from '../config.js';
+import { isLaterMessage } from '../telegram/own-threads.js';
 import { gapBehind, mayHaveMore } from '../telegram/split-text.js';
 import { messageOf, timeLeft, type OpenQuestion } from './ask.js';
 import { closeWithdrawnQuestion, noteAwaitingUser, questionTimeoutMs } from './ask-user.js';
@@ -385,7 +386,7 @@ export function mayBeSecret(sessionKey: string, message: Sent): boolean {
   const entry = pending.get(sessionKey);
   if (entry) return entry.inView(message) && (entry.spent?.includes(text) ?? true);
   const left = leftOpen.get(sessionKey);
-  return left !== undefined && message.message_id > left.messageId && message.date <= left.closedAt;
+  return left !== undefined && isLaterMessage(message.message_id, left.messageId) && message.date <= left.closedAt;
 }
 
 /**
@@ -617,7 +618,7 @@ export async function requestSecret(
     sessionKey,
     userId: chatId,
     // Message ids only go up in a chat, so this goes for a message that gets here late too.
-    inView: ({ message_id, date }) => (messageId !== undefined && message_id > messageId) || (since !== undefined && date >= since),
+    inView: ({ message_id, date }) => (messageId !== undefined && isLaterMessage(message_id, messageId)) || (since !== undefined && date >= since),
     get posting() {
       return posting;
     },

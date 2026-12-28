@@ -110,6 +110,15 @@ export class Pending {
     return this.messages.find((message) => message.id === id);
   }
 
+  /** The thread it starts is there now, and goes by this key. */
+  move(id: string, key: string): void {
+    const message = this.messages.find((one) => one.id === id);
+    if (!message) return;
+    const from = message.key;
+    this.update(id, { key });
+    this.changed(from);
+  }
+
   /** Take one away. Returns it, to put its text back in the box. */
   drop(id: string): PendingMessage | undefined {
     const message = this.messages.find((one) => one.id === id);

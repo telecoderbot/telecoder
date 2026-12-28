@@ -115,7 +115,7 @@ vi.mock('../../src/providers/claude-provider.js', async (importOriginal) => {
 });
 
 // A real side call to Haiku for the topic, on every message.
-vi.mock('../../src/claude/auto-topic-haiku.js', () => ({ summarizeTopicWithHaiku: async () => null, topicCallsInFlight: () => 0 }));
+vi.mock('../../src/claude/auto-topic-haiku.js', () => ({ TOPIC_PART_SEPARATOR: ' · ', summarizeTopicWithHaiku: async () => null, topicCallsInFlight: () => 0 }));
 
 // Nothing here spawns a claude to call back, and a listener would outlive the test.
 vi.mock('../../src/claude/ipc-server.js', async (importOriginal) => {
@@ -195,6 +195,7 @@ export async function start(): Promise<Running> {
   });
   // The stand-in above never gets to what createBot put there. This has to see what
   // Telegram refuses, so it goes round the stand-in once more.
+  (await import('../../src/telegram/own-threads.js')).standInForTelegram(bot);
   (await import('../../src/telegram/live-pace.js')).watchPace(bot);
   // And so do these, which keep what the web app shows of a question and hears of a button.
   (await import('../../src/telegram/track-chat.js')).trackChat(bot);
@@ -339,15 +340,15 @@ export async function waitingBehindATurn(...texts: string[]): Promise<number[]> 
  * request is in the chat, unless `posted` is false.
  */
 export async function askForSecret(
-  { command = 'printf %s "$SECRET" > "$OUT"', link, posted = true, journal }:
-    { command?: string; link?: Promise<string>; posted?: boolean; journal?: Journal } = {},
+  { command = 'printf %s "$SECRET" > "$OUT"', link, posted = true, journal, key = String(CHAT) }:
+    { key?: string; command?: string; link?: Promise<string>; posted?: boolean; journal?: Journal } = {},
 ): Promise<{ kept: () => string | undefined; cancel: () => boolean }> {
   const { requestSecret, cancelSecretRequest } = await import('../../src/claude/secret-request.js');
   const out = path.join(HOME, 'secret-out');
   fs.rmSync(out, { force: true });
   const ctx = { chat: { id: CHAT, type: 'private' }, api: now.bot.api } as unknown as Context;
   const source = link ? 'claude-setup-token' : 'paste';
-  void requestSecret(ctx, String(CHAT), { name: 'API_KEY', purpose: '', command: `OUT=${out}; ${command}`, source }, undefined, {
+  void requestSecret(ctx, key, { name: 'API_KEY', purpose: '', command: `OUT=${out}; ${command}`, source }, undefined, {
     journal,
     startSetupToken: () => ({ waitForLink: () => link!, submitCode: () => new Promise(() => {}), kill: () => {} }),
   });
@@ -355,7 +356,7 @@ export async function askForSecret(
   await pause(20);
   return {
     kept: () => (fs.existsSync(out) ? fs.readFileSync(out, 'utf-8') : undefined),
-    cancel: () => cancelSecretRequest(String(CHAT)),
+    cancel: () => cancelSecretRequest(key),
   };
 }
 

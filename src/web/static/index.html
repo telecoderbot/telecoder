@@ -21,6 +21,7 @@
 <link rel="modulepreload" href="/app/questions.js">
 <link rel="modulepreload" href="/app/status-bar.js">
 <link rel="modulepreload" href="/app/keys.js">
+<link rel="modulepreload" href="/app/new-thread.js">
 <link rel="modulepreload" href="/app/actions.js">
 <script type="module" src="/app/main.js"></script>
 </head>
@@ -31,6 +32,7 @@
   <div id="about-project">
     <h2 id="project">All projects</h2>
     <p id="project-path"></p>
+    <button type="button" data-action="new_thread" aria-label="New thread">+</button>
   </div>
   <div id="list" role="listbox" aria-label="Threads"></div>
   <p id="shortcuts-problem" class="notice" role="status" hidden></p>
@@ -48,12 +50,13 @@
       <p id="where"></p>
     </div>
     <span id="state"></span>
-    <a id="telegram" target="_blank" rel="noopener noreferrer" hidden>Open in Telegram</a>
+    <a id="telegram" role="button" tabindex="0" target="_blank" rel="noopener noreferrer" hidden>Open in Telegram</a>
   </header>
   <div id="pane">
     <button type="button" id="to-end" data-action="scroll_bottom" aria-label="Go to the end of the thread" hidden>↓</button>
   </div>
   <div id="questions" role="region" aria-label="Claude asks" hidden></div>
+  <p id="problem" class="notice" role="alert" hidden></p>
   <div id="composer">
     <textarea id="message" rows="1" aria-label="Message" placeholder="Message Claude" autocomplete="off"></textarea>
     <button type="button" id="send" disabled>Send</button>

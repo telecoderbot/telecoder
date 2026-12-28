@@ -37,6 +37,7 @@ import { notInFeed } from './chat-feed.js';
 import { GrammyError, type Bot } from 'grammy';
 import { blockedUntil, liveGap } from './live-pace.js';
 import { EntityText, sliceMessage, type EntityMessage } from './entities.js';
+import { isLaterMessage } from './own-threads.js';
 import { sendFormatted, editFormatted } from './send.js';
 import { parseSessionKey } from '../utils/session-key.js';
 
@@ -357,7 +358,7 @@ export function clearCard(sessionKey: string): void {
  */
 export function noteChatMessage(chatId: number, threadId: number | undefined, messageId: number): void {
   for (const state of cards.values()) {
-    if (state.chatId !== chatId || state.messageId === null || messageId <= state.messageId) continue;
+    if (state.chatId !== chatId || state.messageId === null || !isLaterMessage(messageId, state.messageId)) continue;
     if (state.threadId === undefined || state.threadId === threadId) state.buried = true;
   }
 }

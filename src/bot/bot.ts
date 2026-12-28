@@ -120,6 +120,7 @@ import { groupRoleMiddleware } from './middleware/group-role.middleware.js';
 import { trackForceReplyPrompts } from '../telegram/force-reply-tracker.js';
 import { answerWebTaps } from './web-taps.js';
 import { noteCommand } from '../telegram/chat-feed.js';
+import { standInForTelegram } from '../telegram/own-threads.js';
 import { trackChat } from '../telegram/track-chat.js';
 import { letTapsGoUnanswered } from '../telegram/unanswered-taps.js';
 import { trackCardBurial } from '../telegram/background-activity-card.js';
@@ -280,6 +281,9 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
     botInfo,
     client: telegramClientOptions(),
   });
+
+  // What starts in the web app isn't in Telegram. Ahead of all that looks at a call or an update.
+  standInForTelegram(bot);
 
   // Note which messages are ForceReply prompts, so a reply answering one still
   // reaches the handlers in a group that otherwise requires an @mention.

@@ -19,6 +19,7 @@ import { buildSessionKey } from '../utils/session-key.js';
 import {
   addToFeed, changeInFeed, feedOf, inFeedAs, isHidden, isInFeedAlready, isOwnId, noteQuestionPlan, removeFromFeed, type FeedEntry,
 } from './chat-feed.js';
+import { isOnlyInApp } from './own-threads.js';
 import { changeHeld, dropHeld, hold, takesNothingYet } from './outbox.js';
 
 /** What the buttons of a question answer with: ask-user.ts, ask-user-form.ts and secret-request.ts. */
@@ -51,10 +52,10 @@ const asks = (rows: FeedEntry['rows']) => rows.flat().some(({ data }) => data !=
 const answering = (rows: FeedEntry['rows']) => rows.map((row) => row.filter(({ data }) => data && ANSWERS.test(data))).filter((row) => row.length > 0);
 
 /** What a file says for itself in the app, which can't show it. */
-function fileText(method: string, payload: Payload): string {
+function fileText(method: string, payload: Payload, where: string): string {
   const kind = FILES.exec(method)![1]!.toLowerCase();
   const name = (payload as Record<string, { filename?: unknown } | undefined>)[kind]?.filename;
-  return [`📎 ${typeof name === 'string' ? name : kind} (in Telegram)`, payload.caption].filter(Boolean).join('\n');
+  return [`📎 ${typeof name === 'string' ? name : kind} (${where})`, payload.caption].filter(Boolean).join('\n');
 }
 
 /** By id: changed while it was on its way to Telegram, which has the message as it was. */
@@ -134,7 +135,7 @@ export function trackChat(bot: Bot): void {
       kind: question ? 'question' : 'said',
       sessionKey: buildSessionKey(chatId, threadId),
       chatId,
-      text: file ? fileText(method, given) : given.text ?? '',
+      text: file ? fileText(method, given, isOnlyInApp(chatId, threadId) ? 'can\'t be shown here yet' : 'in Telegram') : given.text ?? '',
       rows: question ? answering(buttons) : buttons,
       ...(given.entities?.length ? { entities: given.entities } : {}),
       ...((given.reply_markup as { force_reply?: boolean } | undefined)?.force_reply ? { takesReply: true } : {}),
@@ -145,7 +146,7 @@ export function trackChat(bot: Bot): void {
       return done({ message_id: entry.id, date: Math.floor(Date.now() / 1000), chat: { id: chatId, type: 'private' }, text: given.text });
     };
     // Behind what waits already, or it would come ahead of what Claude said before it.
-    if (question && takesNothingYet(chatId)) return later();
+    if (question && takesNothingYet(chatId, threadId)) return later();
     /** It wasn't said. When it is asked again, the plan goes with it. */
     const takeBack = () => {
       removeFromFeed(entry.id);

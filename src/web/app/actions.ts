@@ -11,6 +11,7 @@ export const ACTIONS = {
   previous_project: { title: 'Previous project', keys: ['ctrl+shift+tab', 'alt+pageup'] },
   next_thread: { title: 'Next thread in the list', keys: ['ctrl+alt+tab', 'alt+down'] },
   previous_thread: { title: 'Previous thread in the list', keys: ['ctrl+alt+shift+tab', 'alt+up'] },
+  new_thread: { title: 'New thread in this project', keys: ['ctrl+alt+n', 'ctrl+n'] },
   next_waiting: { title: 'Next thread that wants something from you, in any project', keys: ['alt+w'] },
   last_thread: { title: 'Back to the thread before this one', keys: ['alt+q'] },
   all_projects: { title: 'Threads of all projects', keys: ['alt+0', 'ctrl+0'] },
@@ -55,9 +56,9 @@ export const ACTIONS = {
   next_prompt: { title: 'Next prompt of yours', keys: ['alt+n'] },
   previous_prompt: { title: 'Previous prompt of yours', keys: ['alt+p'] },
   toggle_tools: { title: 'Show or hide what the tool calls were', keys: ['alt+t'] },
-  toggle_deleted: { title: 'Show or hide threads deleted in Telegram', keys: ['alt+d'] },
+  toggle_deleted: { title: 'Show or hide deleted threads', keys: ['alt+d'] },
   toggle_sidebar: { title: 'Show or hide the projects and threads', keys: ['ctrl+b'] },
-  open_in_telegram: { title: 'Open this thread in Telegram', keys: ['alt+o'] },
+  open_in_telegram: { title: 'Open this thread in Telegram, and put it there if it isn\'t', keys: ['alt+o'] },
 } as const satisfies Record<string, { title: string; keys: readonly string[] }>;
 
 export type ActionName = keyof typeof ACTIONS;

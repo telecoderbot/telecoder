@@ -47,6 +47,7 @@ export function makeFixture(threads: FixtureThread[]): Fixture {
   const file = (id: number) => sessionJsonlPath(projects.get(id) ?? PROJECT, session(id));
   const write = (all: FixtureThread[]) => {
     const now = Date.now();
+    for (const thread of all) projects.set(thread.id, thread.project ?? PROJECT);
     fs.writeFileSync(path.join(dir, `sessions-${BOT}.json`), JSON.stringify({
       sessions: Object.fromEntries(all.map((thread) => [`5:${thread.id}`, [{
         conversationId: `conv-${thread.id}`,

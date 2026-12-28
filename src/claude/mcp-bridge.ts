@@ -41,6 +41,7 @@ import { resolveAskUserArgs, runAskUserForm } from './ask-user-form.js';
 import { createPendingPoll, withdrawPendingPoll } from './poll-user.js';
 import { scheduler } from './scheduler.js';
 import { flushTurnProse } from './turn-prose-flush.js';
+import { isOnlyInApp } from '../telegram/own-threads.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import { parseSecretRequest, requestSecret } from './secret-request.js';
 
@@ -333,6 +334,14 @@ registerIpcHandler('/mcp/send_file', async (turn, body, _signal, journal) => {
   }
 
   const sizeMB = (stat.size / (1024 * 1024)).toFixed(2);
+  const { chatId, threadId } = parseSessionKey(turn.sessionKey);
+  if (isOnlyInApp(chatId, threadId)) {
+    return {
+      success: true,
+      message: 'The user has this conversation open in TeleCoder\'s web app, which shows the name of a file and not the file itself. '
+        + `Tell them where it is: ${resolvedPath}`,
+    };
+  }
   return {
     success: true,
     message: `File sent to user: ${fileName} (${sizeMB}MB)`,
@@ -361,6 +370,9 @@ registerIpcHandler('/mcp/poll_user', async (turn, body, signal, journal) => {
   // Session key, not `ctx.message` — see the note in the ask_user handler.
   const threadId = parseSessionKey(turn.sessionKey).threadId;
   const chatId = ctx.chat.id;
+  if (isOnlyInApp(chatId, threadId)) {
+    return { success: false, message: 'Error: the user has this conversation open in TeleCoder\'s web app, which has no polls. Ask with telecoder_ask_user instead.' };
+  }
   const { messageSender } = await import('../telegram/message-sender.js');
   const asked = journal.get('question') !== undefined;
   const poll = await journal.step<OpenQuestion>('question', async () => {

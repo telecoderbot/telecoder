@@ -1,7 +1,7 @@
 /** What the web app has of what the bot says itself, through the whole bot, with and without a Telegram that takes it. */
 
 import { describe, expect, it, vi } from 'vitest';
-import { CHAT, WAIT, answer, callsTo, fx, later, now, pause, promptsAre, send, textsSent, updateFor, useWholeBot, waitingBehindATurn } from '../helpers/whole-bot.js';
+import { CHAT, WAIT, answer, askForSecret, callsTo, fx, later, now, pause, promptsAre, send, textsSent, updateFor, useWholeBot, waitingBehindATurn } from '../helpers/whole-bot.js';
 
 useWholeBot();
 
@@ -91,6 +91,38 @@ describe('the feed of what the bot says', () => {
     await taken.handled;
     expect(fx.prompts).toEqual([]);
     expect(waitsForReply(KEY)).toBeUndefined();
+  });
+});
+
+describe('a secret that is asked for while Telegram refuses the bot', () => {
+  const ask = async () => {
+    send('first');
+    await promptsAre('first');
+    refuseFor(1_200);
+    const request = await askForSecret({ posted: false });
+    await vi.waitFor(async () => expect(await open()).toHaveLength(1), WAIT);
+    return request;
+  };
+
+  it('is taken from the app, and goes nowhere else', async () => {
+    const { kept } = await ask();
+    const { takeWebMessage } = await import('../../src/bot/web-messages.js');
+    expect((await takeWebMessage(now.bot, { id: 'secret-in-block', key: KEY, text: 'hunter2' })).as).toBe('answer');
+    await vi.waitFor(() => expect(kept()).toBe('hunter2'), WAIT);
+    await pause(2_500);
+    expect(fx.prompts).toEqual(['first']);
+    expect(JSON.stringify([fx.calls, fx.refused, await feed()])).not.toContain('hunter2');
+    await answer('first');
+  });
+
+  it('is taken from Telegram once it is asked for there', async () => {
+    const { kept } = await ask();
+    await vi.waitFor(() => expect(textsSent()).toContainEqual(expect.stringMatching(/^🔐/)), { timeout: 8_000, interval: 50 });
+    await pause(100);
+    send('hunter2', CHAT, later());
+    await vi.waitFor(() => expect(kept()).toBe('hunter2'), WAIT);
+    expect(fx.prompts).toEqual(['first']);
+    await answer('first');
   });
 });
 

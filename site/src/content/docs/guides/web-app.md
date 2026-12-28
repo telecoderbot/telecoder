@@ -7,8 +7,7 @@ description: The threads of all your projects in a browser, fast and keyboard-dr
 the threads in each with their live status, search, and the conversations themselves. You type
 and send there as you do in Telegram, and answer what Claude asks. It's made for the keyboard, and threads open at once.
 
-It's a prototype. Files and new threads are still for Telegram, and so are the buttons that
-aren't an answer to a question. It's also separate from
+It's a prototype. Sending files is still for Telegram. It's also separate from
 your bots. Nothing runs until you start it, and stopping it changes nothing for them.
 
 ## Open it
@@ -96,6 +95,26 @@ sent stays there, to try again or edit. Threads in a group take messages in Tele
 The thread follows what comes in while you're at its end. Scroll up and it stays where you are.
 The ↓ button takes you back, and is filled in when something new arrived.
 
+## Starting a thread
+
+Press Ctrl+Alt+N, or the **+** above the threads, and type. The thread starts with your first message,
+in the project you're in and with the bot of the thread you were in, or else the bot you used last there.
+For another project, send [`/dir`](../reference/commands.md) in it.
+
+Such a thread is only in the app, and Telegram gets nothing of it. The rest works as in any
+thread: questions, commands, the queue, tasks in the background. It also works for a bot that has threads
+turned off in Telegram, and while Telegram refuses the bot's messages. A thread you
+[branch](threads-and-branches.md) from it is only in the app too.
+
+**Open in Telegram** (Alt+O) gives it a thread there, with the last prompt and reply and any question
+that's open. From then on it's in both, and you can go on in either one, also while Claude is working.
+What was said before that stays in the app. If you then delete the thread in Telegram, it's
+deleted in the app as well.
+
+Two things don't work in a thread that isn't in Telegram: Claude can't send you a poll, so it asks an ordinary question
+instead, and of a file it sends you see the name. Claude tells you where on the server the file is.
+To delete such a thread, send `/threaddelete` in it.
+
 ## What TeleCoder says
 
 What TeleCoder itself says in a thread stands between the messages, in a frame: the answers to its
@@ -143,7 +162,7 @@ Claude works:
 Search looks in every project, at a thread's name, project and bot, and at the start of your
 last message and Claude's last reply. It doesn't look through whole conversations.
 
-It finds threads you deleted in Telegram too, as long as Claude Code still has the
+It finds threads you deleted too, as long as Claude Code still has the
 conversation. Alt+D lists them all.
 
 ## Keyboard shortcuts
@@ -165,7 +184,8 @@ Press Ctrl+/ for every command and its keys. These are the ones to start with:
 | PgUp, PgDn, Ctrl+Home, Ctrl+End | Scroll the thread. ↑, ↓, Home and End do too while the box is empty |
 | Alt+N, Alt+P | Next and previous prompt of yours in the thread |
 | Alt+T | Show or hide what the tool calls were |
-| Alt+O | Open the thread in Telegram |
+| Ctrl+Alt+N | New thread in this project. Also Ctrl+N in the app's own window |
+| Alt+O | Open the thread in Telegram, and put it there if it isn't yet |
 
 Change them in `~/.telecoder/web-shortcuts.json` on the server. It works like Telegram
 Desktop's `shortcuts-custom.json`, on top of the defaults, and a change works as soon as you

@@ -66,6 +66,7 @@ import { cutLabel, promptLabel } from '../../telegram/prompt-label.js';
 import { restoreTopic } from './command.handler.js';
 import { getSessionTopic } from './command.handler.js';
 import { sessionDisplayName } from './command/shared.js';
+import { isOnlyInApp, openThreadBeside, threadUrl } from '../../telegram/own-threads.js';
 import { adoptThread, threadName } from '../../telegram/thread-titles.js';
 import { isHomeProject } from '../../utils/home-project.js';
 import { userPreferences } from '../../providers/user-preferences.js';
@@ -100,7 +101,8 @@ const BRANCH_THREAD_PREFIX = '🌱 ';
  * sibling bot only approximates, and someone who turned threads on wants them.
  */
 function canBranchToThread(ctx: Context): boolean {
-  return ctx.chat?.type === 'private' && ctx.me?.has_topics_enabled === true;
+  const key = getSessionKeyFromCtx(ctx);
+  return ctx.chat?.type === 'private' && (ctx.me?.has_topics_enabled === true || (!!key && isOnlyInApp(key.chatId, key.threadId)));
 }
 
 interface BranchOfferTexts {
@@ -561,7 +563,7 @@ async function openBranchThread(
   const name = branchThreadName(branch.topic, branch.projectPath);
   let threadId: number;
   try {
-    threadId = (await ctx.api.createForumTopic(chatId, name)).message_thread_id;
+    threadId = await openThreadBeside(ctx.api, sessionKey, chatId, name);
   } catch (err) {
     console.error('[Branch] createForumTopic failed:', err instanceof Error ? err.message : err);
     return { error: 'Could not open a new thread.' };
@@ -585,7 +587,7 @@ function branchThreadName(topic: string | undefined, projectPath: string): strin
 }
 
 function threadLink(ctx: Context, threadId: number): string | undefined {
-  return ctx.me?.username ? `https://t.me/${ctx.me.username}/${threadId}` : undefined;
+  return threadUrl(ctx.me?.username, ctx.chat!.id, threadId);
 }
 
 /**
@@ -736,7 +738,7 @@ async function reopenBranch(ctx: Context, link: BranchLink): Promise<void> {
   const name = branchThreadName(entry.topic, entry.projectPath);
   let threadId: number;
   try {
-    threadId = (await ctx.api.createForumTopic(link.chatId, name)).message_thread_id;
+    threadId = await openThreadBeside(ctx.api, link.originKey, link.chatId, name);
   } catch (err) {
     console.error('[Branch] createForumTopic for a reopen failed:', sanitizeError(err));
     await ctx.answerCallbackQuery({ text: 'Could not open a new thread.' });

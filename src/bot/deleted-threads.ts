@@ -28,6 +28,7 @@
  */
 
 import { notInFeed } from '../telegram/chat-feed.js';
+import { isOnlyInApp } from '../telegram/own-threads.js';
 import * as path from 'path';
 import { z } from 'zod';
 import { GrammyError, type Api, type Bot } from 'grammy';
@@ -179,7 +180,7 @@ function knownThreads(): string[] {
   const keys = new Set<string>([...sessionHistory.getAllActiveSessions().keys(), ...linkedBranchThreads()]);
   return [...keys].filter((key) => {
     const { chatId, threadId } = parseSessionKey(key);
-    return threadId !== undefined && chatId > 0 && !forgotten().has(key);
+    return threadId !== undefined && chatId > 0 && !forgotten().has(key) && !isOnlyInApp(chatId, threadId);
   }).sort();
 }
 

@@ -31,8 +31,10 @@ import { getWatchDir } from '../claude/pty-watch.js';
 import { getStateDir } from '../utils/json-store.js';
 import { sanitizeError } from '../utils/sanitize.js';
 import { BotStatusReader } from './bot-status.js';
-import type { BotsMessage, HandledMessage, HelloMessage, ItemsMessage, SendAnswer, TapAnswer, ThreadInfo, ThreadsMessage } from './protocol.js';
-import { BotAwayError, MessageRefusedError, sendToBot, tapInBot } from './send.js';
+import type {
+  BotsMessage, HandledMessage, HelloMessage, ItemsMessage, SendAnswer, StartAnswer, TapAnswer, TelegramAnswer, ThreadInfo, ThreadsMessage,
+} from './protocol.js';
+import { BotAwayError, MessageRefusedError, putInTelegram, sendToBot, startInBot, tapInBot } from './send.js';
 import { readShortcuts } from './shortcuts-file.js';
 import { tokenCheck } from './token.js';
 import { ThreadFeed } from './thread-feed.js';
@@ -88,6 +90,7 @@ const sendSchema = z.object({
   client: z.string().optional(),
 });
 const tapSchema = z.object({ key: z.string(), question: z.number().int(), data: z.string().max(64) });
+const telegramSchema = z.object({ key: z.string() });
 const olderSchema = z.object({
   key: z.string(),
   conversation: z.string(),
@@ -402,14 +405,29 @@ export function createWebServer(options: WebServerOptions): WebServer {
       if (!asked.success) throw new HttpError(400, 'Not a request to open a thread');
       const client = asked.data.client === undefined ? undefined : clients.get(asked.data.client);
       json(response, await open(asked.data.key, client, asked.data));
-    } else if (request.method === 'POST' && url.pathname === '/api/send') {
+    } else if (request.method === 'POST' && (url.pathname === '/api/send' || url.pathname === '/api/start')) {
       const asked = sendSchema.safeParse(await readBody(request));
       if (!asked.success) throw new HttpError(400, `A message can have ${MAX_MESSAGE_CHARS.toLocaleString('en')} characters at most`);
       const { id, key, text, client } = asked.data;
-      json(response, await withBot(key, (socket, own) => sendToBot(socket, { id, key: own, text }, () => {
+      const onHandled = () => {
         const following = client === undefined ? undefined : clients.get(client);
         if (following) send(following, 'handled', { id } satisfies HandledMessage);
-      })) satisfies SendAnswer);
+      };
+      if (url.pathname === '/api/send') {
+        json(response, await withBot(key, (socket, own) => sendToBot(socket, { id, key: own, text }, onHandled)) satisfies SendAnswer);
+        return;
+      }
+      const { as, key: started } = await withBot(key, (socket, own) => startInBot(socket, { id, key: own, text }, onHandled));
+      // It is on disk by now, and the app opens it right away.
+      update();
+      const thread = threadOr404(`${threadOr404(key).info.botId}/${started}`).info;
+      json(response, { as, thread } satisfies StartAnswer);
+    } else if (request.method === 'POST' && url.pathname === '/api/telegram') {
+      const asked = telegramSchema.safeParse(await readBody(request));
+      if (!asked.success) throw new HttpError(400, 'Not a thread');
+      const link = await withBot(asked.data.key, putInTelegram);
+      update();
+      json(response, { link } satisfies TelegramAnswer);
     } else if (request.method === 'POST' && url.pathname === '/api/tap') {
       const asked = tapSchema.safeParse(await readBody(request));
       if (!asked.success) throw new HttpError(400, 'Not a button');

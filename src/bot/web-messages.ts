@@ -23,6 +23,7 @@ import { pickTaker } from '../claude/typed-answer.js';
 import { notInFeed, waitsForReply } from '../telegram/chat-feed.js';
 import { clip } from '../telegram/entities.js';
 import { sendOrHold } from '../telegram/outbox.js';
+import { nextOwnMessage } from '../telegram/own-threads.js';
 import { isClosing } from '../utils/closing.js';
 import { sanitizeError } from '../utils/sanitize.js';
 import { buildSessionKey, parseSessionKey } from '../utils/session-key.js';
@@ -35,15 +36,12 @@ const SECRET_NOTE = `${FROM_WEB}Sent from the web app, and not shown here becaus
 const MAX_SHOWN = 4000;
 /** Claude doesn't wait longer than this for Telegram to take the copy. */
 const POST_TIMEOUT_MS = 5000;
-/** Far above what a chat's message ids get to, for a message that isn't in Telegram. */
-const OWN_IDS_FROM = 2_000_000_000;
 const REMEMBERED = 200;
 
 /** What was taken lately, by the app's id for it: the app sends one again when it missed the answer. */
 const taken = new Map<string, Promise<WebMessageTaken>>();
 /** By session: settles once the last message that came in has been passed on. */
 const inOrder = new Map<string, Promise<void>>();
-let ownId = OWN_IDS_FROM + (Math.floor(Date.now() / 1000) % 100_000_000);
 
 /** The same for the same message, so the inbox knows one it had before a restart. Below zero, where Telegram has none. */
 function updateIdFor(id: string): number {
@@ -67,7 +65,7 @@ export function takeWebMessage(bot: Bot, message: WebMessage): Promise<WebMessag
 async function take(bot: Bot, { id, key, text }: WebMessage): Promise<WebMessageTaken> {
   const { chatId } = parseSessionKey(key);
   if (chatId < 0) throw new Error('A group takes messages in Telegram only, where everybody sees who sent them.');
-  if (isThreadForgotten(key)) throw new Error('This thread was deleted in Telegram.');
+  if (isThreadForgotten(key)) throw new Error('This thread was deleted.');
   if (!sessionHistory.getLastSession(key)) throw new Error('The bot has no such thread.');
   // Before it is on disk nobody goes on with it. The app tries again, and finds the next bot.
   if (isClosing()) throw new NotNowError('The bot is restarting.');
@@ -116,7 +114,7 @@ async function passOn(bot: Bot, id: string, key: string, text: string): Promise<
 
 /** Put a copy in the thread. Resolves to its id, or to one of our own when Telegram doesn't take it now. */
 async function post(bot: Bot, chatId: number, threadId: number | undefined, text: string): Promise<number> {
-  const sent = { text, message_id: OWN_IDS_FROM, date: Math.floor(Date.now() / 1000) };
+  const sent = { text, message_id: nextOwnMessage(), date: Math.floor(Date.now() / 1000) };
   const key = buildSessionKey(chatId, threadId);
   const secret = mayBeSecret(key, sent) || secretInDoubt(key, sent) !== undefined;
   const shown = secret ? SECRET_NOTE : clip(`${FROM_WEB}${text}`, MAX_SHOWN);
@@ -135,5 +133,5 @@ async function post(bot: Bot, chatId: number, threadId: number | undefined, text
     });
   const messageId = await Promise.race([posted, tooLong]);
   clearTimeout(timer);
-  return messageId ?? ownId++;
+  return messageId ?? nextOwnMessage();
 }

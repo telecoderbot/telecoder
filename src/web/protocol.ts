@@ -63,7 +63,9 @@ export interface ThreadInfo {
   reply: string;
   /** Where the thread is in Telegram, when that's known. */
   link?: string;
-  /** Deleted in Telegram. The conversation itself is still on disk. */
+  /** It started in the app, and Telegram doesn't have it. */
+  onlyHere?: true;
+  /** The conversation itself is still on disk. */
   deleted?: true;
 }
 
@@ -177,6 +179,20 @@ export interface SendRequest {
 export interface SendAnswer {
   /** Something for Claude, the answer to an open question, or a command of the bot's. */
   as: 'prompt' | 'answer' | 'command';
+}
+
+/** The answer to the first message of a thread that starts with it. In the request `key` is a thread to start one like. */
+export interface StartAnswer extends SendAnswer {
+  thread: ThreadInfo;
+}
+
+export interface TelegramRequest {
+  key: string;
+}
+
+export interface TelegramAnswer {
+  /** Where the thread is in Telegram. */
+  link: string;
 }
 
 /** A button that the user pressed. */

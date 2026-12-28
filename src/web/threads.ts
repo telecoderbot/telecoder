@@ -17,6 +17,7 @@ import { sessionHistoryDataSchema, type SessionHistoryEntry } from '../claude/se
 import { sessionJsonlPath } from '../claude/session-jsonl.js';
 import type { ThreadQuestion } from '../claude/pty-watch.js';
 import { feedFileName, feedSchema, type FeedEntry } from '../telegram/chat-feed-file.js';
+import { isOwnThread, ownThreadsFileName, ownThreadsSchema } from '../telegram/own-threads-file.js';
 import { readJsonFile } from '../utils/json-store.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import type { BotStatus } from './bot-status.js';
@@ -43,6 +44,7 @@ type Title = z.infer<typeof titlesSchema>['threads'][string];
 /** A thread as its files have it: without what it is doing now. */
 export interface StoredThread {
   info: ThreadInfo;
+  /** Its id in Telegram, if it is there. */
   threadId?: number;
   chatId: number;
   conversation?: { id: string; file: string };
@@ -110,6 +112,7 @@ interface BotFiles {
   titles: CachedFile<z.infer<typeof titlesSchema>>;
   deleted: CachedFile<z.infer<typeof deletedSchema>>;
   feed: CachedFile<z.infer<typeof feedSchema>>;
+  own: CachedFile<z.infer<typeof ownThreadsSchema>>;
   threads: StoredThread[];
 }
 
@@ -134,11 +137,12 @@ export class ThreadStore {
           titles: new CachedFile(path.join(this.dir, `thread-titles-${id}.json`), titlesSchema),
           deleted: new CachedFile(path.join(this.dir, `deleted-threads-${id}.json`), deletedSchema),
           feed: new CachedFile(path.join(this.dir, feedFileName(id)), feedSchema),
+          own: new CachedFile(path.join(this.dir, ownThreadsFileName(id)), ownThreadsSchema),
           threads: [],
         };
         this.bots.set(id, files);
       }
-      const changed = [files.sessions.refresh(), files.titles.refresh(), files.deleted.refresh()];
+      const changed = [files.sessions.refresh(), files.titles.refresh(), files.deleted.refresh(), files.own.refresh()];
       if (changed.includes(true)) files.threads = threadsOf(id, files);
     }
   }
@@ -171,7 +175,7 @@ export class ThreadStore {
         if (now?.questions) info.questions = now.questions.map(questionFor);
         const details = thread.info.deleted ? undefined : status?.details[thread.info.key.slice(botId.length + 1)];
         if (details) info.details = details;
-        if (status && !info.deleted && thread.chatId > 0) {
+        if (status && !info.deleted && !info.onlyHere && thread.chatId > 0) {
           info.link = `https://t.me/${status.username}${thread.threadId === undefined ? '' : `/${thread.threadId}`}`;
         }
         all.set(info.key, { ...thread, info });
@@ -193,7 +197,8 @@ function threadsOf(botId: string, files: BotFiles): StoredThread[] {
     const file = started && sessionJsonlPath(started.projectPath, started.claudeSessionId!);
     // Claude Code clears out old logs. Without one, a deleted thread has nothing left to show.
     if (deleted.has(sessionKey) && !(file && fs.existsSync(file))) continue;
-    const { chatId, threadId } = parseSessionKey(sessionKey);
+    const { chatId, threadId: ours } = parseSessionKey(sessionKey);
+    const threadId = isOwnThread(ours) ? files.own.get()?.threads[sessionKey]?.telegram : ours;
     threads.push({
       chatId,
       ...(threadId === undefined ? {} : { threadId }),
@@ -210,6 +215,7 @@ function threadsOf(botId: string, files: BotFiles): StoredThread[] {
         prompt: preview(entry.lastMessagePreview),
         reply: preview(entry.lastAssistantPreview),
         ...(deleted.has(sessionKey) ? { deleted: true as const } : {}),
+        ...(threadId === ours || threadId !== undefined ? {} : { onlyHere: true as const }),
       },
     });
   }

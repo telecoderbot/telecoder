@@ -3,13 +3,13 @@
  * change that makes switching threads slow fails here.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import type { AddressInfo } from 'net';
 import * as path from 'path';
 import {
-  setMessageTaker, setStatusSource, setTapTaker, startWatchServer, stopWatchServer, type ThreadStatus, type WebMessage, type WebTap,
+  setMessageTaker, setStatusSource, setTapTaker, setWebThreads, startWatchServer, stopWatchServer, type ThreadStatus, type WebMessage, type WebTap,
 } from '../../src/claude/pty-watch.js';
 import { createWebServer, type WebServer } from '../../src/web/server.js';
 import { CHROME, openChrome, type Page } from '../helpers/chrome.js';
@@ -33,6 +33,8 @@ const threads = Array.from({ length: THREADS }, (_, t) => ({
   id: t + 1, title: `Thread ${t + 1}`, project: t < 15 ? '/work/mealplan' : t < 20 ? '/work/sjs-ops' : '/old/mealplan', records: Array.from({ length: 100 }, (_, i) => exchange(i)).flat(),
 }));
 
+const lost = { id: 90, title: 'Lost and found', records: [user('where is it')], deleted: true };
+
 describe.skipIf(!CHROME)('the web app in a browser', () => {
   let fixture: Fixture;
   let web: WebServer;
@@ -43,7 +45,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
   const taps: WebTap[] = [];
 
   beforeAll(async () => {
-    fixture = makeFixture([...threads, { id: 90, title: 'Lost and found', records: [user('where is it')], deleted: true }]);
+    fixture = makeFixture([...threads, lost]);
     const appDir = path.join(fixture.dir, 'app');
     execFileSync(process.execPath, ['scripts/build-web.mjs', appDir]);
     setStatusSource({ botId: BOT, read: () => ({ threads: [...status], unjudged: 0 }), judge: async () => true, details: () => ({ tasks: 1 }) });
@@ -68,6 +70,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     setStatusSource(null);
     setMessageTaker(null);
     setTapTaker(null);
+    setWebThreads(null);
     fixture?.remove();
   }, 30_000);
 
@@ -257,7 +260,8 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     await page.until(shown);
     expect(await buttons()).toEqual(['Apple', 'Pear', 'Cancel']);
     expect(await page.evaluate('document.querySelector("#questions kbd").textContent')).toBe('Ctrl Alt 1');
-    expect(await page.evaluate(TO_END)).toBeLessThan(2);
+    // The thread gets smaller for it, and moves up a frame later.
+    await page.until(`${TO_END} < 2`);
     // The box stays yours to type in.
     await page.type('own answer');
     expect(await page.evaluate('document.getElementById("message").value')).toBe('own answer');
@@ -310,6 +314,85 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     say();
     await page.until(`!${last}.matches(".item.said")`);
   });
+
+  it('starts a thread with its first message, and puts it in Telegram when asked', async () => {
+    const OWN = 3_000_000_001;
+    const started: WebMessage[] = [];
+    let arrive!: () => void;
+    const arrives = new Promise<void>((resolve) => { arrive = resolve; });
+    const inTelegram = (telegram?: number) => fs.writeFileSync(path.join(fixture.dir, `own-threads-${BOT}.json`), JSON.stringify({
+      threads: { [`5:${OWN}`]: { startedBy: 'x', ...(telegram ? { telegram } : {}) } }, messages: {},
+    }));
+    let refuse = true;
+    const fresh = { id: OWN, title: 'Fresh start', project: '/work/sjs-ops', minutesAgo: 0, records: [user('hello there')] };
+    setWebThreads({
+      start: async (message) => {
+        started.push(message);
+        await arrives;
+        inTelegram();
+        fixture.write([...threads, fresh]);
+        return { as: 'prompt', key: `5:${OWN}`, handled: new Promise(() => {}) };
+      },
+      putInTelegram: async (key) => {
+        expect(key).toBe(`5:${OWN}`);
+        if (refuse) throw new Error('Threads are off for this bot in Telegram.');
+        inTelegram(812);
+        return 'https://t.me/kitchen_bot/812';
+      },
+    });
+    const box = 'document.getElementById("message")';
+    const waiting = () => page.evaluate<string[]>('[...document.querySelectorAll(".scroller:not(.away) .pending .plain")].map((p) => p.textContent)');
+    await page.press('0', ['alt'], 'Digit0');
+    await page.evaluate(`[...document.querySelectorAll('.row')].find((row) => row.textContent.includes('Thread 17')).dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`);
+    expect(await title()).toBe('Thread 17');
+    await page.press('n', ['ctrl', 'alt']);
+    expect(await title()).toBe('New thread');
+    expect(await page.evaluate('document.getElementById("where").textContent')).toContain('/work/sjs-ops');
+    expect(await page.evaluate(`document.activeElement === ${box}`)).toBe(true);
+    // What you write there stays while you look something up.
+    await page.type('hello there');
+    await page.press('q', ['alt']);
+    expect(await title()).toBe('Thread 17');
+    await page.press('n', ['ctrl', 'alt']);
+    expect(await page.evaluate(`${box}.value`)).toBe('hello there');
+    await page.press('Enter');
+    await page.type('and more');
+    await page.press('Enter');
+    await page.type('half a sent');
+    expect(await waiting()).toEqual(['hello there', 'and more']);
+    sent.length = 0;
+    arrive();
+    await page.until('document.getElementById("title").textContent === "Fresh start"');
+    expect(started).toEqual([expect.objectContaining({ key: '5:17', text: 'hello there' })]);
+    await page.until(`document.querySelectorAll(".scroller:not(.away) .pending").length === 2`);
+    await vi.waitFor(() => expect(sent).toEqual([expect.objectContaining({ key: `5:${OWN}`, text: 'and more' })]));
+    expect(await page.evaluate(`${box}.value`)).toBe('half a sent');
+    expect(await page.evaluate(`document.activeElement === ${box}`)).toBe(true);
+    // Claude Code's log has the first by now.
+    fs.writeFileSync(fixture.file(OWN), `${JSON.stringify({ ...user('hello there'), timestamp: new Date().toISOString() })}\n`);
+    await page.until(`document.querySelectorAll(".scroller:not(.away) .pending").length === 1 && document.querySelector(".scroller:not(.away) .item.prompt:not(.pending)")`);
+
+    await page.evaluate('window.open = (url) => { window.opened = url; }');
+    expect(await page.evaluate('document.getElementById("where").textContent')).toContain('not in Telegram');
+    await page.press('o', ['alt']);
+    await page.until('document.getElementById("problem").textContent.includes("Threads are off")');
+    refuse = false;
+    await page.press('o', ['alt']);
+    await page.until('window.opened === "https://t.me/kitchen_bot/812"');
+    await page.until('document.getElementById("telegram").href === "https://t.me/kitchen_bot/812"');
+    expect(await page.evaluate('document.getElementById("problem").hidden')).toBe(true);
+    // A new one there starts empty.
+    await page.press('n', ['ctrl', 'alt']);
+    expect(await title()).toBe('New thread');
+    expect(await page.evaluate(`${box}.value`)).toBe('');
+    expect(await waiting()).toEqual([]);
+    fs.rmSync(fixture.file(OWN));
+    fixture.write([...threads, lost]);
+    await page.press('0', ['alt'], 'Digit0');
+    await page.until('document.querySelector(".row").textContent.startsWith("Thread 1")');
+    await page.press('1', ['alt'], 'Digit1');
+    expect(await title()).toBe('Thread 1');
+  }, 15_000);
 
   it('says what the thread runs on and how full it is, as it goes', async () => {
     const bar = () => page.evaluate<string[]>('[...document.querySelectorAll("#status > :not([hidden])")].map((e) => e.textContent)');

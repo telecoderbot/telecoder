@@ -202,7 +202,8 @@ TeleCoder has noticed (see below).
 
 ## Which threads need you
 
-`/threads` lists the chat's threads in groups, each linked to its thread:
+`/threads` lists the chat's threads in groups, each linked to its thread. One that you started in
+[the web app](web-app.md#starting-a-thread) and isn't in Telegram says *web app only*:
 
 - **❓ Waiting on you**: a question, permission prompt, Claude Code dialog, secret request or
   poll is open, or timed out and you haven't been back to the thread since, or a message set

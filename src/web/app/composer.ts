@@ -44,6 +44,14 @@ export class Composer {
     this.button.disabled = this.box.disabled || this.box.value.trim() === '';
   }
 
+  /** What was being typed for one thread is for another: the new one it was for is there now. */
+  move(from: string, to: string): void {
+    if (this.drafts[from] !== undefined) this.drafts[to] = this.drafts[from]!;
+    delete this.drafts[from];
+    if (this.key === from) this.key = to;
+    this.save();
+  }
+
   /** Take the focus. Not from a field that has it. */
   focus(): void {
     if (this.box.disabled || document.activeElement === this.box || document.activeElement instanceof HTMLInputElement) return;

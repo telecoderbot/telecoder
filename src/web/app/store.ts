@@ -7,11 +7,12 @@
  */
 
 import type {
-  BotsMessage, HandledMessage, HelloMessage, ItemsMessage, OlderRequest, OpenRequest, SendAnswer, SendRequest, ShortcutsMessage, TapAnswer, TapRequest,
-  ThreadInfo, ThreadsMessage,
+  BotsMessage, HandledMessage, HelloMessage, ItemsMessage, OlderRequest, OpenRequest, SendAnswer, SendRequest, ShortcutsMessage, StartAnswer, TapAnswer,
+  TapRequest, TelegramAnswer, TelegramRequest, ThreadInfo, ThreadsMessage,
 } from '../protocol.js';
 import { Pending } from './pending.js';
 import { applyItems, prependItems, type Conversation } from './conversation.js';
+import { projectOfNew } from './new-thread.js';
 
 /** Raise when Item or its HTML changes: what browsers kept is dropped then. */
 const CACHE_VERSION = 3;
@@ -33,6 +34,8 @@ interface Listeners {
   /** `locked`: the server wants a key this browser doesn't have. */
   connection: (state: 'up' | 'down' | 'locked') => void;
   bots: (message: BotsMessage) => void;
+  /** A thread that wasn't there yet is, and has a key of its own. */
+  started: (from: string, key: string) => void;
   /** The server runs another build than the one this page is of. */
   rebuilt: () => void;
 }
@@ -41,6 +44,9 @@ interface Saved {
   conversation: Conversation;
   lastActivity: number;
 }
+
+/** What there is in a thread that you haven't started yet. */
+const NOTHING: Conversation = { id: '', from: 0, items: [] };
 
 const clientId = crypto.randomUUID();
 
@@ -101,11 +107,13 @@ export class Store {
   private build: string | undefined;
   private fetching = 0;
   private toFetch: string[] = [];
+  /** By the key of a thread that is being started: the thread to start it like, and its own key once it has one. */
+  private readonly starting = new Map<string, { like: string; key: Promise<string | undefined> }>();
 
   constructor(private readonly tell: Listeners) {}
 
   conversation(key: string): Conversation | undefined {
-    return this.conversations.get(key);
+    return projectOfNew(key) === undefined ? this.conversations.get(key) : NOTHING;
   }
 
   /** What the browser kept from the last time, to have something to show right away. */
@@ -250,28 +258,73 @@ export class Store {
     void this.deliver({ id, key, text, client: clientId });
   }
 
+  /** Start a thread with its first message, one like the thread `like`. More of them go to the same one. */
+  start(newKey: string, like: string, text: string): void {
+    const id = this.pending.add(newKey, text, undefined, false);
+    void this.startWith(newKey, like, id, text);
+  }
+
+  private async startWith(newKey: string, like: string, id: string, text: string): Promise<void> {
+    const before = this.starting.get(newKey);
+    if (before) {
+      const key = await before.key;
+      if (key === undefined) {
+        this.pending.failed(id, 'The thread didn\'t start');
+        return;
+      }
+      this.pending.move(id, key);
+      await this.deliver({ id, key, text, client: clientId });
+      return;
+    }
+    const answer = this.deliver<StartAnswer>({ id, key: like, text, client: clientId }, '/api/start');
+    this.starting.set(newKey, { like, key: answer.then((there) => there?.thread.key) });
+    const there = await answer;
+    if (there) {
+      const { key } = there.thread;
+      if (!this.threads.has(key)) this.threads.set(key, there.thread);
+      this.pending.move(id, key);
+      this.tell.started(newKey, key);
+    }
+    this.starting.delete(newKey);
+  }
+
+  /** Give a thread a place in Telegram. Resolves to the link to it. */
+  async putInTelegram(key: string): Promise<string> {
+    return (await post<TelegramAnswer>('/api/telegram', { key } satisfies TelegramRequest)).link;
+  }
+
+  /** Nothing the server has is open. */
+  leave(): void {
+    this.openKey = undefined;
+    this.held = undefined;
+  }
+
   /** Press a button of a question, or of something the bot said. Resolves with what the bot says to it, if anything. */
   async tap(key: string, question: number, data: string): Promise<string | undefined> {
     return (await post<TapAnswer>('/api/tap', { key, question, data } satisfies TapRequest)).text;
   }
 
   /** Send one again that didn't get there. */
-  sendAgain(id: string): void {
+  sendAgain(id: string, like?: string): void {
     const message = this.pending.retry(id);
-    if (message) void this.deliver({ id, key: message.key, text: message.text, client: clientId });
+    if (message && projectOfNew(message.key) !== undefined) {
+      if (like) void this.startWith(message.key, like, id, message.text);
+      else this.pending.failed(id, 'There is no thread left to start it like');
+    } else if (message) void this.deliver({ id, key: message.key, text: message.text, client: clientId });
   }
 
-  private async deliver(request: SendRequest): Promise<void> {
+  /** Resolves with the answer, or nothing when it failed. */
+  private async deliver<T extends SendAnswer>(request: SendRequest, path = '/api/send'): Promise<T | undefined> {
     for (const until = Date.now() + RETRY_FOR_MS; ;) {
       try {
-        const { as } = await post<SendAnswer>('/api/send', request);
-        this.pending.sent(request.id, as);
-        return;
+        const answer = await post<T>(path, request);
+        this.pending.sent(request.id, answer.as);
+        return answer;
       } catch (err) {
         const away = !(err instanceof RequestError) || err.status === 503;
         if (!away || Date.now() > until) {
           this.pending.failed(request.id, err instanceof RequestError ? err.message : 'No connection');
-          return;
+          return undefined;
         }
         this.pending.delayed(request.id);
         await new Promise((resolve) => setTimeout(resolve, RETRY_EVERY_MS));

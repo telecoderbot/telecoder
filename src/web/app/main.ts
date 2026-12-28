@@ -5,6 +5,7 @@ import { DEFAULT_KEYS, on, run, type ActionName } from './actions.js';
 import { byId, setText } from './dom.js';
 import { Composer } from './composer.js';
 import { bind, isForBox, isTyping, namesOf, showKeys } from './keys.js';
+import { newThreadIn, projectOfNew, threadLike } from './new-thread.js';
 import { Overlay } from './overlay.js';
 import { Store, TOKEN_KEY } from './store.js';
 import { Questions } from './questions.js';
@@ -21,6 +22,7 @@ const PROJECT = 'telecoder:project';
 /** The thread last open in each project. */
 const LAST_THREADS = 'telecoder:last-threads';
 const TIMES_MS = 30_000;
+const PROBLEM_MS = 15_000;
 /** A server that starts again on a new build is back within this. */
 const BACK_WITHIN_MS = 5000;
 /** After a rebuild the page loads anew, once you haven't typed for this long. */
@@ -74,6 +76,11 @@ const store = new Store({
     else if (state === 'locked') notice('offline', 'This browser has no key to the app, or an old one. Open the link that "telecoder web" printed.');
     else offline = setTimeout(() => notice('offline', 'Not connected. Is the SSH tunnel up, and "telecoder web" running?'), BACK_WITHIN_MS);
   },
+  started: (from, key) => {
+    composer.move(from, key);
+    // The list may not have it yet.
+    if (list.openKey === from) open(key);
+  },
   rebuilt: reloadWhenQuiet,
   bots: ({ silent }) => notice('silent', silent.length === 0 ? undefined
     : `No live status from ${silent.length === 1 ? `@${silent[0]}` : `${silent.length} bots`}: they run an older build. /botrebuild updates them.`),
@@ -87,7 +94,13 @@ const view = new ThreadView(byId('pane'), {
   press: (key, message, data) => store.tap(key, message, data),
 }, byId('to-end'));
 const composer = new Composer(box, byId<HTMLButtonElement>('send'), (key, text) => {
-  store.send(key, text);
+  const path = projectOfNew(key);
+  if (path === undefined) store.send(key, text);
+  else {
+    const like = threadLike(store.threads.values(), path, previousKey);
+    if (like) store.start(key, like.key, text);
+    else composer.giveBack(text);
+  }
   // You want to see it, wherever you were reading.
   view.toEnd();
 });
@@ -125,18 +138,20 @@ function open(key: string): void {
     previousKey = list.openKey;
     list.openKey = key;
     view.show(key);
-    const path = store.threads.get(key)?.projectPath;
+    const fresh = projectOfNew(key);
+    const path = fresh ?? store.threads.get(key)?.projectPath;
     // With all projects in the list, it stays that way.
     if (path && list.project) list.project = path;
     list.render();
     renderAround();
-    localStorage.setItem(OPEN_THREAD, key);
-    if (path) {
+    if (fresh === undefined) localStorage.setItem(OPEN_THREAD, key);
+    if (path && fresh === undefined) {
       lastThreads[path] = key;
       localStorage.setItem(LAST_THREADS, JSON.stringify(lastThreads));
     }
     rememberProject();
-    void store.open(key);
+    if (fresh === undefined) void store.open(key);
+    else store.leave();
     // Until the browser has drawn it: a frame's callback runs ahead of drawing, a task after it comes behind.
     requestAnimationFrame(() => setTimeout(() => performance.measure('switch', 'switch')));
   }
@@ -158,10 +173,14 @@ function openFirst(): void {
 /** Everything that says something about the open thread or the list as a whole. */
 function renderAround(): void {
   const thread = list.openKey ? store.threads.get(list.openKey) : undefined;
-  setText(byId('title'), thread?.name ?? '');
+  const newIn = projectOfNew(list.openKey);
+  const like = newIn === undefined ? undefined : threadLike(store.threads.values(), newIn, previousKey);
+  setText(byId('title'), thread?.name ?? (newIn === undefined ? '' : 'New thread'));
   if (thread) {
-    composer.show(thread.key, thread.deleted ? 'This thread was deleted in Telegram' : undefined);
+    composer.show(thread.key, thread.deleted ? 'This thread was deleted' : undefined);
     view.updateTail(thread.key);
+  } else if (newIn !== undefined) {
+    composer.show(list.openKey!, like ? undefined : 'No thread is left in this project');
   }
   questions.show(thread);
   renderStatus();
@@ -171,16 +190,46 @@ function renderAround(): void {
   setText(byId('project'), project?.name ?? 'All projects');
   setText(byId('project-path'), project?.path ?? '');
 
-  setText(byId('where'), thread ? [thread.projectPath, thread.bot, thread.deleted ? 'deleted in Telegram' : ''].filter(Boolean).join(' · ') : '');
+  setText(byId('where'), thread ? [thread.projectPath, thread.bot, thread.deleted ? 'deleted' : thread.onlyHere ? 'not in Telegram' : ''].filter(Boolean).join(' · ')
+    : [newIn, like?.bot].filter(Boolean).join(' · '));
   const state = byId('state');
   setText(state, thread ? describeState(thread) : '');
   state.className = thread?.state ?? '';
-  telegram.hidden = !thread?.link;
+  telegram.hidden = !thread?.link && !(thread?.onlyHere && !thread.deleted);
   if (thread?.link) telegram.href = thread.link;
+  // It is put there first.
+  else telegram.removeAttribute('href');
 
   const waiting = [...store.threads.values()].filter((other) => other.state === 'waiting').length;
   const title = `${waiting > 0 ? `(${waiting}) ` : ''}${thread ? `${thread.name} · ` : ''}TeleCoder`;
   if (document.title !== title) document.title = title;
+}
+
+/** Start on a new thread, in the project that is chosen or else the one of the open thread. */
+function newThread(): void {
+  const path = list.project ?? projectOfNew(list.openKey) ?? store.threads.get(list.openKey ?? '')?.projectPath;
+  if (path) open(newThreadIn(path));
+}
+
+let placing = false;
+
+/** Put the open thread in Telegram, and go there. */
+async function putInTelegram(): Promise<void> {
+  const key = list.openKey;
+  if (!key || placing) return;
+  placing = true;
+  notice('problem', undefined);
+  telegram.classList.add('busy');
+  try {
+    const link = await store.putInTelegram(key);
+    if (list.openKey === key) window.open(link, '_blank', 'noopener,noreferrer');
+  } catch (err) {
+    notice('problem', `Not in Telegram: ${err instanceof Error ? err.message : 'no connection'}`);
+    setTimeout(() => notice('problem', undefined), PROBLEM_MS);
+  } finally {
+    placing = false;
+    telegram.classList.remove('busy');
+  }
 }
 
 function rememberProject(): void {
@@ -229,6 +278,7 @@ function endSearch(): void {
 on('next_thread', () => step(1));
 on('previous_thread', () => step(-1));
 on('next_waiting', nextWaiting);
+on('new_thread', newThread);
 on('last_thread', () => { if (previousKey && store.threads.has(previousKey)) open(previousKey); });
 on('next_project', () => stepProject(1));
 on('previous_project', () => stepProject(-1));
@@ -272,6 +322,7 @@ on('toggle_sidebar', () => {
   localStorage.setItem(SIDEBAR, hidden ? 'hidden' : '');
 });
 on('open_in_telegram', () => { if (!telegram.hidden) telegram.click(); });
+telegram.addEventListener('click', () => { if (!telegram.hasAttribute('href')) void putInTelegram(); });
 
 search.addEventListener('input', () => {
   list.query = search.value;
@@ -339,7 +390,8 @@ window.addEventListener('focus', () => composer.focus());
 
 function actOnPending(action: string, id: string): void {
   if (action === 'again') {
-    store.sendAgain(id);
+    const path = projectOfNew(list.openKey);
+    store.sendAgain(id, path === undefined ? undefined : threadLike(store.threads.values(), path, previousKey)?.key);
     return;
   }
   const message = store.pending.drop(id);

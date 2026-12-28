@@ -259,7 +259,8 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
   read-only
 - `telecoder web` shows the threads of all your bots in a browser: live status, a
   message box, buttons to answer questions and permission prompts, the answers to
-  TeleCoder's own commands, also while Telegram refuses the bot's messages, a status bar with the model
+  TeleCoder's own commands, also while Telegram refuses the bot's messages, new threads that
+  stay out of Telegram until you open them there, a status bar with the model
   and context use, search that finds deleted threads too, and keyboard shortcuts you can change.
   See [The web app](web-app.md)
 - [Install and run](../start/install.md) and [the CLI reference](../reference/cli.md)

@@ -26,9 +26,9 @@
 
 import type { Context, MiddlewareFn } from 'grammy';
 import type { Message } from 'grammy/types';
-import { isOwnId } from '../telegram/chat-feed.js';
 import { clip } from '../telegram/entities.js';
 import { repliedForceReplyFlow } from '../telegram/force-reply-tracker.js';
+import { isLaterMessage } from '../telegram/own-threads.js';
 import { getSessionKeyFromCtx } from '../utils/session-key.js';
 import { bundleParts } from '../bot/middleware/gathered.js';
 import { isSecondPass } from '../bot/middleware/second-pass.js';
@@ -93,8 +93,7 @@ export function isOpenQuestionMessage(chatId: number, messageId: number): boolea
  * what was sent meanwhile gets here. Message ids only go up in a chat.
  */
 export function pickTaker(sessionKey: string, message: Pick<Message, 'message_id' | 'reply_to_message'>): TypedAnswerTaker | undefined {
-  // One that Telegram doesn't have yet goes by an id that says nothing about its place.
-  const open = takers.filter((t) => t.sessionKey === sessionKey && (isOwnId(t.messageId) || t.messageId < message.message_id));
+  const open = takers.filter((t) => t.sessionKey === sessionKey && isLaterMessage(message.message_id, t.messageId));
   return open.find((t) => t.messageId === message.reply_to_message?.message_id) ?? open.at(-1);
 }
 

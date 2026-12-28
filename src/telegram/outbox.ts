@@ -17,6 +17,7 @@ import { isClosing } from '../utils/closing.js';
 import { getStateDir, readJsonFile, writeJsonFile } from '../utils/json-store.js';
 import { sanitizeError } from '../utils/sanitize.js';
 import { blockedUntil } from './live-pace.js';
+import { isOnlyInApp } from './own-threads.js';
 import { alreadyInFeed, notInFeed } from './chat-feed.js';
 import { isEntityError } from './send.js';
 import { heldInFeed, takenByTelegram } from './track-chat.js';
@@ -69,7 +70,8 @@ export function isRefusedForGood(error: unknown): error is GrammyError {
 }
 
 /** Nothing can go to this chat yet: Telegram refuses it, or what it refused before is still to go first. */
-export function takesNothingYet(chatId: number): boolean {
+export function takesNothingYet(chatId: number, threadId?: number): boolean {
+  if (isOnlyInApp(chatId, threadId)) return false;
   return blockedUntil(chatId) > Date.now() || held().some((h) => h.payload.chat_id === chatId);
 }
 
@@ -115,7 +117,7 @@ export async function sendOrHold<T extends { message_id: number }>(
   send: () => Promise<T>,
 ): Promise<number | null> {
   let retryAfter: number | undefined;
-  if (!takesNothingYet(payload.chat_id)) {
+  if (!takesNothingYet(payload.chat_id, payload.message_thread_id as number | undefined)) {
     try {
       return (await send()).message_id;
     } catch (error) {
