@@ -1,14 +1,14 @@
 /**
- * Whichever message a restart ends in, it says which build came back: the
- * session recap, or the plain confirmation for a chat that didn't get one.
- * /botstatus says the same at any other time.
+ * The recap after a restart that ended Claude Code says which build came back,
+ * and a chat whose claude kept running gets none. /botstatus says which build it
+ * is at any other time.
  *
  * Drives the real session manager and history store, with home redirected to
  * a scratch dir so nothing here touches the real ~/.telecoder.
  */
 
 import { describe, it, expect, vi, afterAll, beforeEach } from 'vitest';
-import { GrammyError, type Bot, type Context } from 'grammy';
+import type { Bot, Context } from 'grammy';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -28,11 +28,10 @@ process.env.TELECODER_TEST_HOME = home;
 const { BOT_ID, getReloadMarkerPath } = await import('../../src/config.js');
 const { sessionManager } = await import('../../src/claude/session-manager.js');
 const { autoResumeAfterReload } = await import('../../src/startup/auto-resume.js');
-const { notifyInterruptedSessions, notifyRestartComplete } = await import('../../src/startup/notices.js');
+const { notifyInterruptedSessions } = await import('../../src/startup/notices.js');
 const { getStateDir } = await import('../../src/utils/json-store.js');
 const { queueRequest } = await import('../../src/claude/request-queue.js');
-const { forgetThread } = await import('../../src/bot/deleted-threads.js');
-const { takesNothingYet } = await import('../../src/telegram/outbox.js');
+const { getPtyProvider } = await import('../../src/providers/claude-provider.js');
 const { handleBotStatus } = await import('../../src/bot/handlers/command/admin.js');
 
 /** A subject with what markdown would read as formatting. */
@@ -116,6 +115,19 @@ describe('the session recap after a restart', () => {
     expect(fs.existsSync(cutOffFile())).toBe(false);
   });
 
+  it('leaves out a chat whose claude kept running', async () => {
+    recentChat('4');
+    const session = sessionManager.resumeLastSession('4');
+    const live = vi.spyOn(getPtyProvider(), 'hasLiveSession').mockImplementation((key) => key === '4');
+    leaveReloadMarker();
+
+    await autoResumeAfterReload(bot, new Set());
+
+    live.mockRestore();
+    expect(sendMessage.mock.calls.filter((call) => call[0] === 4)).toEqual([]);
+    expect(sessionManager.getSession('4')).toBe(session);
+  });
+
   it('leaves out a chat that has moved on already, with a message that was waiting', async () => {
     recentChat('3');
     const session = sessionManager.resumeLastSession('3');
@@ -126,97 +138,6 @@ describe('the session recap after a restart', () => {
 
     expect(sendMessage.mock.calls.filter((call) => call[0] === 3)).toEqual([]);
     expect(sessionManager.getSession('3')).toBe(session);
-  });
-});
-
-describe('the restart confirmation', () => {
-  it('names the build, unescaped since it is sent as plain text', async () => {
-    recentChat('1');
-
-    await notifyRestartComplete(bot, new Set());
-
-    expect(sentTexts()).toEqual([`✅ TeleCoder restarted and is ready.\nVersion: ${BUILD}`]);
-    expect(sendMessage.mock.calls[0][2]).not.toHaveProperty('parse_mode');
-  });
-
-  it('leaves the line out when the build is not stamped', async () => {
-    running.build = null;
-    recentChat('1');
-
-    await notifyRestartComplete(bot, new Set());
-
-    expect(sentTexts()).toEqual(['✅ TeleCoder restarted and is ready.']);
-  });
-
-  it('waits when Telegram takes nothing for now', async () => {
-    recentChat('2:21');
-    sendMessage.mockRejectedValueOnce(new GrammyError(
-      'failed',
-      { ok: false, error_code: 429, description: 'Too Many Requests: retry after 2552', parameters: { retry_after: 2552 } },
-      'sendMessage',
-      {},
-    ));
-
-    await notifyRestartComplete(bot, new Set());
-
-    expect(takesNothingYet(2)).toBe(true);
-    const { held } = JSON.parse(fs.readFileSync(path.join(getStateDir(), `outbox-${BOT_ID}.json`), 'utf-8')) as { held: unknown[] };
-    expect(held).toEqual([expect.objectContaining({
-      method: 'sendMessage',
-      payload: { chat_id: 2, message_thread_id: 21, text: `✅ TeleCoder restarted and is ready.\nVersion: ${BUILD}` },
-    })]);
-  });
-
-  describe('when the last used thread was deleted', () => {
-    const threads = () => sendMessage.mock.calls.map((call) => (call[2] as { message_thread_id?: number }).message_thread_id);
-
-    /** Used in this order, so the last one is the most recent. */
-    async function usedThreads(...ids: number[]): Promise<void> {
-      for (const id of ids) {
-        recentChat(`1:${id}`);
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
-    }
-
-    it('goes to the next most recent one when Telegram says so', async () => {
-      await usedThreads(11, 12);
-      sendMessage.mockRejectedValueOnce(new GrammyError(
-        'failed', { ok: false, error_code: 400, description: 'Bad Request: message thread not found' }, 'sendMessage', {},
-      ));
-
-      await notifyRestartComplete(bot, new Set());
-
-      expect(threads()).toEqual([12, 11]);
-    });
-
-    it("doesn't try one the bot knows is gone", async () => {
-      await usedThreads(13, 14);
-      await forgetThread(bot.api, '1:14', 'test');
-      sendMessage.mockClear();
-
-      await notifyRestartComplete(bot, new Set());
-
-      expect(threads()).toEqual([13]);
-    });
-
-    it('stays quiet when the next one already got the recap', async () => {
-      await usedThreads(15, 16);
-      await forgetThread(bot.api, '1:16', 'test');
-      sendMessage.mockClear();
-
-      await notifyRestartComplete(bot, new Set(['1:15']));
-
-      expect(sendMessage).not.toHaveBeenCalled();
-    });
-
-    it('gives up on any other error', async () => {
-      await usedThreads(17, 18);
-      sendMessage.mockRejectedValueOnce(new Error('Request timed out'));
-
-      await notifyRestartComplete(bot, new Set());
-
-      expect(threads()).toEqual([18]);
-    });
   });
 });
 

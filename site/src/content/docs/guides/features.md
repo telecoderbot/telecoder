@@ -64,9 +64,8 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
   back, together with those you sent meanwhile
 - When Telegram refuses the bot for a while because it sent too much, Claude goes on
   working. Its answers are kept, also over a restart, and go out in order as soon as
-  Telegram takes them. A restart or rebuild goes ahead too, as long as you say which bots
-  (`/botrestart one`, `/botrebuild idle`), since the menu can't get through either. In a
-  long or busy turn the live message is updated less often, so that it rarely comes to that
+  Telegram takes them. `/botrebuild` goes ahead too, and so does a restart as long as you say
+  which bots (`/botrestart one`), since the menu can't get through either. In a long or busy turn the live message is updated less often, so that it rarely comes to that
 - Chats carry on by themselves after a restart, and with several bots (or one in an
   `instances.json`) Claude Code [keeps running through it](multiple-bots.md): the turn it is
   on goes on in the same live message, and so do its background tasks
@@ -184,15 +183,16 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
 - `/botrestart` and `/botupdate` from chat; the background service brings the bot back.
   With several bots, `/botrestart full` restarts [the launcher and Claude Code
   too](multiple-bots.md#restarting-everything), and says first what that ends
-- `/botrebuild idle` builds once and restarts each bot as soon as a restart cuts nothing
+- `/botrebuild` builds once and restarts each bot as soon as a restart cuts nothing
   off: no bot command halfway through, no reply still on its way, no thread name still to
   update. Turns, waiting messages and background work go on through the restart, so they
   don't hold it up (with `CLAUDE_HOST=off` they do). One message keeps the tally, with
-  buttons to restart the rest now or call it off
+  buttons to restart the rest now or call it off, and names a bot that doesn't come back.
+  The other bots and chats hear nothing of a restart
 - On an npm install, `/botupdate` upgrades TeleCoder itself, with a button to restart onto it,
   and `/botversion` checks for a newer release
-- On a checkout, `/botrebuild` offers to pull the branch it tracks first when that has newer
-  commits (`/botrebuild pull` does it directly): a fast-forward only, so a change of yours
+- On a checkout, `/botrebuild pull` pulls the branch it tracks first, and a plain
+  `/botrebuild` says when that has newer commits: a fast-forward only, so a change of yours
   that the pull would overwrite stops it rather than get merged
 
 ## Sharing and permissions

@@ -663,7 +663,7 @@ const atPromptSince = new Map<string, { since: number; logSize: number }>();
  * Close the turns claude started itself that are plainly over, though nothing
  * in the log closed them. A turn opens on a record the watcher reads and only
  * a record closes it, so any record that opens one by mistake, with no turn
- * behind it, holds it open until the bot restarts: /botrebuild's "when idle"
+ * behind it, holds it open until the bot restarts: /botrebuild's wait
  * waits on it, the idle reaper spares its claude, and a message waits behind
  * it. Idle compaction did that on 11-23, and two bots sat "answering a
  * background task" for two days.
@@ -1158,7 +1158,7 @@ function retireAgentsTask(state: MonitorState, content: unknown): void {
  * The armed task a notification is about: by its tool_use_id, or, for a
  * notice that has none (a Monitor's expiry), by claude's own task id. Missed,
  * the task stays "running" for good, and with it the footer's count, the idle
- * reaper's reason to keep the claude, and /botrebuild idle's wait.
+ * reaper's reason to keep the claude, and /botrebuild's wait.
  */
 function armedToolUseId(state: MonitorState, notif: TaskNotification): string | undefined {
   if (notif.toolUseId) return state.armedTasks.has(notif.toolUseId) ? notif.toolUseId : undefined;

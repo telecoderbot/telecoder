@@ -176,7 +176,7 @@ describe('getAvailableCommands', () => {
     // Code spans hold the command and nothing else: a stray escape there is
     // what once put a visible `\-` in the middle of `/code-review`.
     expect(spans('code')).toContain('/code-review');
-    expect(text).toContain('• /botrebuild - Rebuild and restart with auto-resume;');
+    expect(text).toContain('• /botrebuild - Rebuild, and restart every bot on it;');
   });
 });
 

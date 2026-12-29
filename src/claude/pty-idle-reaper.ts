@@ -30,7 +30,7 @@ const SWEEP_MS = 5 * 60_000;
 
 /**
  * How many live claudes have a shell command running in the background. For
- * /botrebuild's "when idle", which should not restart over one either.
+ * /botrebuild's wait, which should not restart over one either.
  */
 export function sessionsWithBackgroundShell(): number {
   return getPtyProvider().describeSessions().filter((s) => hasBashToolShell(s.pid)).length;

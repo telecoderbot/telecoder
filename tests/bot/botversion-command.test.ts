@@ -265,41 +265,6 @@ describe('/botversion', () => {
 });
 
 describe('/botrebuild and the branch it tracks', () => {
-  const edits = () => fx.calls.filter((c) => c.method === 'editMessageReplyMarkup');
-  const firstRow = (payload: Record<string, unknown>) =>
-    (payload.reply_markup as { inline_keyboard: { text: string; callback_data: string }[][] }).inline_keyboard[0];
-
-  it('adds a ⬇️ Pull row to the menu when the branch has newer commits', async () => {
-    fx.remote = { kind: 'behind', ref: 'origin/main' };
-
-    await send('/botrebuild');
-
-    expect(replies().at(-1)!.payload.text).toMatch(/^🔄 Rebuild and restart/);
-    await vi.waitFor(() => expect(edits()).toHaveLength(1), WAIT);
-    expect(firstRow(edits()[0].payload)).toEqual([{ text: '⬇️ Pull origin/main first', callback_data: 'botrebuild:pull' }]);
-    expect(fx.pulls).toBe(0);
-  });
-
-  it('leaves the menu alone when there is nothing newer', async () => {
-    await send('/botrebuild');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
-    expect(edits()).toEqual([]);
-  });
-
-  it('pulls on the tap and asks again, naming what came in', async () => {
-    fx.pull = { kind: 'pulled', ref: 'origin/main', count: 12, subjects: ['fix: b', 'feat: a'], installed: true };
-
-    await tap('botrebuild:pull');
-
-    expect(fx.pulls).toBe(1);
-    const menu = replies().at(-1)!.payload;
-    expect(menu.text).toMatch(
-      /^⬇️ Pulled 12 commits from origin\/main:\n• fix: b\n• feat: a\n… and 10 more\n\nDependencies changed, so npm install ran\.\n\n🔄 Rebuild and restart/,
-    );
-    expect(firstRow(menu)[0].callback_data).not.toBe('botrebuild:pull');
-  });
-
   it('stops at a pull git refused, and builds nothing', async () => {
     fx.pull = { kind: 'failed', step: 'pull', ref: 'origin/main', message: 'fatal: Not possible to fast-forward, aborting.' };
 

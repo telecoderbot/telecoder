@@ -1,5 +1,6 @@
 /**
- * Auto-resume after /botrebuild or /botrestart.
+ * The recap after a restart that ended Claude Code, with AUTO_RESTORE_SESSION.
+ * A chat whose claude kept running just carries on, so it gets none.
  *
  * The restarting worker (or the launcher, for a restart-all) leaves a reload
  * marker on disk. Finding a *fresh* one here is what distinguishes a
@@ -25,17 +26,12 @@ import { allowedChatIds, threadOpts, sendBlockWithPlainFallback } from './shared
 
 const RELOAD_MARKER_MAX_AGE_MS = 5 * 60 * 1000; // 5 minutes
 
-/**
- * Restore sessions flagged by a fresh reload marker.
- *
- * Returns whether a fresh marker was found and consumed — the caller uses that
- * to decide whether the restart itself warrants a confirmation message.
- */
-export async function autoResumeAfterReload(bot: Bot, notified: Set<string>): Promise<boolean> {
+/** Restore sessions flagged by a fresh reload marker. */
+export async function autoResumeAfterReload(bot: Bot, notified: Set<string>): Promise<void> {
   const markerFile = getReloadMarkerPath();
   if (!fs.existsSync(markerFile)) {
     console.log(`[AutoResume] No reload marker at ${markerFile} — skipping auto-resume`);
-    return false;
+    return;
   }
 
   let marker: { timestamp: string };
@@ -45,7 +41,7 @@ export async function autoResumeAfterReload(bot: Bot, notified: Set<string>): Pr
   } catch (err) {
     console.warn(`[AutoResume] Marker file ${markerFile} is unreadable, deleting:`, err instanceof Error ? err.message : err);
     try { fs.unlinkSync(markerFile); } catch {}
-    return false;
+    return;
   }
 
   // Validate timestamp freshness
@@ -53,7 +49,7 @@ export async function autoResumeAfterReload(bot: Bot, notified: Set<string>): Pr
   if (age > RELOAD_MARKER_MAX_AGE_MS || age < 0) {
     console.log(`[AutoResume] Stale marker (age=${age}ms, max=${RELOAD_MARKER_MAX_AGE_MS}ms), ignoring`);
     try { fs.unlinkSync(markerFile); } catch {}
-    return false;
+    return;
   }
 
   console.log(`[AutoResume] Found fresh marker (age=${Math.round(age / 1000)}s), evaluating sessions for restore`);
@@ -67,7 +63,7 @@ export async function autoResumeAfterReload(bot: Bot, notified: Set<string>): Pr
   console.log(`[AutoResume] ${activeSessions.size} candidate session(s) in history; allowlist size=${allowedIds.size}`);
 
   let resumed = 0;
-  const skipped: Record<string, number> = { notAllowed: 0, idle: 0, noClaudeSessionId: 0, movedOn: 0, resumeReturnedUndefined: 0, threw: 0 };
+  const skipped: Record<string, number> = { notAllowed: 0, idle: 0, noClaudeSessionId: 0, movedOn: 0, keptRunning: 0, resumeReturnedUndefined: 0, threw: 0 };
 
   for (const [sessionKey, newest] of activeSessions) {
     const { chatId, threadId } = parseSessionKey(sessionKey);
@@ -111,13 +107,15 @@ export async function autoResumeAfterReload(bot: Bot, notified: Set<string>): Pr
       continue;
     }
 
+    // It kept running through the restart, and is on its conversation already
+    // (adopt-claudes.ts), so there is nothing to tell.
+    if (getPtyProvider().hasLiveSession(sessionKey)) {
+      skipped.keptRunning++;
+      continue;
+    }
+
     try {
-      // A claude that kept running through the restart is on its conversation
-      // already (adopt-claudes.ts), and stays.
-      const keptRunning = getPtyProvider().hasLiveSession(sessionKey);
-      const session = keptRunning
-        ? sessionManager.getSession(sessionKey)
-        : sessionManager.resumeSession(sessionKey, entry.conversationId, { touch: false });
+      const session = sessionManager.resumeSession(sessionKey, entry.conversationId, { touch: false });
       if (!session) {
         console.warn(`[AutoResume] skip ${sessionKey}: sessionManager.resumeSession returned undefined (history entry exists with claudeSessionId=${entry.claudeSessionId})`);
         skipped.resumeReturnedUndefined++;
@@ -125,7 +123,7 @@ export async function autoResumeAfterReload(bot: Bot, notified: Set<string>): Pr
       }
       console.log(`[AutoResume] resuming ${sessionKey}: project=${entry.projectName}, claudeSessionId=${entry.claudeSessionId}, idle=${Math.round(idleMs / 1000)}s`);
 
-      if (!keptRunning) clearConversation(sessionKey);
+      clearConversation(sessionKey);
 
       // Told already that its turn was cut off, with the prompt and the task list.
       const wasTold = notified.has(sessionKey);
@@ -137,9 +135,7 @@ export async function autoResumeAfterReload(bot: Bot, notified: Set<string>): Pr
       // names go out verbatim. Kept compact (no prompt body) so a long stored
       // prompt doesn't blow past the 4096-char limit; the prompt is delivered
       // in its own chunked block below.
-      let header = keptRunning
-        ? `✅ Reloaded, and Claude kept running: ${projectName}`
-        : `✅ Reloaded and session restored: ${projectName}`;
+      let header = `✅ Reloaded and session restored: ${projectName}`;
       if (entry.topic) {
         header += ` (topic: ${entry.topic})`;
       }
@@ -186,5 +182,4 @@ export async function autoResumeAfterReload(bot: Bot, notified: Set<string>): Pr
     `[AutoResume] Done: restored=${resumed}/${activeSessions.size}` +
     (skipSummary ? `, skipped(${skipSummary})` : '')
   );
-  return true;
 }

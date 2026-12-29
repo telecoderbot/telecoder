@@ -44,8 +44,12 @@ running, a self-paced `/loop` keeps its next wake-up, and [a question Claude
 asked](working-while-claude-works.md#when-claude-asks-you-something) stays open.
 [Messages waiting behind the turn](working-while-claude-works.md#messages-that-have-to-wait)
 keep their place in line. The same goes for a bot that crashed. So there is no need to
-wait for a quiet moment: `/botrebuild idle` waits only for the little a restart would still
-cut off, such as a bot command halfway through. After an update or a change of settings that
+wait for a quiet moment: `/botrebuild` restarts every bot, and waits only for the little a
+restart would still cut off, such as a bot command halfway through.
+
+You hear of a restart only in the chat you asked for it in: the message that says it's
+under way ends up saying that the bots are back, on which version, and names any that
+isn't. After an update or a change of settings that
 alters how `claude` is started, a thread gets a new `claude` with its next message, in the
 same conversation, once it has no background work.
 

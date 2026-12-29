@@ -250,12 +250,14 @@ function scheduleRespawn(inst: ResolvedInstance, delayMs: number): void {
     const current = configuredEntryFor(inst);
     if (!current) {
       console.log(`[Launcher] ${inst.name} is no longer in ${path.basename(configPath)} — not bringing it back`);
+      noteInTally((tally) => tally.forget(inst.name));
       claudeHost?.release(botIdOf(inst.token));
       releaseName(inst.name);
       shutdownIfNothingLeft(0);
       return;
     }
     const renamed = current.name !== inst.name;
+    if (renamed) noteInTally((tally) => tally.forget(inst.name));
     if (startWhenNameIsFree(current)) {
       console.log(`[Launcher] ✓ ${current.name} respawned${renamed ? ` (was ${inst.name})` : ''}`);
     } else {
@@ -348,11 +350,12 @@ interface WorkerMessage {
   status?: string;
   reason?: string;
   busy?: number;
-  /** restart_all_when_idle / drain_busy — see "Restarting when idle" below. */
+  /** restart_all_when_idle / drain_busy — see "Restarting every bot" below. */
   detail?: string;
   chatId?: number;
   messageId?: number;
   note?: string;
+  now?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -401,13 +404,15 @@ function writeReloadMarkerForToken(token: string, instanceName?: string): void {
 }
 
 // ---------------------------------------------------------------------------
-// Restarting when idle
+// Restarting every bot
 //
-// /botrebuild's "when idle" option. Every live worker is told to drain; each
+// How /botrebuild restarts the bots. Every live worker is told to drain; each
 // says what it is still finishing until it has nothing left, and is restarted
-// then, on its own schedule rather than the slowest one's. The tally goes back
-// to the bot that asked, as edits to one message. See src/restart-when-idle.ts
-// for the workers' end and utils/idle-restart.ts for the tally.
+// then, on its own schedule rather than the slowest one's. /botrestart all
+// goes the same way without the draining. The tally goes back to the bot that
+// asked, as edits to one message, until every bot is up again. See
+// src/restart-when-idle.ts for the workers' end and utils/idle-restart.ts for
+// the tally.
 // ---------------------------------------------------------------------------
 
 let idleRestart: IdleRestart | null = null;
@@ -451,9 +456,9 @@ let renderTimer: NodeJS.Timeout | null = null;
 
 function renderIdleRestart(tally: IdleRestart, opts: { now?: boolean } = {}): void {
   const deliver = (): void => {
-    const { text, buttons } = tally.render();
     const { instance, chatId, messageId } = tally.origin;
-    sendWhenReady(instance, { type: 'drain_render', chatId, messageId, text, buttons } as { type: string; messageId: number });
+    const edit = { type: 'drain_render', chatId, messageId, ...tally.render() };
+    sendWhenReady(instance, edit);
   };
   if (opts.now) {
     deliver();
@@ -474,8 +479,37 @@ function finishIdleRestartIfDone(tally: IdleRestart): void {
   renderIdleRestart(tally, { now: true });
 }
 
+/** Have the pending tally take note of something about an instance, if it's one of its own. */
+function noteInTally(note: (tally: IdleRestart) => boolean): void {
+  const tally = idleRestart;
+  if (!tally || !note(tally)) return;
+  renderIdleRestart(tally);
+  finishIdleRestartIfDone(tally);
+}
+
+// How long an instance may take to come back before the message says that it isn't.
+const LATE_AFTER_MS = 60_000;
+
+function sayWhenLate(tally: IdleRestart, name: string): void {
+  setTimeout(() => {
+    if (idleRestart === tally && tally.late(name)) renderIdleRestart(tally);
+  }, LATE_AFTER_MS).unref();
+}
+
 // Whether the instances an idle restart restarts should restore their sessions.
 let idleRestartAutoResume = false;
+
+/** Restart what a tally still waits on, without waiting. */
+function restartRestNow(tally: IdleRestart): void {
+  let delay = 0;
+  for (const name of tally.waitingOn()) {
+    tally.restarting(name, { forced: true });
+    sayWhenLate(tally, name);
+    // Staggered to avoid port conflicts on respawn, as restart_all is.
+    setTimeout(() => restartForIdleRestart(name), delay);
+    delay += 200;
+  }
+}
 
 function restartForIdleRestart(name: string): void {
   const inst = instances.find((i) => i.name === name);
@@ -594,12 +628,15 @@ function spawnWorker(inst: ResolvedInstance): Worker {
     if (msg?.type === 'heartbeat') {
       lastHeartbeat.set(inst.name, Date.now());
     } else if (msg?.type === 'ready') {
+      // First, so an edit that is owed to this one is replaced by the newer.
+      noteInTally((tally) => tally.up(inst.name));
       readyWorkers.add(inst.name);
       flushOutbox(inst.name);
     } else if (msg?.type === 'restart_all_when_idle') {
       if (msg.chatId === undefined || msg.messageId === undefined) return;
-      const names = [...workers.keys()];
-      console.log(`[Launcher] ${inst.name} requested a restart of ALL instances once each is idle${msg.autoResume ? ' (with auto-resume)' : ''} — ${names.length} live`);
+      // One that is between two workers comes back on this build by itself.
+      const names = [...new Set([...workers.keys(), ...respawning])];
+      console.log(`[Launcher] ${inst.name} requested a restart of ALL instances ${msg.now ? 'now' : 'once each is idle'}${msg.autoResume ? ' (with auto-resume)' : ''} — ${names.length} live`);
       // A newer build makes the older wait moot, but not its instances: the
       // ones it was still waiting on are waiting on this one now, and so is
       // everyone it already restarted, which is running the older build.
@@ -609,10 +646,16 @@ function spawnWorker(inst: ResolvedInstance): Worker {
       }
       idleRestartAutoResume = !!msg.autoResume;
       idleRestart = new IdleRestart(
-        { instance: inst.name, chatId: msg.chatId, messageId: msg.messageId, note: msg.note || undefined },
+        { instance: inst.name, chatId: msg.chatId, messageId: msg.messageId, note: msg.note || undefined, now: msg.now },
         names,
       );
-      for (const name of names) sendWhenReady(name, { type: 'drain' });
+      for (const name of names) {
+        if (workers.has(name)) continue;
+        idleRestart.down(name);
+        sayWhenLate(idleRestart, name);
+      }
+      if (msg.now) restartRestNow(idleRestart);
+      else for (const name of idleRestart.waitingOn()) sendWhenReady(name, { type: 'drain' });
       worker.postMessage({ type: 'restart_all_when_idle_result', names });
       renderIdleRestart(idleRestart, { now: true });
     } else if (msg?.type === 'drain_busy') {
@@ -627,29 +670,23 @@ function spawnWorker(inst: ResolvedInstance): Worker {
       }
       console.log(`[Launcher] ${inst.name} has nothing left to finish — restarting it`);
       tally.restarting(inst.name);
+      sayWhenLate(tally, inst.name);
       restartForIdleRestart(inst.name);
       renderIdleRestart(tally);
-      finishIdleRestartIfDone(tally);
     } else if (msg?.type === 'idle_restart_force' || msg?.type === 'idle_restart_cancel') {
       const tally = idleRestart;
       worker.postMessage({ type: 'drain_control_result', found: !!tally });
       if (!tally) return;
       if (msg.type === 'idle_restart_force') {
-        const left = tally.waitingOn();
-        console.log(`[Launcher] ${inst.name} asked to restart the rest now: ${left.join(', ')}`);
-        let delay = 0;
-        for (const name of left) {
-          tally.restarting(name, { forced: true });
-          // Staggered for the same reason restart_all is.
-          setTimeout(() => restartForIdleRestart(name), delay);
-          delay += 200;
-        }
+        console.log(`[Launcher] ${inst.name} asked to restart the rest now: ${tally.waitingOn().join(', ')}`);
+        restartRestNow(tally);
       } else {
         const left = tally.cancel();
         console.log(`[Launcher] ${inst.name} cancelled the pending restart${left.length ? ` — still on the old build: ${left.join(', ')}` : ''}`);
         for (const name of left) sendWhenReady(name, { type: 'drain_cancel' });
       }
-      finishIdleRestartIfDone(tally);
+      if (tally.isFinished()) finishIdleRestartIfDone(tally);
+      else renderIdleRestart(tally, { now: true });
     } else if (msg?.type === 'restart') {
       // Self-restart: this worker wants to be restarted
       console.log(`[Launcher] ${inst.name} requested self-restart`);
@@ -814,10 +851,9 @@ function spawnWorker(inst: ResolvedInstance): Worker {
     else outboxes.delete(inst.name);
     // An instance that went down on its own while it was being waited for
     // comes back on the new build all the same.
-    if (idleRestart?.restarting(inst.name)) {
-      renderIdleRestart(idleRestart);
-      finishIdleRestartIfDone(idleRestart);
-    }
+    const tally = idleRestart;
+    if (tally?.isWaitingOn(inst.name)) sayWhenLate(tally, inst.name);
+    noteInTally((pending) => pending.down(inst.name));
     restarters.delete(inst.name);
     // Drop it now, in every path: the heartbeat monitor keys off `workers`, and
     // leaving a dead entry there makes it chase an instance that no longer has
@@ -856,6 +892,7 @@ function spawnWorker(inst: ResolvedInstance): Worker {
         `[Launcher] ${inst.name} stopped on a configuration problem (its message is above) — not restarting it. ` +
         `Fix its entry in ${path.basename(configPath)} and it starts again; for a fix in .env, restart the launcher.`
       );
+      noteInTally((pending) => pending.givenUp(inst.name));
       claudeHost?.release(botIdOf(inst.token));
       releaseName(inst.name);
       // The last one standing went down on its config: a service unit should
@@ -896,6 +933,7 @@ function spawnWorker(inst: ResolvedInstance): Worker {
 
     if (delay === null) {
       console.error(`[Launcher] ${inst.name} exited unexpectedly ${streak} times in a row — giving up on it (restart the launcher, or fix its entry in ${path.basename(configPath)}, to bring it back)`);
+      noteInTally((pending) => pending.givenUp(inst.name));
       claudeHost?.release(botIdOf(inst.token));
       releaseName(inst.name);
       shutdownIfNothingLeft(code);

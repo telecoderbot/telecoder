@@ -144,8 +144,8 @@ export function requestFullRestart(autoResume = false): boolean {
 
 /**
  * Ask the launcher to restart every worker once each has nothing left to
- * finish, reporting progress by editing `messageId` in `chatId`, or what
- * withoutStatusMessage (restart-when-idle.ts) gives when there is none. Resolves
+ * finish, or with `now` all of them at once, reporting progress by editing `messageId` in `chatId`, or what
+ * withoutStatusMessage (restart-status.ts) gives when there is none. Resolves
  * with the instances it is waiting on, or null when the launcher doesn't
  * answer — one that predates this request never will.
  */
@@ -154,6 +154,7 @@ export function requestRestartAllWhenIdle(opts: {
   chatId: number;
   messageId: number;
   note?: string;
+  now?: boolean;
 }): Promise<string[] | null> {
   return new Promise((resolve) => {
     if (isMainThread || !parentPort) return resolve(null);

@@ -43,7 +43,8 @@ import { carryOnTurns } from './startup/carry-on-turns.js';
 import { takeRequests } from './claude/pty-backend.js';
 import { actionLogger } from './telegram/action-logger.js';
 import { settleOpenQuestions } from './startup/open-questions.js';
-import { notifyInterruptedSessions, notifyRestartComplete } from './startup/notices.js';
+import { notifyInterruptedSessions } from './startup/notices.js';
+import { finishRestartStatus } from './restart-status.js';
 import { settleWaitingMarks } from './telegram/waiting-mark.js';
 import { beginClosing, unlessClosing } from './utils/closing.js';
 import { tickWasStalled } from './utils/host-stall.js';
@@ -326,24 +327,16 @@ async function main() {
   setTapTaker((tap) => takeWebTap(bot, tap));
   setWebThreads({ start: (message) => startWebThread(bot, message), putInTelegram: (key) => putInTelegram(bot, key) });
 
-  // The recap in recently used chats after /botrebuild or /botrestart
-  let markerHandled = false;
+  // The recap in recently used chats after a restart that ended Claude Code
   try {
-    markerHandled = await autoResumeAfterReload(bot, notified);
+    await autoResumeAfterReload(bot, notified);
   } catch (err) {
     console.error('[AutoResume] Failed:', err);
   }
 
-  // Confirm the restart itself, but only for a user-initiated one — a fresh
-  // reload marker is what distinguishes /botrebuild and /botrestart from a
-  // crash respawn or a plain pm2 restart.
-  if (markerHandled) {
-    try {
-      await notifyRestartComplete(bot, notified);
-    } catch (err) {
-      console.error('[Restart] Failed:', err);
-    }
-  }
+  // Say that the restart is over, in the message that said it was under way.
+  // The other bots, and the other chats, hear nothing of it.
+  await finishRestartStatus(bot.api);
 
   // Reconcile the Telegram display name with the configured one (/botname or
   // BOT_NAME), in case it changed between runs or a rename was refused.

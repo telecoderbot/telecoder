@@ -83,7 +83,7 @@ export function buildTopicPrompt(userMessage: string, previousTopic?: string, pr
 let callsInFlight = 0;
 
 /**
- * Side-calls still running. For /botrebuild's "when idle": a restart over
+ * Side-calls still running. For /botrebuild's wait: a restart over
  * one loses the topic it was about to set, and the thread name with it.
  */
 export function topicCallsInFlight(): number {

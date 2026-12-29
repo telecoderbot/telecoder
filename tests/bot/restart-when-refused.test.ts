@@ -33,6 +33,8 @@ const fx = vi.hoisted(() => {
     /** What it ran. */
     ran: [] as string[],
     buildFails: false,
+    remote: { kind: 'same', ref: 'origin/main' } as { kind: string; ref: string },
+    build: null as string | null,
   };
   return state;
 });
@@ -63,6 +65,15 @@ vi.mock('../../src/utils/install-mode.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/utils/install-mode.js')>(),
   isCheckout: () => true,
 }));
+// Not this checkout's own, which may well be behind.
+vi.mock('../../src/utils/version-check.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/utils/version-check.js')>(),
+  checkRemote: async () => fx.remote,
+}));
+vi.mock('../../src/utils/build-info.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/utils/build-info.js')>(),
+  describeRunningBuild: () => fx.build,
+}));
 vi.mock('../../src/utils/git-pull.js', () => ({
   pullTrackedBranch: async () => {
     fx.ran.push('pull');
@@ -74,6 +85,7 @@ const { BOT_ID } = await import('../../src/config.js');
 const { handleBotRebuild, handleBotRestart, handleBotRestartCallback } = await import('../../src/bot/handlers/command/admin.js');
 const { initRestartWhenIdle } = await import('../../src/restart-when-idle.js');
 const { resetPace, watchPace } = await import('../../src/telegram/live-pace.js');
+const { finishRestartStatus } = await import('../../src/restart-status.js');
 const { IdleRestart } = await import('../../src/utils/idle-restart.js');
 
 const CHAT = 1;
@@ -103,7 +115,7 @@ function command(text: string, thread?: number): Context {
   } as never, api, {} as never);
 }
 
-/** The launcher's end of the last /botrebuild idle: its tally, shown by whichever bot is there by then. */
+/** The launcher's end of the last /botrebuild: its tally, shown by whichever bot is there by then. */
 function launcherTally() {
   const { chatId, messageId, note } = askedFor('restart_all_when_idle').at(-1) as unknown as { chatId: number; messageId: number; note?: string };
   const tally = new IdleRestart({ instance: 'One', chatId, messageId, note }, ['One', 'Two']);
@@ -113,7 +125,7 @@ function launcherTally() {
   };
   return {
     waitsFor: async (name: string, work: string) => { tally.busy(name, work); await show(); },
-    restarts: async (...names: string[]) => { for (const name of names) tally.restarting(name); await show(); },
+    restarts: async (...names: string[]) => { for (const name of names) { tally.restarting(name); tally.down(name); tally.up(name); } await show(); },
   };
 }
 
@@ -123,7 +135,7 @@ beforeEach(() => {
   vi.stubEnv('autorestart', 'true');
   vi.stubEnv('INVOCATION_ID', '');
   fs.mkdirSync(path.join(process.env.TELECODER_TEST_HOME!, '.telecoder'), { recursive: true });
-  Object.assign(fx, { alone: false, launcherAnswers: true, buildFails: false });
+  Object.assign(fx, { alone: false, launcherAnswers: true, buildFails: false, remote: { kind: 'same', ref: 'origin/main' }, build: null });
   fx.asked.length = 0;
   fx.ran.length = 0;
   fx.port.removeAllListeners();
@@ -147,10 +159,10 @@ afterAll(() => {
   delete process.env.TELECODER_TEST_HOME;
 });
 
-describe('/botrebuild idle while Telegram refuses what the bot sends', () => {
+describe('/botrebuild while Telegram refuses what the bot sends', () => {
   it('restarts the bots, and says how that ended in the thread it was asked in', async () => {
     refuse();
-    await handleBotRebuild(command('/botrebuild idle', THREAD));
+    await handleBotRebuild(command('/botrebuild', THREAD));
     expect(fx.ran).toEqual(['npm run build']);
     expect(askedFor('restart_all_when_idle')).toHaveLength(1);
 
@@ -164,13 +176,13 @@ describe('/botrebuild idle while Telegram refuses what the bot sends', () => {
     await untilItIsOver();
     expect(sent()).toEqual([
       { text: expect.stringMatching(/^📬 Telegram refused this bot's messages for 48 minutes/), thread: THREAD },
-      { text: '✅ All 2 bots are on the new build.\n\nOne, Two', thread: THREAD },
+      { text: '✅ All 2 bots are on the new build.', thread: THREAD },
     ]);
   });
 
   it('says so in the chat when it was asked outside a thread', async () => {
     refuse();
-    await handleBotRebuild(command('/botrebuild idle'));
+    await handleBotRebuild(command('/botrebuild'));
     initRestartWhenIdle(api);
     await launcherTally().restarts('One', 'Two');
     await untilItIsOver();
@@ -178,9 +190,9 @@ describe('/botrebuild idle while Telegram refuses what the bot sends', () => {
   });
 
   it('gets a status message that did go out right in the end', async () => {
-    await handleBotRebuild(command('/botrebuild idle', THREAD));
+    await handleBotRebuild(command('/botrebuild', THREAD));
     const status = sent().length;
-    expect(sent().at(-1)?.text).toMatch(/^✅ Build succeeded/);
+    expect(sent().map((m) => m.text)).toEqual(['🔨 Building...']);
     initRestartWhenIdle(api);
     const launcher = launcherTally();
     await launcher.waitsFor('Two', '1 message being handled');
@@ -191,14 +203,14 @@ describe('/botrebuild idle while Telegram refuses what the bot sends', () => {
     expect(sent()).toHaveLength(status);
     const edits = calls.filter((c) => c.method === 'editMessageText');
     expect(edits.at(-1)?.payload).toMatchObject({
-      message_id: 5000 + status, text: '✅ All 2 bots are on the new build.\n\nOne, Two', reply_markup: { inline_keyboard: [] },
+      message_id: 5000 + status, text: '✅ All 2 bots are on the new build.', reply_markup: { inline_keyboard: [] },
     });
   });
 
   it('says so later when the launcher does not take it', async () => {
     fx.launcherAnswers = false;
     refuse();
-    const done = handleBotRebuild(command('/botrebuild idle', THREAD));
+    const done = handleBotRebuild(command('/botrebuild', THREAD));
     await vi.advanceTimersByTimeAsync(3_000);
     await done;
     await untilItIsOver();
@@ -206,13 +218,87 @@ describe('/botrebuild idle while Telegram refuses what the bot sends', () => {
   });
 });
 
+describe('a restart is only heard of in the message that said it was under way', () => {
+  const edits = () => calls.filter((c) => c.method === 'editMessageText').map((c) => c.payload);
+
+  it('/botrebuild goes from building to all bots being back, with the version', async () => {
+    fx.build = 'abc1234 fix: it';
+    fx.remote = { kind: 'behind', ref: 'origin/main' };
+    // Which bots is no longer a choice.
+    await handleBotRebuild(command('/botrebuild one', THREAD));
+    expect(askedFor('restart_all_when_idle')).toEqual([expect.objectContaining({ chatId: CHAT, messageId: 5001 })]);
+
+    initRestartWhenIdle(api);
+    const launcher = launcherTally();
+    await launcher.waitsFor('Two', '1 message being handled');
+    expect(edits().at(-1)).toMatchObject({ reply_markup: { inline_keyboard: [[{ callback_data: 'botrebuild:idle_force' }, { callback_data: 'botrebuild:idle_cancel' }]] } });
+    await launcher.restarts('One', 'Two');
+    expect(sent()).toEqual([{ text: '🔨 Building...', thread: THREAD }]);
+    expect(edits().at(-1)).toMatchObject({
+      message_id: 5001,
+      text: '✅ All 2 bots are on the new build.\nVersion: abc1234 fix: it\n\n'
+        + "⚠️ origin/main has commits this checkout doesn't. /botrebuild pull brings them in and builds them.",
+      reply_markup: { inline_keyboard: [] },
+    });
+  });
+
+  it('/botrestart all asks for all at once', async () => {
+    await handleBotRestart(command('/botrestart all'));
+    expect(askedFor('restart_all_when_idle')).toEqual([expect.objectContaining({ messageId: 5001, now: true })]);
+    expect(askedFor('restart_all')).toEqual([]);
+  });
+
+  it('/botrestart all still restarts them when the launcher says nothing', async () => {
+    fx.launcherAnswers = false;
+    const done = handleBotRestart(command('/botrestart all'));
+    await vi.advanceTimersByTimeAsync(3_000);
+    await done;
+    expect(askedFor('restart_all')).toHaveLength(1);
+    await finishRestartStatus(api);
+    expect(edits().at(-1)).toMatchObject({ message_id: 5001, text: '✅ TeleCoder restarted and is ready.' });
+  });
+
+  it('/botrestart one is ended by the next bot, once', async () => {
+    fx.build = 'abc1234 fix: it';
+    await handleBotRestart(command('/botrestart one', THREAD));
+    const before = sent().length;
+    await finishRestartStatus(api);
+    await finishRestartStatus(api);
+    expect(sent()).toHaveLength(before);
+    expect(edits()).toEqual([expect.objectContaining({ message_id: 5001, text: '✅ TeleCoder restarted and is ready.\nVersion: abc1234 fix: it' })]);
+  });
+
+  it('is ended in the thread when Telegram refused that message', async () => {
+    refuse();
+    await handleBotRestart(command('/botrestart one', THREAD));
+    await finishRestartStatus(api);
+    await untilItIsOver();
+    expect(sent().at(-1)).toEqual({ text: '✅ TeleCoder restarted and is ready.', thread: THREAD });
+  });
+
+  it('a bot that comes back long after, or after a crash, says nothing', async () => {
+    await handleBotRestart(command('/botrestart one'));
+    calls = [];
+    await vi.advanceTimersByTimeAsync(6 * 60_000);
+    await finishRestartStatus(api);
+    await finishRestartStatus(api);
+    expect(calls).toEqual([]);
+  });
+
+  it('a build at a time', async () => {
+    const first = handleBotRebuild(command('/botrebuild'));
+    await handleBotRebuild(command('/botrebuild'));
+    await first;
+    expect(fx.ran).toEqual(['npm run build']);
+    expect(sent().map((m) => m.text)).toContain('🔨 A build is running already, and the bots restart after it.');
+  });
+});
+
 describe('the other ways to restart while Telegram refuses what the bot sends', () => {
   it.each([
-    ['/botrebuild one', ['npm run build'], 'restart'],
-    ['/botrebuild all', ['npm run build'], 'restart_all'],
-    ['/botrebuild pull one', ['pull', 'npm run build'], 'restart'],
+    ['/botrebuild pull', ['pull', 'npm run build'], 'restart_all_when_idle'],
     ['/botrestart one', [], 'restart'],
-    ['/botrestart all', [], 'restart_all'],
+    ['/botrestart all', [], 'restart_all_when_idle'],
   ])('%s goes ahead', async (text, ran, request) => {
     refuse();
     await (text.startsWith('/botrebuild') ? handleBotRebuild : handleBotRestart)(command(text));
@@ -248,7 +334,7 @@ describe('the other ways to restart while Telegram refuses what the bot sends', 
     refuse();
     try {
       if (text === '/botrestart') await handleBotRestartCallback(tap);
-      else await handleBotRebuild(command('/botrebuild one'));
+      else await handleBotRebuild(command('/botrebuild'));
       expect(kill).toHaveBeenCalledWith(process.pid, 'SIGTERM');
     } finally {
       process.exitCode = exitCode;
@@ -258,7 +344,7 @@ describe('the other ways to restart while Telegram refuses what the bot sends', 
   it('a build that fails is said later, and restarts nothing', async () => {
     fx.buildFails = true;
     refuse();
-    await handleBotRebuild(command('/botrebuild idle', THREAD));
+    await handleBotRebuild(command('/botrebuild', THREAD));
     expect(askedFor('restart_all_when_idle')).toEqual([]);
     const file = path.join(process.env.TELECODER_TEST_HOME!, '.telecoder', `outbox-${BOT_ID}.json`);
     expect(fs.readFileSync(file, 'utf-8')).toContain('Build failed');

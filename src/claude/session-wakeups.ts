@@ -5,7 +5,7 @@
  * Such a wake-up fires inside the claude process, as a prompt of its own, so
  * ending that claude cancels it. The idle reaper and the memory guard ask here
  * before they end one (sessionHasWork in pty-idle-reaper.ts), and so does
- * /botrebuild's "when idle" (restart-when-idle.ts).
+ * /botrebuild's wait (restart-when-idle.ts).
  *
  * Claude Code says what is pending at the end of every turn, its own turns
  * included: the Stop hook's `session_crons`, an empty list when nothing is.
@@ -45,7 +45,7 @@ export function hasPendingWakeup(sessionKey: string, now = Date.now()): boolean 
   return true;
 }
 
-/** How many chats' claudes have a wake-up pending, for /botrebuild's "when idle". */
+/** How many chats' claudes have a wake-up pending, for /botrebuild's wait. */
 export function sessionsWithPendingWakeup(now = Date.now()): number {
   return [...pending.keys()].filter((key) => hasPendingWakeup(key, now)).length;
 }

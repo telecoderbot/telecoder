@@ -579,7 +579,7 @@ export function getReloadMarkerPath(): string {
 
 /** Same as getReloadMarkerPath, but for an arbitrary bot ID — used by the
  * launcher when it needs to write markers for sibling bots on /botrestart all
- * and /botrebuild all. */
+ * and /botrebuild. */
 export function getReloadMarkerPathForBotId(botId: string): string {
   return path.join(STATE_DIR, `pending-reload-${botId}.json`);
 }

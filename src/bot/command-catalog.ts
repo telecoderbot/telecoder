@@ -38,7 +38,7 @@ export function buildCommandMenu(): CommandMenuEntry[] {
     { command: 'botversion', description: '🏷️ Show the running version and whether it is the latest' },
     { command: 'botrestart', description: '🔁 Restart the bot' },
     // An npm install has no source to rebuild; /botupdate replaces it instead.
-    ...(isCheckout() ? [{ command: 'botrebuild', description: '🔄 Rebuild and restart with session restore' }] : []),
+    ...(isCheckout() ? [{ command: 'botrebuild', description: '🔄 Rebuild, and restart every bot on it' }] : []),
     { command: 'context', description: '🧠 Show what fills the context window' },
     { command: 'usage', description: '💰 Show usage limits and cost (also /cost)' },
     { command: 'compact', description: '🗜️ Compact the context window' },

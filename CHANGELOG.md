@@ -19,7 +19,7 @@ reasoning — the commit bodies are the long form, this is the index.
   arrives as it would have, also when Claude finished while the bot was away. A
   crash in the middle of a long turn is now a short pause. A turn is only cut off
   when its Claude Code ended too, as after a reboot, and the chat then says so,
-  with the prompt it was on. So `/botrebuild idle` waits for neither turns nor
+  with the prompt it was on. So `/botrebuild` waits for neither turns nor
   background work any more, and `/botrestart` and `/botrebuild` no longer offer to
   restore the session.
 - **A `/btw` survives a restart**, where Claude Code does: one the restart cuts off
@@ -74,6 +74,16 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Changed
 
+- **`/botrebuild` always restarts every bot, without a menu.** It does what
+  `/botrebuild idle` did: each bot restarts as soon as that cuts nothing off, which
+  is within seconds now that Claude Code keeps running. A bot left out would have
+  been on the old code all the same. `/botrebuild pull` still pulls first, and a
+  plain one says when there is something to pull.
+- **A restart is told of in one message, where you asked for it.** It used to end in
+  a message from every bot, and a recap in every chat used in the last hour with
+  `AUTO_RESTORE_SESSION`. Now the message that says the restart is under way ends up
+  saying the bots are back, with the version. The recap only comes after a restart
+  that ended Claude Code.
 - **`/branch <prompt>` starts the branch on that prompt.** What came after
   `/branch` was taken as the branch's name, as in Claude Code, so a prompt sent
   along ended up as the thread's name and never reached Claude. It's now the first
@@ -92,6 +102,9 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Fixed
 
+- **A rebuild says when a bot doesn't come back.** A bot counted as restarted from
+  the moment it was asked to restart. It now counts once it's up, and one that takes
+  over a minute, or that the launcher gives up on, is named.
 - **Text fields of Claude Code 2.1.358 take your message again.** It no longer draws a
   box round them, so a file name for `/export`, a path for `/add-dir` and a search in
   `/config` or `/permissions` weren't picked up. The screens of 2.1.358 are now the
@@ -105,7 +118,7 @@ reasoning — the commit bodies are the long form, this is the index.
   refusal. An answer that is refused is kept on disk and sent when Telegram takes it.
   A prompt sent meanwhile still reaches Claude.
 - **A restart or rebuild goes ahead when Telegram refuses the bot's messages**, when it
-  says which bots: `/botrestart one`, `/botrebuild idle`. The bot first says what it is
+  says which bots, as `/botrestart one` does. The bot first says what it is
   about to do, and when Telegram refused that, it did nothing, or it built and then
   restarted nothing. What it says afterwards, such as why a build failed, is now kept and
   sent when Telegram takes it.

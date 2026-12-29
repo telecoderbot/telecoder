@@ -1,5 +1,5 @@
 /**
- * The worker's half of /botrebuild's "when idle" option: restart once there is
+ * The worker's half of how /botrebuild restarts the bots: each once there is
  * nothing left that a restart would cut off.
  *
  * The launcher starts it ('drain'), and from then on this worker watches its
@@ -38,8 +38,8 @@ import { sessionsWithBackgroundShell, sessionsWithOnlyBackgroundShell } from './
 import { sessionsWithPendingWakeup } from './claude/session-wakeups.js';
 import { topicCallsInFlight } from './claude/auto-topic-haiku.js';
 import { taskTracker } from './telegram/task-tracker.js';
-import { hold, isRefusedForNow, sendOrHold } from './telegram/outbox.js';
 import { renamesOutstanding } from './telegram/thread-titles.js';
+import { showRestartStatus, withVersion } from './restart-status.js';
 
 /** How often a draining worker looks again. */
 const CHECK_MS = 2000;
@@ -137,45 +137,10 @@ interface LauncherMessage {
   chatId?: number;
   messageId?: number;
   text?: string;
+  note?: string;
   buttons?: boolean;
-}
-
-/** The status message's buttons: route back through handleBotRebuildCallback. */
-export const IDLE_RESTART_BUTTONS = [
-  [
-    { text: '⚡ Restart the rest now', callback_data: 'botrebuild:idle_force' },
-    { text: '✖️ Cancel', callback_data: 'botrebuild:idle_cancel' },
-  ],
-];
-
-/**
- * What goes to the launcher for the id of a status message that Telegram refused:
- * the thread it was for, as a negative number, or 0 without one. The launcher hands
- * it back with the tally as it does an id, also to the bot that comes after this one,
- * which can tell from it where to say how the restart ended.
- */
-export function withoutStatusMessage(threadId: number | undefined): number {
-  return threadId ? -threadId : 0;
-}
-
-/**
- * Show the launcher's tally. When Telegram takes nothing now, or refused the status
- * message to begin with, only how it ended is worth keeping for later.
- */
-async function showTally(api: Api, chatId: number, messageId: number, text: string, waiting: boolean): Promise<void> {
-  if (messageId <= 0) {
-    if (waiting) return;
-    const thread = messageId < 0 ? { message_thread_id: -messageId } : {};
-    await sendOrHold(api, { chat_id: chatId, text, ...thread }, () => api.sendMessage(chatId, text, thread));
-    return;
-  }
-  const reply_markup = { inline_keyboard: waiting ? IDLE_RESTART_BUTTONS : [] };
-  try {
-    await api.editMessageText(chatId, messageId, text, { reply_markup });
-  } catch (error) {
-    if (waiting || !isRefusedForNow(error)) throw error;
-    hold(api, 'editMessageText', { chat_id: chatId, message_id: messageId, text, reply_markup }, error.parameters.retry_after);
-  }
+  final?: boolean;
+  version?: boolean;
 }
 
 /**
@@ -193,6 +158,8 @@ export function initRestartWhenIdle(api: Api): void {
   let timer: NodeJS.Timeout | null = null;
   let lastReported: string | null = null;
   let checking = false;
+  /** Each change of the status message waits for the one before, or an older one could land last. */
+  let shown: Promise<void> = Promise.resolve();
 
   const stop = (): void => {
     if (timer) clearInterval(timer);
@@ -241,7 +208,14 @@ export function initRestartWhenIdle(api: Api): void {
       pp.postMessage({ type: 'work_report', requestId: msg.requestId, detail: workEndedByFullRestart() ?? undefined });
     } else if (msg?.type === 'drain_render') {
       if (msg.chatId === undefined || msg.messageId === undefined || !msg.text) return;
-      showTally(api, msg.chatId, msg.messageId, msg.text, !!msg.buttons).catch((err: unknown) => {
+      const { chatId, messageId, text, note, buttons = false } = msg;
+      const change = {
+        chatId, messageId, buttons,
+        text: msg.version ? withVersion(text, note) : text + (note ? `\n\n${note}` : ''),
+        // A launcher that started before it said so only has buttons until the end.
+        final: msg.final ?? !buttons,
+      };
+      shown = shown.then(() => showRestartStatus(api, change)).catch((err: unknown) => {
         const message = err instanceof Error ? err.message : String(err);
         if (message.includes('message is not modified')) return;
         console.warn('[IdleRestart] Could not update the status message:', message);

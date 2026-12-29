@@ -329,7 +329,7 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
     console.warn('⚠️ Failed to register commands:', err.message);
   });
 
-  // Before everything else, so /botrebuild's "when idle" sees an update from
+  // Before everything else, so /botrebuild's wait sees an update from
   // the moment it arrives until its reply has gone out.
   bot.use(noteUpdatesInFlight);
 
@@ -590,7 +590,7 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // a turn is running, and it is the fastest way to answer it.
   bot.callbackQuery(/^access:/, adminOnly(handleAccessCallback));
   bot.callbackQuery(/^botrestart:/, adminOnly(handleBotRestartCallback));
-  bot.callbackQuery(/^botrebuild:/, adminOnly(handleBotRebuildCallback));
+  bot.callbackQuery(/^botrebuild:idle_(?:force|cancel)$/, adminOnly(handleBotRebuildCallback));
 
   // Sequentialize: same-chat updates are processed in order.
   // This runs AFTER /cancel so cancel bypasses it.

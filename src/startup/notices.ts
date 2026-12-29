@@ -1,28 +1,19 @@
 /**
- * The two startup messages that aren't about restoring a session: warning a
- * chat that its task was cut off mid-run by a build that couldn't go on with it,
- * and confirming a user-initiated restart actually landed.
- *
- * Both go by the `notified` set every startup message fills in, so a chat
- * that already heard from us this startup doesn't get piled on.
+ * Warning a chat at startup that its task was cut off mid-run by a build that
+ * couldn't go on with it. It fills in the `notified` set, so the messages after
+ * it don't tell that chat the same again.
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { GrammyError, type Bot } from 'grammy';
+import type { Bot } from 'grammy';
 import { z } from 'zod';
-import { BOT_ID, config } from '../config.js';
+import { BOT_ID } from '../config.js';
 import { sessionManager } from '../claude/session-manager.js';
-import { sessionHistory } from '../claude/session-history.js';
 import { getStateDir, readJsonFile } from '../utils/json-store.js';
 import { parseSessionKey } from '../utils/session-key.js';
-import { describeRunningBuild } from '../utils/build-info.js';
-import { sanitizeError } from '../utils/sanitize.js';
-import { isThreadForgotten, isThreadGoneError } from '../bot/deleted-threads.js';
 import { tellCutOff } from '../bot/turns.js';
-import { messageSender } from '../telegram/message-sender.js';
-import { sendOrHold } from '../telegram/outbox.js';
-import { allowedChatIds, threadOpts } from './shared.js';
+import { allowedChatIds } from './shared.js';
 
 const cutOffSchema = z.object({
   entries: z.array(z.object({ sessionKey: z.string(), messagePreview: z.string() })),
@@ -47,68 +38,4 @@ export async function notifyInterruptedSessions(bot: Bot, notified: Set<string>)
     await tellCutOff(bot.api, sessionKey, messagePreview);
     notified.add(sessionKey);
   }
-}
-
-/**
- * Confirm a user-initiated restart in Telegram.
- *
- * Apart from this, only the resume recap and the interrupted-task warning speak
- * on startup, and the recap only for a session idle under an hour — a chat that
- * carries on silently, or one quiet for longer than the restore window, hears
- * nothing. After an explicit /botrebuild or /botrestart that reads as "did my
- * restart even land?", especially for `all`, where five sibling instances
- * restart with no visible sign either way. Like the recap, it says which build
- * came back, since landing on the wrong one reads just the same.
- *
- * Sends to the most recently active chat this instance serves, passing over
- * threads that were deleted, and only when
- * that chat heard nothing else this startup — so a chat that already got the
- * resume recap or the interrupted-task warning doesn't get a redundant second
- * message.
- *
- * Gated on the caller having seen a fresh reload marker, so crash-loop
- * respawns and plain pm2 restarts stay quiet.
- */
-export async function notifyRestartComplete(bot: Bot, notified: Set<string>): Promise<void> {
-  const allowedIds = allowedChatIds();
-
-  // getAllActiveSessions is keyed in insertion order, not recency — the most
-  // recent chat goes first, since that's the one the user most plausibly ran
-  // the command from.
-  const chats = [...sessionHistory.getAllActiveSessions()]
-    .map(([sessionKey, entry]) => ({ sessionKey, lastActivity: new Date(entry.lastActivity).getTime() }))
-    .filter(({ sessionKey, lastActivity }) => allowedIds.has(parseSessionKey(sessionKey).chatId) && Number.isFinite(lastActivity))
-    .sort((a, b) => b.lastActivity - a.lastActivity);
-
-  const build = describeRunningBuild();
-  const text = `✅ ${config.BOT_NAME} restarted and is ready.` + (build ? `\nVersion: ${build}` : '');
-
-  for (const { sessionKey } of chats) {
-    // The history keeps a deleted thread's conversations, for /resume.
-    if (isThreadForgotten(sessionKey)) continue;
-    if (notified.has(sessionKey)) {
-      console.log(`[Restart] ${sessionKey} already heard from us this startup — skipping restart confirmation`);
-      return;
-    }
-    const { chatId, threadId } = parseSessionKey(sessionKey);
-    try {
-      // Plain text, no formatting to carry. When Telegram takes nothing now it goes
-      // out later: nothing else has said that the restart went ahead.
-      const opts = threadOpts(threadId);
-      const id = await sendOrHold(bot.api, { chat_id: chatId, text, ...opts }, () => bot.api.sendMessage(chatId, text, opts));
-      if (id === null) return;
-      // The answer of a turn that went on over the restart goes below this.
-      messageSender.noteInterveningPost(sessionKey);
-      console.log(`[Restart] Confirmed restart to ${sessionKey}`);
-      return;
-    } catch (err) {
-      if (err instanceof GrammyError && isThreadGoneError(err.description)) {
-        console.log(`[Restart] ${sessionKey} was deleted — confirming the restart in the next most recent chat`);
-        continue;
-      }
-      console.error(`[Restart] Failed to confirm restart to ${sessionKey}:`, sanitizeError(err));
-      return;
-    }
-  }
-  console.log('[Restart] No active chat to notify — skipping restart confirmation');
 }

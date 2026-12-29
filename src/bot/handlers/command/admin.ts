@@ -61,7 +61,7 @@ import {
 } from '../../../utils/npm-version.js';
 import { describeClaudeVersion } from '../../../claude/tested-cli-version.js';
 import { sanitizeError } from '../../../utils/sanitize.js';
-import { withoutStatusMessage } from '../../../restart-when-idle.js';
+import { leaveRestartStatus, withoutStatusMessage } from '../../../restart-status.js';
 
 /** Write the reload marker so autoResumeAfterReload picks up sessions on restart. */
 export function writeReloadMarker(): void {
@@ -98,6 +98,22 @@ async function announce(ctx: Context, text: Formatted): Promise<Message.TextMess
     return undefined;
   }
 }
+
+/** Where the message about a restart is, for whoever says in it how that ended. Undefined outside a chat. */
+function statusIn(ctx: Context, status: Message.TextMessage | undefined): { chatId: number; messageId: number } | undefined {
+  const chatId = ctx.chat?.id;
+  if (chatId === undefined) return undefined;
+  return { chatId, messageId: status?.message_id ?? withoutStatusMessage(inThreadOf(ctx).message_thread_id) };
+}
+
+/** Have the next bot say in that message that it's back. */
+function leaveStatus(ctx: Context, status: Message.TextMessage | undefined, note?: string): void {
+  const where = statusIn(ctx, status);
+  if (where) leaveRestartStatus({ ...where, ...(note ? { note } : {}) });
+}
+
+/** Whether a restart of the bots is followed by a recap: only one that ends Claude Code leaves something to restore. */
+const recapFollows = (): boolean => config.AUTO_RESTORE_SESSION && !claudesOutliveRestart();
 
 /** Say why a restart or a build didn't happen: later, when Telegram takes nothing now. */
 async function reportFailure(ctx: Context, text: Formatted): Promise<void> {
@@ -543,22 +559,28 @@ async function performRestart(ctx: Context, scope: RestartScope): Promise<void> 
     const note = warning ? `\n\n${warning}` : '';
 
     const working = claudesOutliveRestart() ? ' Claude Code keeps running meanwhile.' : '';
+    const autoResume = recapFollows();
 
     if (scope === 'all') {
-      const wait = config.AUTO_RESTORE_SESSION ? 'Sessions will be restored automatically.' : `Please wait ~10 seconds.${working}`;
-      await announce(ctx, `🔁 Restarting all bot instances.\n\n⏳ ${wait}${note}`);
+      const wait = autoResume ? 'Sessions will be restored automatically.' : `Please wait ~10 seconds.${working}`;
+      const status = await announce(ctx, `🔁 Restarting all bots.\n\n⏳ ${wait}${note}`);
       await offerRestore(ctx);
+      const where = statusIn(ctx, status);
       // Marker writing for sibling bots happens in the launcher — it has the
       // tokens to derive each bot's marker path. We can't write them here.
-      requestRestartAll(config.AUTO_RESTORE_SESSION);
+      const taken = where && await requestRestartAllWhenIdle({ autoResume, ...where, note: warning || undefined, now: true });
+      if (taken) return;
+      // A launcher too old for that, or too busy to say.
+      leaveStatus(ctx, status, warning);
+      requestRestartAll(autoResume);
       return;
     }
 
-    const wait = config.AUTO_RESTORE_SESSION
+    const wait = autoResume
       ? 'Session will be restored automatically.'
       : `Other bots will not be affected. Please wait ~10 seconds.${working}`;
-    await announce(ctx, `🔁 Restarting this bot instance.\n\n⏳ ${wait}${note}`);
-    if (config.AUTO_RESTORE_SESSION) writeReloadMarker();
+    leaveStatus(ctx, await announce(ctx, `🔁 Restarting this bot.\n\n⏳ ${wait}${note}`), warning);
+    if (autoResume) writeReloadMarker();
     await offerRestore(ctx);
 
     requestRestart();
@@ -573,10 +595,10 @@ async function performRestart(ctx: Context, scope: RestartScope): Promise<void> 
   }
 
   if (config.AUTO_RESTORE_SESSION) {
-    await announce(ctx, '🔁 Restarting bot.\n\n⏳ Session will be restored automatically.');
+    leaveStatus(ctx, await announce(ctx, '🔁 Restarting bot.\n\n⏳ Session will be restored automatically.'));
     writeReloadMarker();
   } else {
-    await announce(
+    leaveStatus(ctx, await announce(
       ctx,
       new EntityText()
         .add('🔁 Restarting bot.')
@@ -585,7 +607,7 @@ async function performRestart(ctx: Context, scope: RestartScope): Promise<void> 
         .bold('10-15 seconds')
         .add(' before checking status or resuming.')
         .build(),
-    );
+    ));
     await offerRestore(ctx);
   }
 
@@ -624,9 +646,9 @@ async function askFullRestart(ctx: Context): Promise<void> {
 
 async function performFullRestart(ctx: Context): Promise<void> {
   if (config.AUTO_RESTORE_SESSION) {
-    await announce(ctx, '♻️ Restarting TeleCoder completely.\n\n⏳ Sessions will be restored automatically.');
+    leaveStatus(ctx, await announce(ctx, '♻️ Restarting TeleCoder completely.\n\n⏳ Sessions will be restored automatically.'));
   } else {
-    await announce(ctx, '♻️ Restarting TeleCoder completely.\n\n⏳ Please wait ~20 seconds.');
+    leaveStatus(ctx, await announce(ctx, '♻️ Restarting TeleCoder completely.\n\n⏳ Please wait ~20 seconds.'));
     await sendRestoreButtons(ctx);
   }
   requestFullRestart(config.AUTO_RESTORE_SESSION);
@@ -644,7 +666,7 @@ export async function handleBotRestart(ctx: Context): Promise<void> {
 
   // Cross-bot restart: /botrestart <name> — direct, no menu
   if (args && !isMainThread && args.toLowerCase() !== 'all' && args.toLowerCase() !== 'one' && args.toLowerCase() !== 'this') {
-    const result = await requestSiblingRestart(args, config.AUTO_RESTORE_SESSION);
+    const result = await requestSiblingRestart(args, recapFollows());
     if (result.success) {
       await replyFormatted(
         ctx,
@@ -748,8 +770,6 @@ export async function handleBotRestartCallback(ctx: Context): Promise<void> {
 }
 
 
-type RebuildScope = 'one' | 'all' | 'idle';
-
 /** Run the build without blocking the event loop. execSync would freeze this
  * worker for the whole build, and a worker that stops sending heartbeats for
  * 90s gets force-restarted by the launcher mid-build. */
@@ -795,16 +815,32 @@ async function staleLauncherWarning(): Promise<string> {
     + `that drops every live session.`;
 }
 
-async function performRebuild(ctx: Context, scope: RebuildScope): Promise<void> {
-  // Only a launcher can wait on other instances; checked before building, so
-  // the answer isn't a build nobody restarts onto.
-  if (scope === 'idle' && isMainThread) {
-    await ctx.reply('⚠️ "When idle" restarts the instances of a multi-instance setup — this bot runs on its own. Use /botrebuild to rebuild and restart it now.');
+/** A build is under way, and the restart after it. */
+let rebuilding = false;
+
+/**
+ * Build, and restart every bot on it. There is no choice of bots: they share the
+ * build on disk, so one left out would be on the old code until something else
+ * restarts it.
+ */
+async function performRebuild(ctx: Context, { pulled }: { pulled: boolean }): Promise<void> {
+  if (rebuilding) {
+    await ctx.reply('🔨 A build is running already, and the bots restart after it.');
     return;
   }
+  rebuilding = true;
+  try {
+    await buildAndRestart(ctx, pulled);
+  } finally {
+    rebuilding = false;
+  }
+}
 
-  // Step 1: Build
-  await announce(ctx, '🔨 Building...');
+async function buildAndRestart(ctx: Context, pulled: boolean): Promise<void> {
+  // The one message about it, from here until the bots are back.
+  const status = await announce(ctx, '🔨 Building...');
+  // Asked while it builds, so it holds nothing up.
+  const remote = pulled ? undefined : checkRemote(PROJECT_ROOT).catch(() => undefined);
 
   try {
     await runBuild();
@@ -814,33 +850,16 @@ async function performRebuild(ctx: Context, scope: RebuildScope): Promise<void> 
     return;
   }
 
-  // Step 2: Restart. For 'all', the launcher writes markers for every sibling
-  // (we can't — markers live at per-bot paths keyed by each bot's token). For
-  // 'one' and single-instance, write the local marker now.
+  const [warning, newer] = await Promise.all([staleLauncherWarning(), remote]);
+  const note = [newer?.kind === 'behind' && describeRemoteCheck(newer), warning].filter(Boolean).join('\n\n') || undefined;
+
   if (!isMainThread) {
-    // Asked before the restart is requested: this worker is about to exit, and
-    // a second message sent into that gap may never make it out.
-    const warning = await staleLauncherWarning();
-    const note = warning ? `\n\n${warning}` : '';
-    if (scope === 'idle') {
-      await restartAllWhenIdle(ctx, warning);
-      return;
-    }
-    if (scope === 'all') {
-      await announce(ctx, `✅ Build succeeded. Restarting all instances...${note}`);
-      requestRestartAll(config.AUTO_RESTORE_SESSION);
-    } else {
-      if (config.AUTO_RESTORE_SESSION) writeReloadMarker();
-      await announce(ctx, `✅ Build succeeded. Restarting this instance...${note}`);
-      await offerRestore(ctx);
-      requestRestart();
-    }
+    await restartAllWhenIdle(ctx, status, note);
     return;
   }
 
-  // Single-instance mode (scope is moot — only one process). Planned before
-  // the build is reported, so a bot that cannot restart says so while it is
-  // still alive to say it.
+  // Planned before the build is reported, so a bot that cannot restart says so
+  // while it is still alive to say it.
   const planned = await planRestart();
   if ('error' in planned) {
     await reportFailure(
@@ -855,36 +874,33 @@ async function performRebuild(ctx: Context, scope: RebuildScope): Promise<void> 
   }
 
   if (config.AUTO_RESTORE_SESSION) writeReloadMarker();
-
-  await announce(ctx, '✅ Build succeeded. Restarting...');
+  if (status) {
+    await ctx.api.editMessageText(status.chat.id, status.message_id, '✅ Build succeeded. Restarting...')
+      .catch((err: unknown) => console.warn('[Restart] Going ahead without saying so:', sanitizeError(err)));
+  }
+  leaveStatus(ctx, status, note);
   await offerRestore(ctx);
 
   executeRestart(planned.plan);
 }
 
 /**
- * Hand the restart to the launcher, to make as each instance runs out of work.
- * The message posted here is the one the launcher keeps up to date.
+ * Hand the restart to the launcher, to make as each bot runs out of work. It
+ * keeps `status` up to date, until they are all back.
  */
-async function restartAllWhenIdle(ctx: Context, warning: string): Promise<void> {
-  const chatId = ctx.chat?.id;
-  if (chatId === undefined) return;
-  const status = await announce(ctx, '✅ Build succeeded. Restarting each instance once it has nothing left to finish...');
+async function restartAllWhenIdle(ctx: Context, status: Message.TextMessage | undefined, note: string | undefined): Promise<void> {
+  const where = statusIn(ctx, status);
+  if (!where) return;
 
-  const names = await requestRestartAllWhenIdle({
-    autoResume: config.AUTO_RESTORE_SESSION,
-    chatId,
-    messageId: status?.message_id ?? withoutStatusMessage(inThreadOf(ctx).message_thread_id),
-    note: warning || undefined,
-  });
+  const names = await requestRestartAllWhenIdle({ autoResume: recapFollows(), ...where, note });
   if (names !== null) return;
 
   // The launcher that never answers is the one that predates the request —
   // which the stale check usually says outright.
   const text = '✅ Build succeeded, but the launcher did not take the restart — it is running code from '
-    + `before "when idle" existed, so nothing is restarting. To pick it up, ${launcherRestartHint()}; that drops `
-    + 'every live session. /botrebuild all restarts the instances now instead.';
-  const said = status && await ctx.api.editMessageText(chatId, status.message_id, text).then(() => true, () => false);
+    + `before it could do this, so nothing is restarting. To pick it up, ${launcherRestartHint()}; that drops `
+    + 'every live session. /botrestart all restarts the bots now instead.';
+  const said = status && await ctx.api.editMessageText(where.chatId, status.message_id, text).then(() => true, () => false);
   if (!said) await reportFailure(ctx, text);
 }
 
@@ -901,80 +917,20 @@ async function refuseRebuildOutsideCheckout(ctx: Context): Promise<boolean> {
   return true;
 }
 
+/** /botrebuild, or /botrebuild pull to bring the tracked branch in first. */
 export async function handleBotRebuild(ctx: Context): Promise<void> {
   if (await refuseRebuildOutsideCheckout(ctx)) return;
-  const words = (ctx.message?.text ?? '').toLowerCase().split(/\s+/).slice(1).filter(Boolean);
-  const pull = words.includes('pull');
-  const rest = words.filter((w) => w !== 'pull').join(' ');
-
-  // /botrebuild pull [all|one|idle]: bring the tracked branch in first.
-  let lead: EntityMessage | undefined;
+  const pull = (ctx.message?.text ?? '').toLowerCase().split(/\s+/).slice(1).includes('pull');
   if (pull) {
-    lead = await pullForRebuild(ctx);
-    if (!lead) return;
+    const pulled = await pullForRebuild(ctx);
+    if (!pulled) return;
+    await announce(ctx, pulled);
   }
-
-  // Direct invocations: /botrebuild all | one | this | idle | all idle
-  const scope: RebuildScope | undefined =
-    rest === 'all' ? 'all'
-      : rest === 'one' || rest === 'this' ? 'one'
-        : rest === 'idle' || rest === 'all idle' ? 'idle'
-          : undefined;
-  if (scope) {
-    if (lead) await announce(ctx, lead);
-    await performRebuild(ctx, scope);
-    return;
-  }
-
-  await sendRebuildMenu(ctx, lead, !pull);
-}
-
-/** Menus whose ⬇️ Pull row may still be added: `chatId:messageId`, while the remote check runs. */
-const rebuildMenusAwaitingRemote = new Set<string>();
-
-/**
- * The "which instances?" menu. With `offerPull`, the remote is asked in the
- * background and, when it has commits this checkout lacks, a ⬇️ Pull row is
- * added on top: asking first would hold the menu back for the ssh round trip,
- * or for the full timeout when the remote can't be reached.
- */
-async function sendRebuildMenu(ctx: Context, lead: EntityMessage | undefined, offerPull: boolean): Promise<void> {
-  // Single-instance mode: only one process exists, so skip the this-vs-all
-  // distinction and just confirm.
-  const question = isMainThread ? '🔄 Rebuild and restart the bot?' : '🔄 Rebuild and restart which?';
-  const keyboard = isMainThread
-    ? [[
-      { text: '✅ Rebuild', callback_data: 'botrebuild:one' },
-      { text: '❌ Cancel', callback_data: 'botrebuild:cancel' },
-    ]]
-    : [
-      [{ text: '🔧 This instance only', callback_data: 'botrebuild:one' }],
-      [{ text: '🌐 All instances', callback_data: 'botrebuild:all' }],
-      [{ text: '⏳ All instances, each once it is idle', callback_data: 'botrebuild:idle' }],
-      [{ text: '❌ Cancel', callback_data: 'botrebuild:cancel' }],
-    ];
-  const text = new EntityText();
-  if (lead) text.append(lead).newline(2);
-  const sent = await replyFormatted(ctx, text.add(question).build(), { reply_markup: { inline_keyboard: keyboard } });
-  if (!offerPull) return;
-
-  const key = `${sent.chat.id}:${sent.message_id}`;
-  rebuildMenusAwaitingRemote.add(key);
-  void checkRemote(PROJECT_ROOT)
-    .then(async (remote) => {
-      if (remote.kind !== 'behind' || !rebuildMenusAwaitingRemote.has(key)) return;
-      await ctx.api.editMessageReplyMarkup(sent.chat.id, sent.message_id, {
-        reply_markup: {
-          inline_keyboard: [[{ text: `⬇️ Pull ${remote.ref} first`, callback_data: 'botrebuild:pull' }], ...keyboard],
-        },
-      });
-    })
-    .catch(() => {})
-    .finally(() => rebuildMenusAwaitingRemote.delete(key));
+  await performRebuild(ctx, { pulled: pull });
 }
 
 /**
- * Pull the tracked branch for a rebuild. The line to put above the menu when
+ * Pull the tracked branch for a rebuild. What to say of it when
  * the build should go ahead, or undefined after saying why it shouldn't.
  */
 async function pullForRebuild(ctx: Context): Promise<EntityMessage | undefined> {
@@ -1011,59 +967,15 @@ async function pullForRebuild(ctx: Context): Promise<EntityMessage | undefined> 
   }
 }
 
+/**
+ * The buttons on the status message, while bots still have something to finish.
+ * The launcher redraws that message itself, buttons and all, so a tap only needs
+ * an answer when there was nothing left to act on.
+ */
 export async function handleBotRebuildCallback(ctx: Context): Promise<void> {
-  const data = ctx.callbackQuery?.data;
-  if (!data) return;
-
-  // A menu that's been answered mustn't get its ⬇️ Pull row back.
-  const menu = ctx.callbackQuery?.message;
-  if (menu) rebuildMenusAwaitingRemote.delete(`${menu.chat.id}:${menu.message_id}`);
-
   await ctx.answerCallbackQuery();
-
-  // Remove the menu keyboard so it can't be tapped twice
-  try {
-    await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } });
-  } catch {
-    // ignore — message may have been edited or deleted
-  }
-
-  if (data === 'botrebuild:cancel') {
-    await ctx.reply('❌ Rebuild cancelled.');
-    return;
-  }
-
-  if (await refuseRebuildOutsideCheckout(ctx)) return;
-
-  if (data === 'botrebuild:pull') {
-    const lead = await pullForRebuild(ctx);
-    if (lead) await sendRebuildMenu(ctx, lead, false);
-    return;
-  }
-
-  if (data === 'botrebuild:all') {
-    await performRebuild(ctx, 'all');
-    return;
-  }
-
-  if (data === 'botrebuild:one') {
-    await performRebuild(ctx, 'one');
-    return;
-  }
-
-  if (data === 'botrebuild:idle') {
-    await performRebuild(ctx, 'idle');
-    return;
-  }
-
-  // The buttons on the "when idle" status message. The launcher redraws that
-  // message itself, buttons and all, so a tap only needs an answer when there
-  // was nothing left to act on.
-  if (data === 'botrebuild:idle_force' || data === 'botrebuild:idle_cancel') {
-    const found = await controlIdleRestart(data === 'botrebuild:idle_force' ? 'force' : 'cancel');
-    if (!found) await ctx.reply('Nothing is waiting to restart any more.');
-    return;
-  }
+  const found = await controlIdleRestart(ctx.callbackQuery?.data === 'botrebuild:idle_force' ? 'force' : 'cancel');
+  if (!found) await ctx.reply('Nothing is waiting to restart any more.');
 }
 
 export async function handleRestartCallback(ctx: Context): Promise<void> {
