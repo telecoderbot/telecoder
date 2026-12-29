@@ -195,6 +195,62 @@ export interface TelegramAnswer {
   link: string;
 }
 
+/**
+ * Where the app has an address on the internet, a browser gets in with a passkey. All
+ * bytes are base64url. Every answer there has this header.
+ */
+export type PasskeysHeader = 'X-Passkeys';
+
+/** What a device signs in with. */
+export interface PasskeyChallenge {
+  challenge: string;
+  hostname: string;
+}
+
+/** What a device that came with an add-device link makes a passkey with. */
+export interface NewPasskeyChallenge extends PasskeyChallenge {
+  user: string;
+  /** Passkeys there are, so that a device that has one doesn't make another. */
+  known: string[];
+}
+
+export interface AddPasskeyRequest {
+  code: string;
+  name: string;
+  id: string;
+  clientData: string;
+  deviceData: string;
+  publicKey: string;
+}
+
+export interface UsePasskeyRequest {
+  id: string;
+  clientData: string;
+  deviceData: string;
+  signature: string;
+}
+
+export interface DeviceInfo {
+  id: string;
+  name: string;
+  addedAt: number;
+  signedInAt: number;
+  /** The one that asks. */
+  here?: true;
+}
+
+export interface DevicesAnswer {
+  /** Where the app is on the internet. Without it there are no devices to add. */
+  address?: string;
+  devices: DeviceInfo[];
+}
+
+export interface InviteAnswer {
+  /** Lets one device in, once. */
+  link: string;
+  minutes: number;
+}
+
 /** A button that the user pressed. */
 export interface TapRequest {
   key: string;

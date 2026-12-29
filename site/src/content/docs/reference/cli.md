@@ -118,15 +118,20 @@ waits for the next one. Ctrl+C or `q` leaves. Nothing you type reaches Claude.
 
 Shows the threads of all your bots in a browser, with their live status, search and keyboard
 shortcuts. You can send messages, answer questions and start threads from it. It runs until Ctrl+C, starts
-again by itself after a rebuild, and takes no options.
+again by itself after a rebuild.
 
 ```bash
-telecoder web
+telecoder web                     # run it
+telecoder web add-device          # print a link that lets one device in, once
+telecoder web devices             # list the devices that can get in
+telecoder web remove-device <n>   # take away the access of number n in that list
 ```
 
 It listens on the socket `~/.telecoder/web.sock`, which only your user can open, and prints the
 SSH command that takes the browser on your own computer there, with the link to open. That
 link holds the key to the app, kept in `~/.telecoder/web-token`.
+The three commands about devices are for an app with
+[an address on the internet](../guides/web-app.md#give-it-an-address), where they sign in with a passkey.
 [The web app](../guides/web-app.md) has the rest.
 
 ## Where the config lives

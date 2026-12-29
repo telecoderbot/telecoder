@@ -58,6 +58,13 @@ export class Composer {
     this.box.focus({ preventScroll: true });
   }
 
+  /** Forget all that was being typed. */
+  forget(): void {
+    for (const key of Object.keys(this.drafts)) delete this.drafts[key];
+    this.put('');
+    this.save();
+  }
+
   submit(): void {
     const text = this.box.value.trim();
     if (!text || !this.key || this.box.disabled) return;

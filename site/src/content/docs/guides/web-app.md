@@ -35,6 +35,63 @@ has its own window. In a normal tab, Chrome keeps keys like Ctrl+Tab for itself.
 with the key in a normal tab of the same Chrome first: the app's window has no address bar, and
 it uses the key that tab kept.
 
+## Give it an address
+
+The app can also have an address on the internet, so it opens without a tunnel. That's off until you
+set it, and worth a thought: whoever gets in can have Claude do anything your user can on the
+server. So devices get in with a passkey, which means your fingerprint, your face or the PIN of the device, and
+the key from the link doesn't work there.
+
+You need a name that points at the server, and a web server with HTTPS on it.
+
+1. Set the address in the [`.env`](../reference/configuration.md), and start `telecoder web`:
+
+   ```bash
+   WEB_URL=https://telecoder.example.com
+   ```
+
+2. Have your web server pass it on to the app's second socket. In a `Caddyfile`:
+
+   ```text
+   telecoder.example.com {
+       reverse_proxy unix//home/you/.telecoder/web-public/web.sock
+   }
+   ```
+
+3. Run `telecoder web add-device` on the server, and open the link it prints on your own device within 10
+   minutes. It works once.
+
+Only your own user can enter the directory of that socket. If your web server runs as a user of its
+own, as Caddy does when you install it with `apt`, put the socket where both can get to it:
+
+```bash
+sudo install -d -o "$USER" -g caddy -m 2750 /srv/telecoder-web
+```
+
+and set `WEB_PUBLIC_SOCKET=/srv/telecoder-web/web.sock`. In Docker, mount the directory and not the
+socket itself, as each start makes a new one.
+
+The app has to keep running for this, so start it under what keeps your other programs running, such as
+systemd or pm2.
+
+### Devices
+
+**Devices** at the bottom left (Ctrl+Alt+D) lists what can get in. You can add one there, with a link like
+the one from the server, or remove one, which is then out at once. You can also sign out there, which clears
+the browser's copy of your threads. On the server:
+
+```bash
+telecoder web devices
+telecoder web remove-device 2
+```
+
+You sign in again every 30 days. A passkey that your Google, Apple or password manager account
+keeps works on all your devices with that account, and counts as one here. On Linux, Chrome keeps passkeys
+in your Google account, or you use the one on your phone by scanning a code.
+
+The name of the address is public: every HTTPS certificate is listed in public logs. Strangers who
+find it see the sign-in page.
+
 ## Projects
 
 Down the left side are your projects, each with an icon and its name. A project is a
@@ -185,6 +242,7 @@ Press Ctrl+/ for every command and its keys. These are the ones to start with:
 | Alt+N, Alt+P | Next and previous prompt of yours in the thread |
 | Alt+T | Show or hide what the tool calls were |
 | Ctrl+Alt+N | New thread in this project. Also Ctrl+N in the app's own window |
+| Ctrl+Alt+D | Devices that can open the app |
 | Alt+O | Open the thread in Telegram, and put it there if it isn't yet |
 
 Change them in `~/.telecoder/web-shortcuts.json` on the server. It works like Telegram
@@ -204,7 +262,8 @@ that does nothing there is one your browser or desktop keeps for itself.
 ## Who can see it
 
 Whoever can open the app can read all your conversations and have Claude do things on the server, so it never listens on a network
-port. On the server only your own user can open the socket.
+port. On the server only your own user can open the socket. If you [gave it an address](#give-it-an-address),
+devices you added get in there with their passkey.
 
 On your computer the tunnel is a port. `localhost:` in the command keeps it to that computer,
 and with `ExitOnForwardFailure` ssh stops when something else has the port already. Websites

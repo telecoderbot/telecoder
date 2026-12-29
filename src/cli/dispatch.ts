@@ -66,6 +66,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
   },
   web: {
     summary: 'Show the threads of all your bots in a browser, and answer them',
+    usage: '[add-device|devices|remove-device]',
     load: () => import('./commands/web.js'),
   },
   help: {

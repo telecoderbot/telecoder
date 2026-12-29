@@ -10,6 +10,9 @@ export class Overlay {
   /** Gets each key press while it is open. True when it dealt with it. */
   private onKey: ((event: KeyboardEvent) => boolean) | undefined;
 
+  /** There is nothing behind it to go back to. */
+  private stays = false;
+
   constructor(private readonly closed: () => void) {
     this.host.addEventListener('mousedown', (event) => {
       if (event.target === this.host) this.close();
@@ -21,7 +24,7 @@ export class Overlay {
   }
 
   close(): void {
-    if (!this.isOpen) return;
+    if (!this.isOpen || this.stays) return;
     this.host.hidden = true;
     this.host.replaceChildren();
     this.onKey = undefined;
@@ -29,11 +32,23 @@ export class Overlay {
   }
 
   key(event: KeyboardEvent): boolean {
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && !this.stays) {
       this.close();
       return true;
     }
     return this.onKey?.(event) ?? false;
+  }
+
+  /** Show something of its own making. With `stays` it can't be closed. */
+  panel(content: HTMLElement, { stays = false } = {}): void {
+    if (this.stays) return;
+    this.stays = stays;
+    this.host.classList.toggle('whole', stays);
+    this.onKey = undefined;
+    this.open(content);
+    content.tabIndex = -1;
+    // Off the message box in any case, or typing goes there unseen.
+    (content.querySelector<HTMLElement>('input, .main') ?? content).focus();
   }
 
   private open(content: HTMLElement): void {

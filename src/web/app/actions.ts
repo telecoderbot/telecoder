@@ -58,6 +58,7 @@ export const ACTIONS = {
   toggle_tools: { title: 'Show or hide what the tool calls were', keys: ['alt+t'] },
   toggle_deleted: { title: 'Show or hide deleted threads', keys: ['alt+d'] },
   toggle_sidebar: { title: 'Show or hide the projects and threads', keys: ['ctrl+b'] },
+  devices: { title: 'Devices that can open the app, and signing out', keys: ['ctrl+alt+d'] },
   open_in_telegram: { title: 'Open this thread in Telegram, and put it there if it isn\'t', keys: ['alt+o'] },
 } as const satisfies Record<string, { title: string; keys: readonly string[] }>;
 

@@ -7,6 +7,7 @@
  */
 
 import * as fs from 'fs';
+import type * as http from 'http';
 import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
@@ -16,7 +17,9 @@ import { describeRunningBuild, getFinishedBuild, getRunningBuild } from '../../u
 import { PACKAGE_ROOT } from '../../utils/install-mode.js';
 import { ensureStateDir, getStateDir } from '../../utils/json-store.js';
 import { becomeNewBuild, canBecomeNewBuild, programStarts, watchForBuild } from '../../web/restart.js';
-import { createWebServer } from '../../web/server.js';
+import { Devices, INVITE_MINUTES } from '../../web/devices.js';
+import { publicSettings, type PublicSettings } from '../../web/public-address.js';
+import { createWebServer, inviteLink } from '../../web/server.js';
 import { writeStarterShortcuts } from '../../web/shortcuts-file.js';
 import { webToken } from '../../web/token.js';
 
@@ -27,7 +30,7 @@ const RESTARTED = 'TELECODER_WEB_RESTARTED';
 
 export function usage(): string[] {
   return [
-    'Usage: telecoder web',
+    'Usage: telecoder web [add-device | devices | remove-device <number>]',
     '',
     'Shows the threads of all your bots in a browser: a fast, keyboard-driven list with their',
     'live status, search and the conversations. You can send messages and answer questions',
@@ -41,6 +44,13 @@ export function usage(): string[] {
     '',
     'and open the link that "telecoder web" prints. It holds the key to the app, which your',
     `browser keeps: after that, http://localhost:${TUNNEL_PORT} will do.`,
+    '',
+    'It can have an address on the internet as well, set as WEB_URL in the .env. Devices get in',
+    'there with a passkey:',
+    '',
+    '  telecoder web add-device          Print a link that lets one device in, once',
+    '  telecoder web devices             List the devices that can get in',
+    '  telecoder web remove-device <n>   Take away the access of number n in that list',
   ];
 }
 
@@ -67,8 +77,17 @@ function answers(socket: string): Promise<boolean> {
 }
 
 export async function run(args: string[], io: CliIo): Promise<CommandResult> {
+  let settings: PublicSettings | undefined;
+  try {
+    settings = publicSettings(getStateDir());
+  } catch (err) {
+    io.err((err as Error).message);
+    return 1;
+  }
   if (args.length > 0) {
-    io.err(`Unknown option: ${args[0]}`);
+    const code = manageDevices(args, io, settings);
+    if (code !== undefined) return code;
+    io.err(`Unknown option: ${args.join(' ')}`);
     for (const line of usage()) io.err(line);
     return 2;
   }
@@ -86,6 +105,7 @@ export async function run(args: string[], io: CliIo): Promise<CommandResult> {
     io.err(`and open ${appLink(webToken(dir))}`);
     return 1;
   }
+  if (settings && !await clearPublicSocket(settings.socket, io)) return 1;
   fs.rmSync(socket, { force: true });
   writeStarterShortcuts(dir);
   const token = webToken(dir);
@@ -93,21 +113,28 @@ export async function run(args: string[], io: CliIo): Promise<CommandResult> {
   const web = createWebServer({
     appDir,
     token,
+    address: settings?.address,
     build: getRunningBuild()?.builtAt,
     botNames: () => new Map(listAllBots().map((bot) => [bot.botId, bot.name])),
   });
-  await new Promise<void>((resolve, reject) => {
-    web.server.once('error', reject);
-    web.server.listen(socket, resolve);
+  const listen = (server: http.Server, at: string) => new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(at, resolve);
   });
+  await listen(web.server, socket);
   // Nobody else can enter the directory it is in either.
   fs.chmodSync(socket, 0o600);
+  if (settings && web.publicServer) {
+    await listen(web.publicServer, settings.socket);
+    // What comes in here is the internet's anyhow. Who can enter the directory decides which web server gets to it.
+    fs.chmodSync(settings.socket, 0o666);
+  }
 
   if (process.env[RESTARTED]) {
     delete process.env[RESTARTED];
     io.out(`Started again on the new build: ${describeRunningBuild() ?? 'unknown'}`);
   } else {
-    tellHowToReach(io, socket, token);
+    tellHowToReach(io, socket, token, settings);
   }
 
   const over = await new Promise<'stopped' | 'rebuilt'>((resolve) => {
@@ -119,11 +146,64 @@ export async function run(args: string[], io: CliIo): Promise<CommandResult> {
   });
   await web.close();
   fs.rmSync(socket, { force: true });
+  if (settings) fs.rmSync(settings.socket, { force: true });
   if (over === 'rebuilt') becomeNewBuild({ [RESTARTED]: '1' });
   return 0;
 }
 
-function tellHowToReach(io: CliIo, socket: string, token: string): void {
+/** Make room for the socket that a web server gets to. False when it can't be there. */
+async function clearPublicSocket(socket: string, io: CliIo): Promise<boolean> {
+  try {
+    // One that is there keeps the permissions it has: they say which web server can get in.
+    fs.mkdirSync(path.dirname(socket), { recursive: true, mode: 0o700 });
+    const there = fs.lstatSync(socket, { throwIfNoEntry: false });
+    if (there && (!there.isSocket() || await answers(socket))) {
+      io.err(`${socket} is in use by something else. WEB_PUBLIC_SOCKET can name another path.`);
+      return false;
+    }
+    fs.rmSync(socket, { force: true });
+    return true;
+  } catch (err) {
+    io.err(`Can't make ${socket}: ${(err as Error).message}`);
+    return false;
+  }
+}
+
+/** The commands about who gets in. They change a file, which a "telecoder web" that runs reads again. Undefined for something else. */
+export function manageDevices([command, ...rest]: string[], io: CliIo, settings: PublicSettings | undefined, dir = getStateDir()): number | undefined {
+  if (command === 'add-device' && rest.length === 0) {
+    if (!settings) {
+      io.err('The web app has no address on the internet yet. Set WEB_URL in the .env, like WEB_URL=https://telecoder.example.com');
+      return 1;
+    }
+    ensureStateDir(dir, 'Web');
+    io.out(`Open this on the new device within ${INVITE_MINUTES} minutes:`);
+    io.out('');
+    io.out(`  ${inviteLink(settings.address, new Devices(dir).invite())}`);
+    io.out('');
+    io.out('It works once, and lets in whoever opens it, so send it only to yourself.');
+    return 0;
+  }
+  const devices = new Devices(dir);
+  if (command === 'devices' && rest.length === 0) {
+    const day = (at: number) => new Date(at).toISOString().slice(0, 10);
+    devices.list().forEach(({ name, addedAt, signedInAt }, i) => io.out(`${i + 1}. ${name} (added ${day(addedAt)}, last signed in ${day(signedInAt)})`));
+    if (devices.list().length === 0) io.out('No devices. "telecoder web add-device" lets one in.');
+    return 0;
+  }
+  if (command === 'remove-device' && rest.length === 1) {
+    const device = /^\d+$/.test(rest[0]!) ? devices.list()[Number(rest[0]) - 1] : undefined;
+    if (!device || !devices.remove(device.id)) {
+      io.err(`There is no device ${rest[0]}. "telecoder web devices" lists them.`);
+      return 1;
+    }
+    io.out(`Removed ${device.name}. It is out at once, in every browser that uses its passkey.`);
+    return 0;
+  }
+  return undefined;
+}
+
+function tellHowToReach(io: CliIo, socket: string, token: string, settings?: PublicSettings): void {
   io.out('The web app is running. On the computer your browser is on:');
   io.out('');
   io.out(`  ${tunnelCommand(socket)}`);
@@ -132,4 +212,9 @@ function tellHowToReach(io: CliIo, socket: string, token: string): void {
   io.out('');
   io.out('The link holds the key to the app. Your browser keeps it, so from then on');
   io.out(`http://localhost:${TUNNEL_PORT} will do. Ctrl+C here stops the app.`);
+  if (!settings) return;
+  io.out('');
+  io.out(`It is also at ${settings.address.origin}, for a web server that passes it on to`);
+  io.out(`  ${settings.socket}`);
+  io.out('"telecoder web add-device" lets a device in there.');
 }

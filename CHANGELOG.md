@@ -70,7 +70,8 @@ reasoning — the commit bodies are the long form, this is the index.
   starts again by itself.
   It's made to be fast and for the keyboard, with shortcuts you can change. It only runs when you start it, on a socket only your
   user can open, which you reach over SSH. The link it prints holds a key, so nothing
-  else on your computer reads along through the tunnel.
+  else on your computer reads along through the tunnel. With `WEB_URL` it can have an
+  address on the internet too, where devices you added sign in with a passkey.
 
 ### Changed
 

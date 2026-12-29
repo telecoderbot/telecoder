@@ -1,6 +1,6 @@
 /**
  * The server behind the web app (`telecoder web`): the threads of every bot on
- * this machine, read-only.
+ * this machine.
  *
  * It listens on a Unix socket that only the user it runs as can open, and
  * never on a port. Whoever can open the app reads every conversation, so on a
@@ -18,9 +18,14 @@
  * which only the link `telecoder web` prints and the browser that opened it
  * have.
  *
- * It writes nothing itself. What the user types or presses goes to the bot whose thread it
- * is (send.ts), which treats it as a message from Telegram. So whoever has the
- * key can have Claude do things, and not only read.
+ * It can have an address on the internet as well (public-address.ts), through a web
+ * server such as Caddy, which gets a socket of its own. What comes in there never gets
+ * in with the key, whatever its headers say: only with a passkey (passkey.ts,
+ * devices.ts), or the session in a cookie that signing in with one gives.
+ *
+ * It writes no thread itself. What the user types or presses goes to the bot whose thread it
+ * is (send.ts), which treats it as a message from Telegram. So whoever gets
+ * in can have Claude do things, and not only read.
  */
 
 import * as fs from 'fs';
@@ -31,8 +36,11 @@ import { getWatchDir } from '../claude/pty-watch.js';
 import { getStateDir } from '../utils/json-store.js';
 import { sanitizeError } from '../utils/sanitize.js';
 import { BotStatusReader } from './bot-status.js';
+import { Devices, INVITE_MINUTES, MAX_DEVICE_NAME, SESSION_DAYS } from './devices.js';
+import { Challenges, PasskeyError, checkNewPasskey, checkUsedPasskey, type PublicAddress } from './passkey.js';
 import type {
-  BotsMessage, HandledMessage, HelloMessage, ItemsMessage, SendAnswer, StartAnswer, TapAnswer, TelegramAnswer, ThreadInfo, ThreadsMessage,
+  PasskeysHeader, BotsMessage, DevicesAnswer, HandledMessage, HelloMessage, InviteAnswer, ItemsMessage, NewPasskeyChallenge, PasskeyChallenge, SendAnswer, StartAnswer,
+  TapAnswer, TelegramAnswer, ThreadInfo, ThreadsMessage,
 } from './protocol.js';
 import { BotAwayError, MessageRefusedError, putInTelegram, sendToBot, startInBot, tapInBot } from './send.js';
 import { readShortcuts } from './shortcuts-file.js';
@@ -54,6 +62,8 @@ const MAX_CHANGED_ITEMS = 500;
 /** Conversations kept parsed for the next time they are opened. */
 const MAX_TRANSCRIPTS = 60;
 const MAX_BODY_BYTES = 256 * 1024;
+/** Of a request from somebody who isn't in yet. */
+const MAX_SIGN_IN_BYTES = 16 * 1024;
 const MAX_MESSAGE_CHARS = 50_000;
 /** A browser this far behind is let go; it connects again by itself. */
 const MAX_BACKLOG_BYTES = 32 * 1024 * 1024;
@@ -68,6 +78,17 @@ const HEADERS = {
   'Cross-Origin-Resource-Policy': 'same-origin',
   'Cache-Control': 'no-cache',
 };
+
+/** On top of those, at the address on the internet. */
+const PASSKEYS_HEADER: PasskeysHeader = 'X-Passkeys';
+const PUBLIC_HEADERS = {
+  [PASSKEYS_HEADER]: 'yes',
+  'Strict-Transport-Security': 'max-age=63072000',
+  'X-Robots-Tag': 'noindex, nofollow',
+};
+
+/** The name makes the browser keep it to this one address, sent over HTTPS only. */
+const SESSION_COOKIE = '__Host-telecoder';
 
 const PAGES: Record<string, { file: string; type: string }> = {
   '/': { file: 'static/index.html', type: 'text/html; charset=utf-8' },
@@ -91,6 +112,13 @@ const sendSchema = z.object({
 });
 const tapSchema = z.object({ key: z.string(), question: z.number().int(), data: z.string().max(64) });
 const telegramSchema = z.object({ key: z.string() });
+const base64url = z.string().regex(/^[\w-]+$/).max(8192);
+const invitedSchema = z.object({ code: base64url });
+const addPasskeySchema = z.object({
+  code: base64url, name: z.string().max(MAX_DEVICE_NAME), id: base64url, clientData: base64url, deviceData: base64url, publicKey: base64url,
+});
+const usePasskeySchema = z.object({ id: base64url, clientData: base64url, deviceData: base64url, signature: base64url });
+const removeSchema = z.object({ id: base64url });
 const olderSchema = z.object({
   key: z.string(),
   conversation: z.string(),
@@ -101,6 +129,8 @@ const olderSchema = z.object({
 interface Client {
   id: string;
   response: http.ServerResponse;
+  /** Whether it is still let in: a device can be removed while it has the app open. */
+  letIn: () => boolean;
   /** The thread it has open. */
   following?: { key: string; conversation?: string; stop: () => void; look?: () => void };
 }
@@ -110,6 +140,8 @@ export interface WebServerOptions {
   appDir: string;
   /** The key every request for data has to carry (token.ts). */
   token: string;
+  /** Where the app is on the internet, if it is. */
+  address?: PublicAddress;
   /** Which build this is, for an open page to know when it is of another. */
   build?: string;
   stateDir?: string;
@@ -121,9 +153,15 @@ export interface WebServerOptions {
 }
 
 export interface WebServer {
+  /** For the SSH tunnel. */
   server: http.Server;
+  /** For the web server that has the address on the internet. */
+  publicServer?: http.Server;
   close: () => Promise<void>;
 }
+
+/** The link that lets a device in. A browser sends what is behind the # to nobody. */
+export const inviteLink = (address: PublicAddress, code: string) => `${address.origin}/#add=${code}`;
 
 /** Whether a request's Host names this machine, as it does through a tunnel. */
 export function isLocalHost(host: string | undefined): boolean {
@@ -136,14 +174,14 @@ class HttpError extends Error {
   }
 }
 
-async function readBody(request: http.IncomingMessage): Promise<unknown> {
+async function readBody(request: http.IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
   // Another site can't send this type without asking first, which nothing here answers.
   if (!/^application\/json\b/.test(request.headers['content-type'] ?? '')) throw new HttpError(415, 'JSON only');
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request as AsyncIterable<Buffer>) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) throw new HttpError(413, 'Too large');
+    if (size > maxBytes) throw new HttpError(413, 'Too large');
     chunks.push(chunk);
   }
   try {
@@ -153,10 +191,20 @@ async function readBody(request: http.IncomingMessage): Promise<unknown> {
   }
 }
 
+function cookieOf(request: http.IncomingMessage, name: string): string | undefined {
+  const found = request.headers.cookie?.split(';').map((pair) => pair.trim()).find((pair) => pair.startsWith(`${name}=`));
+  return found?.slice(name.length + 1);
+}
+
+const sessionCookie = (secret: string, seconds: number) => `${SESSION_COOKIE}=${secret}; Path=/; Max-Age=${seconds}; Secure; HttpOnly; SameSite=Strict`;
+
 export function createWebServer(options: WebServerOptions): WebServer {
+  const { address } = options;
   const stateDir = options.stateDir ?? getStateDir();
   const store = new ThreadStore(stateDir);
   const rightToken = tokenCheck(options.token);
+  const devices = new Devices(stateDir);
+  const challenges = new Challenges();
   const clients = new Map<string, Client>();
   /** By file, the one used longest ago first. */
   const transcripts = new Map<string, Transcript>();
@@ -226,7 +274,10 @@ export function createWebServer(options: WebServerOptions): WebServer {
     }
     status.start();
     timers = [
-      setInterval(update, THREADS_POLL_MS),
+      setInterval(() => {
+        for (const client of clients.values()) if (!client.letIn()) client.response.destroy();
+        update();
+      }, THREADS_POLL_MS),
       setInterval(() => {
         for (const transcript of transcripts.values()) {
           if (transcript.followed) transcript.refresh().catch(logError);
@@ -325,11 +376,11 @@ export function createWebServer(options: WebServerOptions): WebServer {
 
   // ── Requests ───────────────────────────────────────────────────────────
 
-  function events(request: http.IncomingMessage, response: http.ServerResponse, id: string): void {
+  function events(request: http.IncomingMessage, response: http.ServerResponse, id: string, letIn: () => boolean): void {
     response.writeHead(200, { ...HEADERS, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
     // Before this one is told of changes: it gets the whole list.
     update();
-    const client: Client = { id, response };
+    const client: Client = { id, response, letIn };
     clients.get(id)?.response.destroy();
     clients.set(id, client);
     request.on('close', () => {
@@ -345,8 +396,8 @@ export function createWebServer(options: WebServerOptions): WebServer {
     send(client, 'bots', botsMessage());
   }
 
-  function json(response: http.ServerResponse, data: unknown): void {
-    response.writeHead(200, { ...HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  function json(response: http.ServerResponse, data: unknown, headers: Record<string, string> = {}): void {
+    response.writeHead(200, { ...HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers });
     response.end(JSON.stringify(data));
   }
 
@@ -378,8 +429,76 @@ export function createWebServer(options: WebServerOptions): WebServer {
     }
   }
 
-  async function handle(request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
-    if (!isLocalHost(request.headers.host)) throw new HttpError(403, 'Open this on localhost');
+  // ── Passkeys ───────────────────────────────────────────────────────────
+
+  /** What somebody who isn't in can ask, at the address on the internet. False when it is something else. */
+  async function signIn(at: PublicAddress, request: http.IncomingMessage, response: http.ServerResponse, asked: string): Promise<boolean> {
+    const read = async <T>(schema: z.ZodType<T>): Promise<T> => {
+      const body = schema.safeParse(await readBody(request, MAX_SIGN_IN_BYTES));
+      if (!body.success) throw new HttpError(400, 'Not a passkey');
+      return body.data;
+    };
+    const letIn = (id: string, counter: number) => {
+      json(response, {}, { 'Set-Cookie': sessionCookie(devices.signIn(id, counter), SESSION_DAYS * 24 * 60 * 60) });
+      console.log(`[Web] Signed in: ${devices.find(id)?.name}`);
+    };
+    const checked = <T>(check: () => T): T => {
+      try {
+        return check();
+      } catch (err) {
+        if (err instanceof PasskeyError) throw new HttpError(403, err.message);
+        throw err;
+      }
+    };
+    const invited = (code: string) => {
+      if (!devices.isInvited(code)) throw new HttpError(403, 'This link was used already, or is too old. Make a new one.');
+    };
+
+    if (asked === 'GET /api/passkey') {
+      json(response, { challenge: challenges.make('use'), hostname: at.hostname } satisfies PasskeyChallenge);
+    } else if (asked === 'POST /api/passkey/use') {
+      const used = await read(usePasskeySchema);
+      const known = devices.find(used.id);
+      if (!known) throw new HttpError(403, 'That passkey isn\'t one of this app, or was removed.');
+      letIn(known.id, checked(() => checkUsedPasskey(used, known, at, challenges)));
+    } else if (asked === 'POST /api/passkey/new') {
+      invited((await read(invitedSchema)).code);
+      json(response, {
+        challenge: challenges.make('add'), hostname: at.hostname, user: devices.user, known: devices.list().map(({ id }) => id),
+      } satisfies NewPasskeyChallenge);
+    } else if (asked === 'POST /api/passkey/add') {
+      const { code, name, ...made } = await read(addPasskeySchema);
+      invited(code);
+      const passkey = checked(() => checkNewPasskey(made, at, challenges));
+      if (devices.find(passkey.id)) throw new HttpError(409, 'This passkey is there already. Sign in with it.');
+      const device = devices.add(code, name, passkey);
+      console.log(`[Web] New device: ${device.name}`);
+      letIn(device.id, passkey.counter);
+    } else return false;
+    return true;
+  }
+
+  /** Whether a request may have data, and why it can stay. Throws when not. */
+  function authorize(request: http.IncomingMessage, url: URL, at: PublicAddress | undefined): () => boolean {
+    if (at) {
+      const secret = cookieOf(request, SESSION_COOKIE);
+      const letIn = () => devices.signedIn(secret) !== undefined;
+      if (!letIn()) throw new HttpError(401, 'Sign in first');
+      return letIn;
+    }
+    // A stream of events can't send a header, so that one request has it in its address.
+    const given = /^Bearer (.+)$/.exec(request.headers.authorization ?? '')?.[1]
+      ?? (url.pathname === '/api/events' ? url.searchParams.get('token') : undefined);
+    if (!rightToken(given)) throw new HttpError(401, 'Open the link that "telecoder web" printed');
+    return () => true;
+  }
+
+  /** `at` is set for what comes in at the address on the internet. */
+  async function handle(request: http.IncomingMessage, response: http.ServerResponse, at?: PublicAddress): Promise<void> {
+    if (at) {
+      for (const [name, value] of Object.entries(PUBLIC_HEADERS)) response.setHeader(name, value);
+      if (request.headers.host?.toLowerCase() !== at.host) throw new HttpError(403, `This is ${at.origin}`);
+    } else if (!isLocalHost(request.headers.host)) throw new HttpError(403, 'Open this on localhost');
     const url = new URL(request.url ?? '/', 'http://localhost');
     if (!url.pathname.startsWith('/api/')) {
       if (request.method !== 'GET') throw new HttpError(405, 'GET only');
@@ -387,11 +506,10 @@ export function createWebServer(options: WebServerOptions): WebServer {
       return;
     }
     const site = request.headers['sec-fetch-site'];
-    if (site !== undefined && site !== 'same-origin') throw new HttpError(403, 'Only for the app itself');
-    // A stream of events can't send a header, so that one request has it in its address.
-    const given = /^Bearer (.+)$/.exec(request.headers.authorization ?? '')?.[1]
-      ?? (url.pathname === '/api/events' ? url.searchParams.get('token') : undefined);
-    if (!rightToken(given)) throw new HttpError(401, 'Open the link that "telecoder web" printed');
+    // Every browser that has passkeys says it. A cookie goes along with what other sites ask, so there it has to.
+    if (site === undefined ? at !== undefined : site !== 'same-origin') throw new HttpError(403, 'Only for the app itself');
+    if (at && await signIn(at, request, response, `${request.method} ${url.pathname}`)) return;
+    const letIn = authorize(request, url, at);
 
     if (request.method === 'GET' && url.pathname === '/api/check') {
       response.writeHead(204, { ...HEADERS, 'Cache-Control': 'no-store' });
@@ -399,7 +517,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
     } else if (request.method === 'GET' && url.pathname === '/api/events') {
       const id = url.searchParams.get('client') ?? '';
       if (!/^[\w-]{8,64}$/.test(id)) throw new HttpError(400, 'No client id');
-      events(request, response, id);
+      events(request, response, id, letIn);
     } else if (request.method === 'POST' && url.pathname === '/api/open') {
       const asked = openSchema.safeParse(await readBody(request));
       if (!asked.success) throw new HttpError(400, 'Not a request to open a thread');
@@ -428,6 +546,28 @@ export function createWebServer(options: WebServerOptions): WebServer {
       const link = await withBot(asked.data.key, putInTelegram);
       update();
       json(response, { link } satisfies TelegramAnswer);
+    } else if (request.method === 'GET' && url.pathname === '/api/devices') {
+      const here = at && devices.signedIn(cookieOf(request, SESSION_COOKIE))?.id;
+      json(response, {
+        ...(address ? { address: address.origin } : {}),
+        devices: devices.list().map(({ id, name, addedAt, signedInAt }) => ({ id, name, addedAt, signedInAt, ...(id === here ? { here: true as const } : {}) })),
+      } satisfies DevicesAnswer);
+    } else if (request.method === 'POST' && url.pathname === '/api/devices/invite') {
+      // Whoever is in can have Claude run the command that makes one, so this gives away nothing more.
+      await readBody(request);
+      if (!address) throw new HttpError(409, 'The app has no address on the internet. WEB_URL gives it one.');
+      json(response, { link: inviteLink(address, devices.invite()), minutes: INVITE_MINUTES } satisfies InviteAnswer);
+    } else if (request.method === 'POST' && url.pathname === '/api/devices/remove') {
+      const asked = removeSchema.safeParse(await readBody(request));
+      if (!asked.success) throw new HttpError(400, 'Not a device');
+      const device = devices.find(asked.data.id);
+      if (device && devices.remove(device.id)) console.log(`[Web] Removed device: ${device.name}`);
+      json(response, {});
+    } else if (request.method === 'POST' && url.pathname === '/api/sign-out') {
+      await readBody(request);
+      const secret = at && cookieOf(request, SESSION_COOKIE);
+      if (secret) devices.signOut(secret);
+      json(response, {}, at ? { 'Set-Cookie': sessionCookie('', 0) } : {});
     } else if (request.method === 'POST' && url.pathname === '/api/tap') {
       const asked = tapSchema.safeParse(await readBody(request));
       if (!asked.success) throw new HttpError(400, 'Not a button');
@@ -448,8 +588,8 @@ export function createWebServer(options: WebServerOptions): WebServer {
     }
   }
 
-  const server = http.createServer((request, response) => {
-    handle(request, response).catch((err: unknown) => {
+  const serve = (at?: PublicAddress) => http.createServer((request, response) => {
+    handle(request, response, at).catch((err: unknown) => {
       if (!(err instanceof HttpError)) logError(err);
       if (response.headersSent) {
         response.destroy();
@@ -460,14 +600,20 @@ export function createWebServer(options: WebServerOptions): WebServer {
     });
   });
 
+  const server = serve();
+  const publicServer = address && serve(address);
+
   return {
     server,
+    publicServer,
     close: async () => {
       for (const client of clients.values()) client.response.destroy();
       clients.clear();
       setLooking(false);
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await Promise.all([server, publicServer].map((one) => {
+        one?.closeAllConnections();
+        return new Promise<void>((resolve) => { if (one) one.close(() => resolve()); else resolve(); });
+      }));
     },
   };
 }

@@ -7,7 +7,7 @@
  */
 
 import type {
-  BotsMessage, HandledMessage, HelloMessage, ItemsMessage, OlderRequest, OpenRequest, SendAnswer, SendRequest, ShortcutsMessage, StartAnswer, TapAnswer,
+  PasskeysHeader, BotsMessage, DevicesAnswer, HandledMessage, HelloMessage, InviteAnswer, ItemsMessage, OlderRequest, OpenRequest, SendAnswer, SendRequest, ShortcutsMessage, StartAnswer, TapAnswer,
   TapRequest, TelegramAnswer, TelegramRequest, ThreadInfo, ThreadsMessage,
 } from '../protocol.js';
 import { Pending } from './pending.js';
@@ -31,8 +31,8 @@ interface Listeners {
   /** What you sent in a thread and isn't in its conversation yet changed. */
   pending: (key: string) => void;
   shortcuts: (message: ShortcutsMessage) => void;
-  /** `locked`: the server wants a key this browser doesn't have. */
-  connection: (state: 'up' | 'down' | 'locked') => void;
+  /** `locked`: the server wants a key this browser doesn't have. `signed-out`: it wants a passkey. */
+  connection: (state: 'up' | 'down' | 'locked' | 'signed-out') => void;
   bots: (message: BotsMessage) => void;
   /** A thread that wasn't there yet is, and has a key of its own. */
   started: (from: string, key: string) => void;
@@ -55,11 +55,14 @@ export const TOKEN_KEY = 'telecoder:token';
 const TOKEN = /^[\w-]{32,}$/;
 let token = localStorage.getItem(TOKEN_KEY) ?? '';
 
-const withKey = (key = token) => ({ Authorization: `Bearer ${key}` });
+const PASSKEYS_HEADER: PasskeysHeader = 'X-Passkeys';
 
-/** What the server makes of a key. Undefined when it can't be asked. */
-function keyFits(key: string): Promise<boolean | undefined> {
-  return fetch('/api/check', { headers: withKey(key) }).then((response) => response.status !== 401, () => undefined);
+const withKey = (key = token): Record<string, string> => (key ? { Authorization: `Bearer ${key}` } : {});
+
+/** Whether the server lets this browser in, with a key or by passkey. Undefined when it can't be asked. */
+function access(key: string): Promise<{ fits: boolean; passkeys: boolean } | undefined> {
+  return fetch('/api/check', { headers: withKey(key) })
+    .then((response) => ({ fits: response.status !== 401, passkeys: response.headers.has(PASSKEYS_HEADER) }), () => undefined);
 }
 
 class RequestError extends Error {
@@ -147,17 +150,16 @@ export class Store {
     if (!TOKEN.test(given)) return;
     history.replaceState(null, '', location.pathname + location.search);
     // Any page can link here with a key of its own making, so one that works isn't given up for one that doesn't.
-    if (given === token || (token && !(await keyFits(given)))) return;
+    if (given === token) return;
+    const found = await access(given);
+    // At an address on the internet there are passkeys instead, and the key has no business there.
+    if (found?.passkeys || (token && !found?.fits)) return;
     token = given;
     localStorage.setItem(TOKEN_KEY, given);
   }
 
   connect(): void {
-    if (!token) {
-      this.tell.connection('locked');
-      return;
-    }
-    const events = new EventSource(`/api/events?client=${clientId}&token=${encodeURIComponent(token)}`);
+    const events = new EventSource(`/api/events?client=${clientId}${token ? `&token=${encodeURIComponent(token)}` : ''}`);
     events.onopen = () => {
       this.tell.connection('up');
       if (this.openKey) void this.open(this.openKey);
@@ -167,8 +169,8 @@ export class Store {
       // The browser tries again by itself, unless the server answered with an error.
       if (events.readyState !== EventSource.CLOSED) return;
       // With the wrong key the answer stays the same: that waits for the link, not for a next try.
-      void keyFits(token).then((fits) => {
-        if (fits === false) this.tell.connection('locked');
+      void access(token).then((found) => {
+        if (found?.fits === false) this.tell.connection(found.passkeys ? 'signed-out' : 'locked');
         else setTimeout(() => this.connect(), 2000);
       });
     };
@@ -291,6 +293,43 @@ export class Store {
   /** Give a thread a place in Telegram. Resolves to the link to it. */
   async putInTelegram(key: string): Promise<string> {
     return (await post<TelegramAnswer>('/api/telegram', { key } satisfies TelegramRequest)).link;
+  }
+
+  devices(): Promise<DevicesAnswer> {
+    return fetch('/api/devices', { headers: withKey() }).then(async (response) => {
+      if (!response.ok) throw new RequestError(response.status, await response.text());
+      return response.json() as Promise<DevicesAnswer>;
+    });
+  }
+
+  invite(): Promise<InviteAnswer> {
+    return post('/api/devices/invite', {});
+  }
+
+  async removeDevice(id: string): Promise<void> {
+    await post('/api/devices/remove', { id });
+  }
+
+  /** Close the way in for this browser. */
+  async signOut(): Promise<void> {
+    await post('/api/sign-out', {});
+    token = '';
+    localStorage.removeItem(TOKEN_KEY);
+  }
+
+  /** Drop the threads and conversations this browser kept. Resolves to whether there were any. */
+  async forget(): Promise<boolean> {
+    const { database } = this;
+    const had = this.threads.size > 0;
+    // Nothing gets written after this.
+    this.database = undefined;
+    if (database) {
+      const clearing = database.transaction(['conversations', 'lists'], 'readwrite');
+      clearing.objectStore('conversations').clear();
+      clearing.objectStore('lists').clear();
+      await new Promise<void>((resolve) => { clearing.oncomplete = clearing.onerror = clearing.onabort = () => resolve(); });
+    }
+    return had;
   }
 
   /** Nothing the server has is open. */

@@ -1,6 +1,7 @@
 /** The TeleCoder web app: puts the list, the open thread and the keys together. */
 
 import type { ShortcutsMessage } from '../protocol.js';
+import { addPanel, devicesPanel, signInPanel } from './access.js';
 import { DEFAULT_KEYS, on, run, type ActionName } from './actions.js';
 import { byId, setText } from './dom.js';
 import { Composer } from './composer.js';
@@ -73,6 +74,7 @@ const store = new Store({
     clearTimeout(offline);
     offline = undefined;
     if (state === 'up') notice('offline', undefined);
+    else if (state === 'signed-out') void showSignIn();
     else if (state === 'locked') notice('offline', 'This browser has no key to the app, or an old one. Open the link that "telecoder web" printed.');
     else offline = setTimeout(() => notice('offline', 'Not connected. Is the SSH tunnel up, and "telecoder web" running?'), BACK_WITHIN_MS);
   },
@@ -111,6 +113,33 @@ const questions = new Questions(byId('questions'), (key, question, data) => stor
 const statusBar = new StatusBar(byId('status'));
 const rail = new ProjectRail(byId('projects'), showProject);
 const overlay = new Overlay(() => composer.focus());
+
+/** This browser isn't let in, or not any more: what it kept of the threads goes first, off the screen too. */
+async function showSignIn(): Promise<void> {
+  if (overlay.isOpen && document.querySelector('.panel.access:not(.devices)')) return;
+  if (await store.forget()) location.reload();
+  else overlay.panel(signInPanel(() => location.reload()), { stays: true });
+}
+
+/** The code of an add-device link the page was opened with, taken out of the address bar. */
+function takeInvite(): string | undefined {
+  const code = /^#add=([\w-]+)$/.exec(location.hash)?.[1];
+  if (code) history.replaceState(null, '', location.pathname + location.search);
+  return code;
+}
+
+function showDevices(): void {
+  overlay.panel(devicesPanel({
+    list: () => store.devices(),
+    invite: () => store.invite(),
+    remove: (id) => store.removeDevice(id),
+    signOut: () => void store.signOut().then(async () => {
+      composer.forget();
+      await store.forget();
+      location.reload();
+    }).catch(() => notice('problem', 'Not signed out: no connection')),
+  }));
+}
 
 function notice(id: string, text: string | undefined): void {
   const element = byId(id);
@@ -321,6 +350,7 @@ on('toggle_sidebar', () => {
   const hidden = document.body.classList.toggle('no-sidebar');
   localStorage.setItem(SIDEBAR, hidden ? 'hidden' : '');
 });
+on('devices', showDevices);
 on('open_in_telegram', () => { if (!telegram.hidden) telegram.click(); });
 telegram.addEventListener('click', () => { if (!telegram.hasAttribute('href')) void putInTelegram(); });
 
@@ -383,10 +413,10 @@ document.addEventListener('click', (event) => {
   const pending = (event.target as Element).closest<HTMLElement>('[data-pending]')?.dataset;
   if (pending?.id) actOnPending(pending.pending!, pending.id);
   // Back to typing, unless you clicked to select something, or in a field.
-  if (document.getSelection()?.isCollapsed !== false) composer.focus();
+  if (!overlay.isOpen && document.getSelection()?.isCollapsed !== false) composer.focus();
 });
 // The browser puts the focus back where it was, which can be nowhere.
-window.addEventListener('focus', () => composer.focus());
+window.addEventListener('focus', () => { if (!overlay.isOpen) composer.focus(); });
 
 function actOnPending(action: string, id: string): void {
   if (action === 'again') {
@@ -406,5 +436,9 @@ document.body.classList.toggle('no-sidebar', localStorage.getItem(SIDEBAR) === '
 window.addEventListener('hashchange', () => { if (location.hash.length > 1) location.reload(); });
 window.addEventListener('storage', (event) => { if (event.key === TOKEN_KEY) location.reload(); });
 
-await Promise.all([store.restore(), store.unlock()]);
-store.connect();
+const invite = takeInvite();
+if (invite) overlay.panel(addPanel(invite, () => location.reload()), { stays: true });
+else {
+  await Promise.all([store.restore(), store.unlock()]);
+  store.connect();
+}
