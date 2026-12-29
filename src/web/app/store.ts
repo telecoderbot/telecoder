@@ -7,7 +7,7 @@
  */
 
 import type {
-  PasskeysHeader, BotsMessage, DevicesAnswer, HandledMessage, HelloMessage, InviteAnswer, ItemsMessage, OlderRequest, OpenRequest, SendAnswer, SendRequest, ShortcutsMessage, StartAnswer, TapAnswer,
+  BotsMessage, DevicesAnswer, HandledMessage, HelloMessage, ItemsMessage, LoginHeader, OlderRequest, OpenRequest, SendAnswer, SendRequest, ShortcutsMessage, StartAnswer, TapAnswer,
   TapRequest, TelegramAnswer, TelegramRequest, ThreadInfo, ThreadsMessage,
 } from '../protocol.js';
 import { Pending } from './pending.js';
@@ -31,7 +31,7 @@ interface Listeners {
   /** What you sent in a thread and isn't in its conversation yet changed. */
   pending: (key: string) => void;
   shortcuts: (message: ShortcutsMessage) => void;
-  /** `locked`: the server wants a key this browser doesn't have. `signed-out`: it wants a passkey. */
+  /** `locked`: the server wants a key this browser doesn't have. `signed-out`: it wants a login. */
   connection: (state: 'up' | 'down' | 'locked' | 'signed-out') => void;
   bots: (message: BotsMessage) => void;
   /** A thread that wasn't there yet is, and has a key of its own. */
@@ -55,14 +55,14 @@ export const TOKEN_KEY = 'telecoder:token';
 const TOKEN = /^[\w-]{32,}$/;
 let token = localStorage.getItem(TOKEN_KEY) ?? '';
 
-const PASSKEYS_HEADER: PasskeysHeader = 'X-Passkeys';
+const LOGIN_HEADER: LoginHeader = 'X-Login';
 
 const withKey = (key = token): Record<string, string> => (key ? { Authorization: `Bearer ${key}` } : {});
 
-/** Whether the server lets this browser in, with a key or by passkey. Undefined when it can't be asked. */
-function access(key: string): Promise<{ fits: boolean; passkeys: boolean } | undefined> {
+/** Whether the server lets this browser in, with a key or signed in. Undefined when it can't be asked. */
+function access(key: string): Promise<{ fits: boolean; login: boolean } | undefined> {
   return fetch('/api/check', { headers: withKey(key) })
-    .then((response) => ({ fits: response.status !== 401, passkeys: response.headers.has(PASSKEYS_HEADER) }), () => undefined);
+    .then((response) => ({ fits: response.status !== 401, login: response.headers.has(LOGIN_HEADER) }), () => undefined);
 }
 
 class RequestError extends Error {
@@ -152,8 +152,8 @@ export class Store {
     // Any page can link here with a key of its own making, so one that works isn't given up for one that doesn't.
     if (given === token) return;
     const found = await access(given);
-    // At an address on the internet there are passkeys instead, and the key has no business there.
-    if (found?.passkeys || (token && !found?.fits)) return;
+    // At an address on the internet there is a login instead, and the key has no business there.
+    if (found?.login || (token && !found?.fits)) return;
     token = given;
     localStorage.setItem(TOKEN_KEY, given);
   }
@@ -170,7 +170,7 @@ export class Store {
       if (events.readyState !== EventSource.CLOSED) return;
       // With the wrong key the answer stays the same: that waits for the link, not for a next try.
       void access(token).then((found) => {
-        if (found?.fits === false) this.tell.connection(found.passkeys ? 'signed-out' : 'locked');
+        if (found?.fits === false) this.tell.connection(found.login ? 'signed-out' : 'locked');
         else setTimeout(() => this.connect(), 2000);
       });
     };
@@ -300,10 +300,6 @@ export class Store {
       if (!response.ok) throw new RequestError(response.status, await response.text());
       return response.json() as Promise<DevicesAnswer>;
     });
-  }
-
-  invite(): Promise<InviteAnswer> {
-    return post('/api/devices/invite', {});
   }
 
   async removeDevice(id: string): Promise<void> {

@@ -45,7 +45,8 @@ TeleCoder has no server of its own. Its state stays on your machine, in `~/.tele
 waiting for Claude or set aside, the questions Claude waits on an answer to, the last few hundred
 things the bot said itself and the commands they answer, for the web app, which
 threads started there and what they are called in Telegram, and for a while what a 💡 or ↩️ button would send.
-If you gave the web app an address on the internet, it also has the public keys and names of the devices that can sign in there. On a shared bot it also includes the Telegram ids and names of
+If you gave the web app an address on the internet, it also has a hash of the password for it, the key that your authenticator app
+makes its codes from, and the names of the browsers that are signed in. On a shared bot it also includes the Telegram ids and names of
 the people it has seen or let in. What people in a group say to each other, without a mention of
 the bot, isn't stored.
 

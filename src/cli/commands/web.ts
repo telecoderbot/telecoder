@@ -17,9 +17,9 @@ import { describeRunningBuild, getFinishedBuild, getRunningBuild } from '../../u
 import { PACKAGE_ROOT } from '../../utils/install-mode.js';
 import { ensureStateDir, getStateDir } from '../../utils/json-store.js';
 import { becomeNewBuild, canBecomeNewBuild, programStarts, watchForBuild } from '../../web/restart.js';
-import { Devices, INVITE_MINUTES } from '../../web/devices.js';
+import { LINK_MINUTES, Login } from '../../web/login.js';
 import { publicSettings, type PublicSettings } from '../../web/public-address.js';
-import { createWebServer, inviteLink } from '../../web/server.js';
+import { createWebServer, setLoginLink } from '../../web/server.js';
 import { writeStarterShortcuts } from '../../web/shortcuts-file.js';
 import { webToken } from '../../web/token.js';
 
@@ -30,7 +30,7 @@ const RESTARTED = 'TELECODER_WEB_RESTARTED';
 
 export function usage(): string[] {
   return [
-    'Usage: telecoder web [add-device | devices | remove-device <number>]',
+    'Usage: telecoder web [set-login | devices | remove-device <number>]',
     '',
     'Shows the threads of all your bots in a browser: a fast, keyboard-driven list with their',
     'live status, search and the conversations. You can send messages and answer questions',
@@ -45,12 +45,12 @@ export function usage(): string[] {
     'and open the link that "telecoder web" prints. It holds the key to the app, which your',
     `browser keeps: after that, http://localhost:${TUNNEL_PORT} will do.`,
     '',
-    'It can have an address on the internet as well, set as WEB_URL in the .env. Devices get in',
-    'there with a passkey:',
+    'It can have an address on the internet as well, set as WEB_URL in the .env. There it takes a',
+    'password and a code from an authenticator app:',
     '',
-    '  telecoder web add-device          Print a link that lets one device in, once',
-    '  telecoder web devices             List the devices that can get in',
-    '  telecoder web remove-device <n>   Take away the access of number n in that list',
+    '  telecoder web set-login           Print a link to choose them at, or new ones',
+    '  telecoder web devices             List the browsers that are signed in',
+    '  telecoder web remove-device <n>   Sign out number n in that list',
   ];
 }
 
@@ -171,33 +171,35 @@ async function clearPublicSocket(socket: string, io: CliIo): Promise<boolean> {
 
 /** The commands about who gets in. They change a file, which a "telecoder web" that runs reads again. Undefined for something else. */
 export function manageDevices([command, ...rest]: string[], io: CliIo, settings: PublicSettings | undefined, dir = getStateDir()): number | undefined {
-  if (command === 'add-device' && rest.length === 0) {
+  if (command === 'set-login' && rest.length === 0) {
     if (!settings) {
       io.err('The web app has no address on the internet yet. Set WEB_URL in the .env, like WEB_URL=https://telecoder.example.com');
       return 1;
     }
     ensureStateDir(dir, 'Web');
-    io.out(`Open this on the new device within ${INVITE_MINUTES} minutes:`);
+    const login = new Login(dir);
+    io.out(`Open this within ${LINK_MINUTES} minutes, to choose a password and connect an authenticator app:`);
     io.out('');
-    io.out(`  ${inviteLink(settings.address, new Devices(dir).invite())}`);
+    io.out(`  ${setLoginLink(settings.address, login.makeLink())}`);
     io.out('');
-    io.out('It works once, and lets in whoever opens it, so send it only to yourself.');
+    io.out('It works once, for whoever opens it, so keep it to yourself. The login there was works until');
+    io.out('you save the new one, which signs everybody out.');
     return 0;
   }
-  const devices = new Devices(dir);
+  const login = new Login(dir);
   if (command === 'devices' && rest.length === 0) {
     const day = (at: number) => new Date(at).toISOString().slice(0, 10);
-    devices.list().forEach(({ name, addedAt, signedInAt }, i) => io.out(`${i + 1}. ${name} (added ${day(addedAt)}, last signed in ${day(signedInAt)})`));
-    if (devices.list().length === 0) io.out('No devices. "telecoder web add-device" lets one in.');
+    login.list().forEach(({ name, signedInAt, usedAt }, i) => io.out(`${i + 1}. ${name} (signed in ${day(signedInAt)}, last used ${day(usedAt)})`));
+    if (login.list().length === 0) io.out('Nobody is signed in.');
     return 0;
   }
   if (command === 'remove-device' && rest.length === 1) {
-    const device = /^\d+$/.test(rest[0]!) ? devices.list()[Number(rest[0]) - 1] : undefined;
-    if (!device || !devices.remove(device.id)) {
+    const device = /^\d+$/.test(rest[0]!) ? login.list()[Number(rest[0]) - 1] : undefined;
+    if (!device || !login.remove(device.id)) {
       io.err(`There is no device ${rest[0]}. "telecoder web devices" lists them.`);
       return 1;
     }
-    io.out(`Removed ${device.name}. It is out at once, in every browser that uses its passkey.`);
+    io.out(`Signed out ${device.name}.`);
     return 0;
   }
   return undefined;
@@ -216,5 +218,5 @@ function tellHowToReach(io: CliIo, socket: string, token: string, settings?: Pub
   io.out('');
   io.out(`It is also at ${settings.address.origin}, for a web server that passes it on to`);
   io.out(`  ${settings.socket}`);
-  io.out('"telecoder web add-device" lets a device in there.');
+  io.out('"telecoder web set-login" sets the password for there.');
 }

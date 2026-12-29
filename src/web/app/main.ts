@@ -1,7 +1,7 @@
 /** The TeleCoder web app: puts the list, the open thread and the keys together. */
 
 import type { ShortcutsMessage } from '../protocol.js';
-import { addPanel, devicesPanel, signInPanel } from './access.js';
+import { devicesPanel, setLoginPanel, signInPanel } from './access.js';
 import { DEFAULT_KEYS, on, run, type ActionName } from './actions.js';
 import { byId, setText } from './dom.js';
 import { Composer } from './composer.js';
@@ -121,9 +121,9 @@ async function showSignIn(): Promise<void> {
   else overlay.panel(signInPanel(() => location.reload()), { stays: true });
 }
 
-/** The code of an add-device link the page was opened with, taken out of the address bar. */
-function takeInvite(): string | undefined {
-  const code = /^#add=([\w-]+)$/.exec(location.hash)?.[1];
+/** The code of a set-login link the page was opened with, taken out of the address bar. */
+function takeSetLogin(): string | undefined {
+  const code = /^#set-login=([\w-]+)$/.exec(location.hash)?.[1];
   if (code) history.replaceState(null, '', location.pathname + location.search);
   return code;
 }
@@ -131,7 +131,6 @@ function takeInvite(): string | undefined {
 function showDevices(): void {
   overlay.panel(devicesPanel({
     list: () => store.devices(),
-    invite: () => store.invite(),
     remove: (id) => store.removeDevice(id),
     signOut: () => void store.signOut().then(async () => {
       composer.forget();
@@ -436,8 +435,8 @@ document.body.classList.toggle('no-sidebar', localStorage.getItem(SIDEBAR) === '
 window.addEventListener('hashchange', () => { if (location.hash.length > 1) location.reload(); });
 window.addEventListener('storage', (event) => { if (event.key === TOKEN_KEY) location.reload(); });
 
-const invite = takeInvite();
-if (invite) overlay.panel(addPanel(invite, () => location.reload()), { stays: true });
+const setLoginCode = takeSetLogin();
+if (setLoginCode) overlay.panel(setLoginPanel(setLoginCode, () => location.reload()), { stays: true });
 else {
   await Promise.all([store.restore(), store.unlock()]);
   store.connect();

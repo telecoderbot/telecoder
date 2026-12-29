@@ -39,8 +39,8 @@ it uses the key that tab kept.
 
 The app can also have an address on the internet, so it opens without a tunnel. That's off until you
 set it, and worth a thought: whoever gets in can have Claude do anything your user can on the
-server. So devices get in with a passkey, which means your fingerprint, your face or the PIN of the device, and
-the key from the link doesn't work there.
+server. So it takes a password and a code from an authenticator app, and the key from the link doesn't
+work there.
 
 You need a name that points at the server, and a web server with HTTPS on it.
 
@@ -58,8 +58,9 @@ You need a name that points at the server, and a web server with HTTPS on it.
    }
    ```
 
-3. Run `telecoder web add-device` on the server, and open the link it prints on your own device within 10
-   minutes. It works once.
+3. Run `telecoder web set-login` on the server, and open the link it prints within 10 minutes. There you
+   choose a password and scan a QR code with an authenticator app, such as Aegis, Google Authenticator or
+   the one in your password manager. The link works once.
 
 Only your own user can enter the directory of that socket. If your web server runs as a user of its
 own, as Caddy does when you install it with `apt`, put the socket where both can get to it:
@@ -74,20 +75,22 @@ socket itself, as each start makes a new one.
 The app has to keep running for this, so start it under what keeps your other programs running, such as
 systemd or pm2.
 
-### Devices
+Have your web server add the visitor's address to `X-Forwarded-For`, as Caddy does by itself. The app goes by the
+last one there to stop who guesses passwords.
 
-**Devices** at the bottom left (Ctrl+Alt+D) lists what can get in. You can add one there, with a link like
-the one from the server, or remove one, which is then out at once. You can also sign out there, which clears
-the browser's copy of your threads. On the server:
+### Signing in
 
-```bash
-telecoder web devices
-telecoder web remove-device 2
-```
+A browser stays signed in for as long as you use the app, and has to sign in again after 30 days without.
+Password managers can fill in the password, and some of them the code too. Each code works once.
 
-You sign in again every 30 days. A passkey that your Google, Apple or password manager account
-keeps works on all your devices with that account, and counts as one here. On Linux, Chrome keeps passkeys
-in your Google account, or you use the one on your phone by scanning a code.
+- **Lost your password or your phone?** Run `telecoder web set-login` on the server again. The new login replaces
+  the old one, and signs every browser out.
+- **Who is signed in:** **Devices** at the bottom left (Ctrl+Alt+D) lists the browsers. Sign out one
+  you lost, and it's out at once and drops its copy of your threads the next time it connects. On the server,
+  `telecoder web devices` lists them and `telecoder web remove-device 2` signs out the second.
+- **Wrong tries:** five from one address, and it has to wait 15 minutes. After ten wrong codes with the *right*
+  password nobody can sign in for a day, because then somebody else has your password. The output of
+  `telecoder web` says so, and `set-login` gives you a new one right away. Browsers that are signed in stay in.
 
 The name of the address is public: every HTTPS certificate is listed in public logs. Strangers who
 find it see the sign-in page.
@@ -242,7 +245,7 @@ Press Ctrl+/ for every command and its keys. These are the ones to start with:
 | Alt+N, Alt+P | Next and previous prompt of yours in the thread |
 | Alt+T | Show or hide what the tool calls were |
 | Ctrl+Alt+N | New thread in this project. Also Ctrl+N in the app's own window |
-| Ctrl+Alt+D | Devices that can open the app |
+| Ctrl+Alt+D | Devices that are signed in, and signing out |
 | Alt+O | Open the thread in Telegram, and put it there if it isn't yet |
 
 Change them in `~/.telecoder/web-shortcuts.json` on the server. It works like Telegram
@@ -263,7 +266,7 @@ that does nothing there is one your browser or desktop keeps for itself.
 
 Whoever can open the app can read all your conversations and have Claude do things on the server, so it never listens on a network
 port. On the server only your own user can open the socket. If you [gave it an address](#give-it-an-address),
-devices you added get in there with their passkey.
+who signs in with your password and a code gets in there.
 
 On your computer the tunnel is a port. `localhost:` in the command keeps it to that computer,
 and with `ExitOnForwardFailure` ssh stops when something else has the port already. Websites

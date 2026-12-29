@@ -48,7 +48,7 @@ export class Overlay {
     this.open(content);
     content.tabIndex = -1;
     // Off the message box in any case, or typing goes there unseen.
-    (content.querySelector<HTMLElement>('input, .main') ?? content).focus();
+    (content.querySelector<HTMLElement>('input:not([hidden]), .main') ?? content).focus();
   }
 
   private open(content: HTMLElement): void {

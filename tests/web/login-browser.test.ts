@@ -1,14 +1,16 @@
-/** Getting in at the app's address on the internet, in a real browser with a made-up fingerprint reader. */
+/** Signing in at the app's address on the internet, in a real browser. */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'child_process';
 import * as net from 'net';
 import * as path from 'path';
-import { Devices } from '../../src/web/devices.js';
-import { createWebServer, inviteLink, type WebServer } from '../../src/web/server.js';
+import { Login } from '../../src/web/login.js';
+import { createWebServer, setLoginLink, type WebServer } from '../../src/web/server.js';
+import { codeAt, stepAt } from '../../src/web/totp.js';
 import { CHROME, openChrome, type Page } from '../helpers/chrome.js';
 import { makeFixture, reply, user, type Fixture } from './fixture.js';
 
+const PASSWORD = 'correct horse battery';
 const freePort = () => new Promise<number>((resolve) => {
   const probe = net.createServer().listen(0, '127.0.0.1', () => {
     const { port } = probe.address() as net.AddressInfo;
@@ -16,14 +18,19 @@ const freePort = () => new Promise<number>((resolve) => {
   });
 });
 
-describe.skipIf(!CHROME)('passkeys in a browser', () => {
+describe.skipIf(!CHROME)('signing in in a browser', () => {
   let fixture: Fixture;
   let web: WebServer;
   let page: Page;
-  let devices: Devices;
+  let login: Login;
   // Browsers take localhost for as safe as HTTPS.
-  let address: { origin: string; host: string; hostname: string };
+  let address: { origin: string; host: string };
+  let secret = '';
 
+  const fill = async (name: string, text: string, nth = 0) => {
+    await page.evaluate(`(() => { const input = document.querySelectorAll('.panel input[name=${name}]')[${nth}]; input.focus(); input.select(); })()`);
+    await page.type(text);
+  };
   const press = (text: string) => page.evaluate(`[...document.querySelectorAll('.panel button')].find((b) => b.textContent === ${JSON.stringify(text)}).click()`);
   const shows = (text: string) => page.until(`document.querySelector('.panel')?.textContent.includes(${JSON.stringify(text)})`);
   const isIn = () => page.until('document.getElementById("overlay")?.hidden && document.querySelector(".item")');
@@ -47,15 +54,11 @@ describe.skipIf(!CHROME)('passkeys in a browser', () => {
     const appDir = path.join(fixture.dir, 'app');
     execFileSync(process.execPath, ['scripts/build-web.mjs', appDir]);
     const port = await freePort();
-    address = { origin: `http://localhost:${port}`, host: `localhost:${port}`, hostname: 'localhost' };
-    devices = new Devices(fixture.dir);
+    address = { origin: `http://localhost:${port}`, host: `localhost:${port}` };
+    login = new Login(fixture.dir);
     web = createWebServer({ appDir, token: 'k'.repeat(43), address, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch') });
     await new Promise<void>((resolve) => web.publicServer!.listen(port, '127.0.0.1', resolve));
     page = await openChrome(address.origin);
-    await page.send('WebAuthn.enable');
-    await page.send('WebAuthn.addVirtualAuthenticator', {
-      options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
-    });
   }, 60_000);
   afterAll(async () => {
     await page?.close();
@@ -64,35 +67,34 @@ describe.skipIf(!CHROME)('passkeys in a browser', () => {
   }, 30_000);
 
   it('asks to sign in, and shows nothing else', async () => {
-    await shows('Sign in with a passkey');
+    await shows('telecoder web set-login');
     await page.press('Escape');
     expect(await page.evaluate('document.getElementById("overlay").hidden')).toBe(false);
+    expect(await page.evaluate('document.activeElement.name')).toBe('password');
     expect(await page.evaluate('document.body.textContent.includes("Import fix")')).toBe(false);
   });
 
-  it('adds the device that opens the link, once', async () => {
-    const link = inviteLink(address, devices.invite());
+  it('sets the password and the authenticator app at the link, once', async () => {
+    const link = setLoginLink(address, login.makeLink());
     await goto(link);
-    await shows('Add this device');
+    await page.until('document.querySelector(".qr path")');
     expect(await page.evaluate('location.href')).toBe(`${address.origin}/`);
-    expect(await page.evaluate('document.querySelector(".panel input").value')).toBe('Chrome on Linux');
-    // A click in the panel leaves the name yours to type.
-    await page.evaluate('document.querySelector(".panel input").select()');
-    await page.type('My laptop');
-    await press('Add this device');
+    secret = (await page.evaluate<string>('document.querySelector(".connect code").textContent')).replaceAll(' ', '');
+    expect(await page.evaluate('document.querySelector(".connect a").href')).toContain(secret);
+    await fill('password', PASSWORD);
+    await fill('password', 'something different', 1);
+    await fill('digits', codeAt(secret, stepAt(Date.now())));
+    await press('Save and sign in');
+    await shows('The two passwords differ');
+    await fill('password', PASSWORD, 1);
+    await fill('digits', codeAt(secret, stepAt(Date.now())));
+    await press('Save and sign in');
     await isIn();
-    expect(devices.list().map(({ name }) => name)).toEqual(['My laptop']);
+    expect(login.list().map(({ name }) => name)).toEqual(['Chrome on Linux']);
     // No script in the page can get at what keeps it in.
     expect(await page.evaluate('document.cookie')).toBe('');
-
     await goto(link);
-    await press('Add this device');
     await shows('This link was used already');
-    // And one that has a passkey doesn't make a second.
-    await goto(inviteLink(address, devices.invite()));
-    await press('Add this device');
-    await shows('has a passkey for the app already');
-    expect(devices.list()).toHaveLength(1);
   }, 40_000);
 
   it('signs out, leaves nothing behind, and signs in again', async () => {
@@ -102,31 +104,28 @@ describe.skipIf(!CHROME)('passkeys in a browser', () => {
     await new Promise((resolve) => { setTimeout(resolve, 1500); });
     expect(await keptThreads()).toBe(1);
     await page.press('d', ['ctrl', 'alt']);
-    await shows('My laptop (this one)');
+    await shows('Chrome on Linux (this one)');
     await press('Sign out here');
-    await shows('Sign in with a passkey');
+    await page.until('document.querySelector("form.panel.access")');
     expect(await keptThreads()).toBe(0);
     expect(await page.evaluate('JSON.stringify(localStorage).includes("half a sentence")')).toBe(false);
-    await press('Sign in with a passkey');
+
+    const next = codeAt(secret, stepAt(Date.now()) + 1);
+    await fill('password', 'a wrong password');
+    await fill('digits', next);
+    await press('Sign in');
+    await shows('That password and code don\'t fit');
+    await fill('password', PASSWORD);
+    await fill('digits', next);
+    // Enter does it as well.
+    await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13 });
     await isIn();
   }, 40_000);
 
-  it('adds and removes devices from the app, and is out when it is removed itself', async () => {
-    await page.press('d', ['ctrl', 'alt']);
-    await shows('My laptop (this one)');
-    await press('Add a device');
-    await shows('within 10 minutes');
-    const link = await page.evaluate<string>('document.querySelector(".panel .link input").value');
-    expect(link.startsWith(`${address.origin}/#add=`)).toBe(true);
-    expect(devices.isInvited(link.split('#add=')[1]!)).toBe(true);
-    // Closed and open again: no typing went to the message box behind it.
-    expect(await page.evaluate('document.getElementById("message").value')).toBe('');
-
+  it('is out when it is signed out elsewhere, and drops its threads', async () => {
     // As the command on the server does.
-    devices.remove(devices.list()[0]!.id);
-    await page.until('document.querySelector(".panel.access:not(.devices)")?.textContent.includes("Sign in with a passkey")');
+    login.remove(login.list()[0]!.id);
+    await page.until('document.querySelector("form.panel.access")?.textContent.includes("Password")');
     expect(await keptThreads()).toBe(0);
-    await press('Sign in with a passkey');
-    await shows('isn\'t one of this app, or was removed');
-  }, 40_000);
+  }, 20_000);
 });

@@ -20,8 +20,8 @@
  *
  * It can have an address on the internet as well (public-address.ts), through a web
  * server such as Caddy, which gets a socket of its own. What comes in there never gets
- * in with the key, whatever its headers say: only with a passkey (passkey.ts,
- * devices.ts), or the session in a cookie that signing in with one gives.
+ * in with the key, whatever its headers say: only with the password and a code from
+ * an authenticator app (login.ts), or the cookie that signing in with them gives.
  *
  * It writes no thread itself. What the user types or presses goes to the bot whose thread it
  * is (send.ts), which treats it as a message from Telegram. So whoever gets
@@ -31,20 +31,23 @@
 import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
+import { encode } from 'uqr';
 import { z } from 'zod';
 import { getWatchDir } from '../claude/pty-watch.js';
 import { getStateDir } from '../utils/json-store.js';
 import { sanitizeError } from '../utils/sanitize.js';
 import { BotStatusReader } from './bot-status.js';
-import { Devices, INVITE_MINUTES, MAX_DEVICE_NAME, SESSION_DAYS } from './devices.js';
-import { Challenges, PasskeyError, checkNewPasskey, checkUsedPasskey, type PublicAddress } from './passkey.js';
+import { Attempts, whereFrom } from './attempts.js';
+import { Login, MAX_DEVICE_NAME, MAX_PASSWORD, MIN_PASSWORD } from './login.js';
+import type { PublicAddress } from './public-address.js';
 import type {
-  PasskeysHeader, BotsMessage, DevicesAnswer, HandledMessage, HelloMessage, InviteAnswer, ItemsMessage, NewPasskeyChallenge, PasskeyChallenge, SendAnswer, StartAnswer,
-  TapAnswer, TelegramAnswer, ThreadInfo, ThreadsMessage,
+  BotsMessage, DevicesAnswer, HandledMessage, HelloMessage, ItemsMessage, LoginHeader, NewLoginAnswer, SendAnswer, StartAnswer, TapAnswer,
+  TelegramAnswer, ThreadInfo, ThreadsMessage,
 } from './protocol.js';
 import { BotAwayError, MessageRefusedError, putInTelegram, sendToBot, startInBot, tapInBot } from './send.js';
 import { readShortcuts } from './shortcuts-file.js';
 import { tokenCheck } from './token.js';
+import { SECRET, newTotpSecret, totpUri } from './totp.js';
 import { ThreadFeed } from './thread-feed.js';
 import { ThreadStore, type StoredThread } from './threads.js';
 import { Transcript } from './transcript.js';
@@ -80,15 +83,22 @@ const HEADERS = {
 };
 
 /** On top of those, at the address on the internet. */
-const PASSKEYS_HEADER: PasskeysHeader = 'X-Passkeys';
+const LOGIN_HEADER: LoginHeader = 'X-Login';
 const PUBLIC_HEADERS = {
-  [PASSKEYS_HEADER]: 'yes',
+  [LOGIN_HEADER]: 'yes',
   'Strict-Transport-Security': 'max-age=63072000',
   'X-Robots-Tag': 'noindex, nofollow',
 };
 
 /** The name makes the browser keep it to this one address, sent over HTTPS only. */
 const SESSION_COOKIE = '__Host-telecoder';
+/** The longest that browsers keep one. When it's over is up to login.ts. */
+const COOKIE_SECONDS = 400 * 24 * 60 * 60;
+/** Wrong tries from one place, and how long it's over then. */
+const MAX_WRONG = 5;
+const WRONG_FOR_MS = 15 * 60_000;
+/** Checking a password takes a while on purpose. One goes at a time, and this many wait. */
+const MAX_WAITING = 10;
 
 const PAGES: Record<string, { file: string; type: string }> = {
   '/': { file: 'static/index.html', type: 'text/html; charset=utf-8' },
@@ -112,13 +122,15 @@ const sendSchema = z.object({
 });
 const tapSchema = z.object({ key: z.string(), question: z.number().int(), data: z.string().max(64) });
 const telegramSchema = z.object({ key: z.string() });
-const base64url = z.string().regex(/^[\w-]+$/).max(8192);
-const invitedSchema = z.object({ code: base64url });
-const addPasskeySchema = z.object({
-  code: base64url, name: z.string().max(MAX_DEVICE_NAME), id: base64url, clientData: base64url, deviceData: base64url, publicKey: base64url,
+const loginSchema = z.object({
+  password: z.string().max(MAX_PASSWORD),
+  // As the apps show it, with a space in the middle.
+  digits: z.string().max(20).transform((digits) => digits.replace(/\s/g, '')),
+  name: z.string().max(MAX_DEVICE_NAME),
 });
-const usePasskeySchema = z.object({ id: base64url, clientData: base64url, deviceData: base64url, signature: base64url });
-const removeSchema = z.object({ id: base64url });
+const newLoginSchema = z.object({ code: z.string().max(100) });
+const setLoginSchema = loginSchema.extend({ code: z.string().max(100), secret: z.string().regex(SECRET) });
+const removeSchema = z.object({ id: z.string().max(100) });
 const olderSchema = z.object({
   key: z.string(),
   conversation: z.string(),
@@ -160,8 +172,8 @@ export interface WebServer {
   close: () => Promise<void>;
 }
 
-/** The link that lets a device in. A browser sends what is behind the # to nobody. */
-export const inviteLink = (address: PublicAddress, code: string) => `${address.origin}/#add=${code}`;
+/** The link to choose a password at. A browser sends what is behind the # to nobody. */
+export const setLoginLink = (address: PublicAddress, code: string) => `${address.origin}/#set-login=${code}`;
 
 /** Whether a request's Host names this machine, as it does through a tunnel. */
 export function isLocalHost(host: string | undefined): boolean {
@@ -196,15 +208,17 @@ function cookieOf(request: http.IncomingMessage, name: string): string | undefin
   return found?.slice(name.length + 1);
 }
 
-const sessionCookie = (secret: string, seconds: number) => `${SESSION_COOKIE}=${secret}; Path=/; Max-Age=${seconds}; Secure; HttpOnly; SameSite=Strict`;
+const sessionCookie = (secret: string, seconds = COOKIE_SECONDS) => `${SESSION_COOKIE}=${secret}; Path=/; Max-Age=${seconds}; Secure; HttpOnly; SameSite=Strict`;
 
 export function createWebServer(options: WebServerOptions): WebServer {
   const { address } = options;
   const stateDir = options.stateDir ?? getStateDir();
   const store = new ThreadStore(stateDir);
   const rightToken = tokenCheck(options.token);
-  const devices = new Devices(stateDir);
-  const challenges = new Challenges();
+  const login = new Login(stateDir);
+  const wrong = new Attempts(MAX_WRONG, WRONG_FOR_MS);
+  let checking: Promise<unknown> = Promise.resolve();
+  let waiting = 0;
   const clients = new Map<string, Client>();
   /** By file, the one used longest ago first. */
   const transcripts = new Map<string, Transcript>();
@@ -429,51 +443,63 @@ export function createWebServer(options: WebServerOptions): WebServer {
     }
   }
 
-  // ── Passkeys ───────────────────────────────────────────────────────────
+  // ── Signing in ─────────────────────────────────────────────────────────
+
+  /** One at a time: each takes 64 MB for a moment. */
+  function inTurn<T>(work: () => Promise<T>): Promise<T> {
+    if (waiting >= MAX_WAITING) throw new HttpError(429, 'Too many are signing in at once. Try again in a moment.');
+    waiting++;
+    const done = checking.then(work).finally(() => { waiting--; });
+    checking = done.catch(() => {});
+    return done;
+  }
 
   /** What somebody who isn't in can ask, at the address on the internet. False when it is something else. */
   async function signIn(at: PublicAddress, request: http.IncomingMessage, response: http.ServerResponse, asked: string): Promise<boolean> {
     const read = async <T>(schema: z.ZodType<T>): Promise<T> => {
       const body = schema.safeParse(await readBody(request, MAX_SIGN_IN_BYTES));
-      if (!body.success) throw new HttpError(400, 'Not a passkey');
+      if (!body.success) throw new HttpError(400, 'Not a login');
       return body.data;
     };
-    const letIn = (id: string, counter: number) => {
-      json(response, {}, { 'Set-Cookie': sessionCookie(devices.signIn(id, counter), SESSION_DAYS * 24 * 60 * 60) });
-      console.log(`[Web] Signed in: ${devices.find(id)?.name}`);
+    const letIn = (name: string) => {
+      json(response, {}, { 'Set-Cookie': sessionCookie(login.signIn(name)) });
     };
-    const checked = <T>(check: () => T): T => {
-      try {
-        return check();
-      } catch (err) {
-        if (err instanceof PasskeyError) throw new HttpError(403, err.message);
-        throw err;
-      }
-    };
-    const invited = (code: string) => {
-      if (!devices.isInvited(code)) throw new HttpError(403, 'This link was used already, or is too old. Make a new one.');
+    const checkLink = (code: string) => {
+      if (!login.isLink(code)) throw new HttpError(403, 'This link was used already, or is too old. "telecoder web set-login" makes a new one.');
     };
 
-    if (asked === 'GET /api/passkey') {
-      json(response, { challenge: challenges.make('use'), hostname: at.hostname } satisfies PasskeyChallenge);
-    } else if (asked === 'POST /api/passkey/use') {
-      const used = await read(usePasskeySchema);
-      const known = devices.find(used.id);
-      if (!known) throw new HttpError(403, 'That passkey isn\'t one of this app, or was removed.');
-      letIn(known.id, checked(() => checkUsedPasskey(used, known, at, challenges)));
-    } else if (asked === 'POST /api/passkey/new') {
-      invited((await read(invitedSchema)).code);
+    if (asked === 'POST /api/login') {
+      const { password, digits, name } = await read(loginSchema);
+      const from = whereFrom(request.headers['x-forwarded-for']);
+      await inTurn(async () => {
+        // In its turn, or a thousand at once would all still be allowed.
+        if (!wrong.allows(from)) throw new HttpError(429, 'Too many wrong tries. Try again in 15 minutes.');
+        if (!await login.check(password, digits)) {
+          wrong.failed(from);
+          console.warn(`[Web] Wrong password or code, from ${from}`);
+          throw new HttpError(403, 'That password and code don\'t fit. A code works once: wait for the next one if you just used it.');
+        }
+        wrong.forget(from);
+        console.log(`[Web] Signed in, from ${from}`);
+      });
+      letIn(name);
+    } else if (asked === 'POST /api/login/new') {
+      checkLink((await read(newLoginSchema)).code);
+      const secret = newTotpSecret();
+      const uri = totpUri(secret, at.host);
       json(response, {
-        challenge: challenges.make('add'), hostname: at.hostname, user: devices.user, known: devices.list().map(({ id }) => id),
-      } satisfies NewPasskeyChallenge);
-    } else if (asked === 'POST /api/passkey/add') {
-      const { code, name, ...made } = await read(addPasskeySchema);
-      invited(code);
-      const passkey = checked(() => checkNewPasskey(made, at, challenges));
-      if (devices.find(passkey.id)) throw new HttpError(409, 'This passkey is there already. Sign in with it.');
-      const device = devices.add(code, name, passkey);
-      console.log(`[Web] New device: ${device.name}`);
-      letIn(device.id, passkey.counter);
+        secret, uri, qr: encode(uri, { border: 2 }).data.map((row) => row.map((dark) => (dark ? '#' : ' ')).join('')),
+      } satisfies NewLoginAnswer);
+    } else if (asked === 'POST /api/login/set') {
+      const { code, password, secret, digits, name } = await read(setLoginSchema);
+      checkLink(code);
+      if ([...password].length < MIN_PASSWORD) throw new HttpError(400, `Take a password of ${MIN_PASSWORD} characters or more.`);
+      if (!await inTurn(() => login.set(code, password, secret, digits))) {
+        checkLink(code);
+        throw new HttpError(403, 'That isn\'t the code the authenticator app should show now. Is the time on your phone right?');
+      }
+      console.log('[Web] There is a new password and authenticator app. Everybody else is signed out.');
+      letIn(name);
     } else return false;
     return true;
   }
@@ -482,7 +508,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
   function authorize(request: http.IncomingMessage, url: URL, at: PublicAddress | undefined): () => boolean {
     if (at) {
       const secret = cookieOf(request, SESSION_COOKIE);
-      const letIn = () => devices.signedIn(secret) !== undefined;
+      const letIn = () => login.signedIn(secret) !== undefined;
       if (!letIn()) throw new HttpError(401, 'Sign in first');
       return letIn;
     }
@@ -506,7 +532,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
       return;
     }
     const site = request.headers['sec-fetch-site'];
-    // Every browser that has passkeys says it. A cookie goes along with what other sites ask, so there it has to.
+    // Every browser of these years says it. A cookie goes along with what other sites ask, so there it has to.
     if (site === undefined ? at !== undefined : site !== 'same-origin') throw new HttpError(403, 'Only for the app itself');
     if (at && await signIn(at, request, response, `${request.method} ${url.pathname}`)) return;
     const letIn = authorize(request, url, at);
@@ -517,6 +543,9 @@ export function createWebServer(options: WebServerOptions): WebServer {
     } else if (request.method === 'GET' && url.pathname === '/api/events') {
       const id = url.searchParams.get('client') ?? '';
       if (!/^[\w-]{8,64}$/.test(id)) throw new HttpError(400, 'No client id');
+      // Anew each time the app opens, or the browser drops it one day.
+      const secret = at && cookieOf(request, SESSION_COOKIE);
+      if (secret) response.setHeader('Set-Cookie', sessionCookie(secret));
       events(request, response, id, letIn);
     } else if (request.method === 'POST' && url.pathname === '/api/open') {
       const asked = openSchema.safeParse(await readBody(request));
@@ -547,26 +576,21 @@ export function createWebServer(options: WebServerOptions): WebServer {
       update();
       json(response, { link } satisfies TelegramAnswer);
     } else if (request.method === 'GET' && url.pathname === '/api/devices') {
-      const here = at && devices.signedIn(cookieOf(request, SESSION_COOKIE))?.id;
+      const here = at && login.signedIn(cookieOf(request, SESSION_COOKIE))?.id;
       json(response, {
         ...(address ? { address: address.origin } : {}),
-        devices: devices.list().map(({ id, name, addedAt, signedInAt }) => ({ id, name, addedAt, signedInAt, ...(id === here ? { here: true as const } : {}) })),
+        devices: login.list().map(({ id, name, signedInAt, usedAt }) => ({ id, name, signedInAt, usedAt, ...(id === here ? { here: true as const } : {}) })),
       } satisfies DevicesAnswer);
-    } else if (request.method === 'POST' && url.pathname === '/api/devices/invite') {
-      // Whoever is in can have Claude run the command that makes one, so this gives away nothing more.
-      await readBody(request);
-      if (!address) throw new HttpError(409, 'The app has no address on the internet. WEB_URL gives it one.');
-      json(response, { link: inviteLink(address, devices.invite()), minutes: INVITE_MINUTES } satisfies InviteAnswer);
     } else if (request.method === 'POST' && url.pathname === '/api/devices/remove') {
       const asked = removeSchema.safeParse(await readBody(request));
       if (!asked.success) throw new HttpError(400, 'Not a device');
-      const device = devices.find(asked.data.id);
-      if (device && devices.remove(device.id)) console.log(`[Web] Removed device: ${device.name}`);
+      const device = login.remove(asked.data.id);
+      if (device) console.log(`[Web] Signed out from elsewhere: ${device.name}`);
       json(response, {});
     } else if (request.method === 'POST' && url.pathname === '/api/sign-out') {
       await readBody(request);
-      const secret = at && cookieOf(request, SESSION_COOKIE);
-      if (secret) devices.signOut(secret);
+      const device = at && login.signedIn(cookieOf(request, SESSION_COOKIE));
+      if (device) login.remove(device.id);
       json(response, {}, at ? { 'Set-Cookie': sessionCookie('', 0) } : {});
     } else if (request.method === 'POST' && url.pathname === '/api/tap') {
       const asked = tapSchema.safeParse(await readBody(request));

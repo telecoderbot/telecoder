@@ -6,12 +6,18 @@
  */
 
 import * as fs from 'fs';
-import * as net from 'net';
 import * as path from 'path';
 import { parse } from 'dotenv';
 import { configFile } from '../utils/config-home.js';
 import { legacyEnv } from '../utils/legacy-env.js';
-import type { PublicAddress } from './passkey.js';
+
+/** Where the app is, as a browser sees it. */
+export interface PublicAddress {
+  /** `https://telecoder.example.com` */
+  origin: string;
+  /** With the port, if it has one: what the Host header says. */
+  host: string;
+}
 
 export interface PublicSettings {
   address: PublicAddress;
@@ -27,10 +33,9 @@ export function parseAddress(given: string): PublicAddress {
   } catch {
     throw new Error(`WEB_URL has to be an address like https://telecoder.example.com, not "${given}".`);
   }
-  if (url.protocol !== 'https:') throw new Error('WEB_URL has to start with https://. Browsers have no passkeys without it, and others could read along.');
+  if (url.protocol !== 'https:') throw new Error('WEB_URL has to start with https://. Without it others could read along, your password too.');
   if (url.pathname !== '/' || url.search || url.hash || url.username || url.password) throw new Error('WEB_URL has to be a name of its own, with nothing after it.');
-  if (net.isIP(url.hostname.replace(/^\[|\]$/g, ''))) throw new Error('WEB_URL has to have a name: there are no passkeys for an IP address.');
-  return { origin: url.origin, host: url.host, hostname: url.hostname };
+  return { origin: url.origin, host: url.host };
 }
 
 function settingsFile(): Record<string, string> {
