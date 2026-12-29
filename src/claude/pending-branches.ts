@@ -17,10 +17,19 @@
  */
 
 import * as path from 'path';
+import type { MessageEntity } from 'grammy/types';
 import { z } from 'zod';
 import { ensureStateDir, getStateDir, readJsonFile, writeJsonFile } from '../utils/json-store.js';
 
 const HISTORY_DIR = getStateDir();
+
+const promptSchema = z.object({
+  text: z.string(),
+  entities: z.custom<MessageEntity[]>((value) => Array.isArray(value)),
+});
+
+/** What /branch <prompt> has the branch start on, as Telegram had it. */
+export type BranchPrompt = z.infer<typeof promptSchema>;
 
 const pendingBranchSchema = z.object({
   fromBotName: z.string(),
@@ -34,6 +43,8 @@ const pendingBranchSchema = z.object({
   jsonl: z.string(),
   topic: z.string().optional(),
   assistantPreview: z.string().optional(),
+  /** What it starts on once it's accepted. */
+  prompt: promptSchema.optional(),
   createdAt: z.string(),
   /** Set to true once the target bot has proactively notified the user. The
    * lazy in-message path still works regardless; this flag just prevents

@@ -74,6 +74,12 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Changed
 
+- **`/branch <prompt>` starts the branch on that prompt.** What came after
+  `/branch` was taken as the branch's name, as in Claude Code, so a prompt sent
+  along ended up as the thread's name and never reached Claude. It's now the first
+  message in the new thread, or in the branch on this bot or another one, with the
+  whole conversation as context. The thread is named after the prompt; `/topic`
+  gives it another name.
 - **`/cancel` while a spinoff is still compacting drops its task as well**, as it
   does for `/refocus`. The task used to start all the same, in a conversation
   that hadn't been compacted.

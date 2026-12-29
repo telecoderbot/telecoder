@@ -657,9 +657,9 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   cmd('resume', handleResume);
   cmd('continue', handleResume); // Claude Code's alias of /resume
 
-  // /branch copies the conversation as it stands; /branchaccept and /branchdecline are the
+  // /branch copies the conversation as it stands, and starts the copy on a prompt typed with it; /branchaccept and /branchdecline are the
   // slash-command equivalents of the target-side inline buttons.
-  cmd('branch', handleBranchCommand);
+  cmd('branch', handleBranchCommand, { carriesPrompt: true });
   cmd('branchaccept', handleBranchAcceptCommand);
   cmd('branchdecline', handleBranchDeclineCommand);
 

@@ -125,7 +125,7 @@ export function getAvailableCommands(): EntityMessage {
         '• `/terminal` - Continue this session in a terminal, as a branch',
         '• `/clear [name]` - Start a new conversation; the old one stays in `/resume` (also `/reset`, `/new`)',
         '• `/info` - Show current session info',
-        '• `/branch` - Branch this conversation into a new thread or another bot',
+        '• `/branch [prompt]` - Branch this conversation into a new thread or another bot, and start on the prompt there',
         '• `/spinoff <task>` - Split a task off into a new thread, compacted around it (as a reply: from that message)',
         '• `/threaddelete` - Delete this thread and its messages, and end its session',
         '• `/threads` - See which threads wait on you, are working, or are done',

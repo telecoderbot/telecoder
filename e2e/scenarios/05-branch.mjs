@@ -1,6 +1,7 @@
 // 🌱 Branch on a bot with threads: tapping it on a reply opens a new thread
 // that carries the conversation up to that reply, and no further. The thread
-// it came from carries on unchanged.
+// it came from carries on unchanged. /branch <prompt> opens one too, which starts
+// on the prompt by itself, with the whole conversation.
 import { randomBytes } from 'node:crypto';
 
 export default {
@@ -47,5 +48,21 @@ export default {
     await user.waitForReply({ thread: a, after: askedA.id });
     const textA = user.messages().filter((m) => !m.out && m.id > askedA.id && m.thread === a).map((m) => m.text).join('\n');
     if (!textA.includes(first) || !textA.includes(second)) throw new Error(`The source thread lost a word: ${textA.slice(-200)}`);
+
+    // The memory guard counts every claude started in the last 30 s as memory
+    // already taken; on a machine short of it, the next spawn waits that out.
+    await new Promise((r) => setTimeout(r, 30_000));
+
+    // /branch <prompt>: nothing is sent in the new thread, and yet it answers.
+    const sent = await user.send(`/branch ${ask}`, { thread: a });
+    const went = await user.waitFor((m) => m.thread === a && /Branched into a new thread/.test(m.text),
+      { after: sent.id, what: 'the confirmation of /branch <prompt>', timeout: 60_000 });
+    const c = Number(went.buttons.flat().find((x) => x.url)?.url?.match(/\/(\d+)$/)?.[1]);
+    if (!c || c === a || c === b) throw new Error(`/branch <prompt> has no thread of its own: ${JSON.stringify(went.buttons)}`);
+    const youLine = await user.waitFor((m) => m.thread === c && /^You: /.test(m.text),
+      { after: sent.id, what: `the prompt's You line in t${c}`, timeout: 60_000 });
+    const answer = await user.waitForReply({ thread: c, after: youLine.id });
+    const textC = user.messages().filter((m) => !m.out && m.id > youLine.id && m.id <= answer.id && m.thread === c).map((m) => m.text).join('\n');
+    if (!textC.includes(first) || !textC.includes(second)) throw new Error(`The branch started on its prompt without the conversation: ${textC.slice(-200)}`);
   },
 };

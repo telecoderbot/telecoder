@@ -14,6 +14,9 @@
  * new thread at once with createForumTopic, the branch goes into the new
  * thread's session, and this one carries on.
  *
+ * `/branch <prompt>` starts the branch on the prompt, wherever it goes: in the new
+ * thread, here, or in the other bot once it's accepted there.
+ *
  * Target-side pickup (in message.handler):
  *   user sends any message → bot sees pending branch → shows accept/decline
  *      Accept  → branch:accept    (loads transcript, switches project if needed)
@@ -29,7 +32,7 @@
  */
 
 import { Context, Bot } from 'grammy';
-import type { Message } from 'grammy/types';
+import type { Message, Update } from 'grammy/types';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
@@ -45,6 +48,7 @@ import {
   listPendingBranches,
   pendingBranchesPathFor,
   PendingBranch,
+  type BranchPrompt,
 } from '../../claude/pending-branches.js';
 import { listSiblingBots, findBotById } from '../../utils/instances.js';
 import { buildLetteredKeyboard, letteredOptionLines } from '../../telegram/lettered-options.js';
@@ -71,9 +75,10 @@ import { adoptThread, threadName } from '../../telegram/thread-titles.js';
 import { isHomeProject } from '../../utils/home-project.js';
 import { userPreferences } from '../../providers/user-preferences.js';
 import { buildSyntheticCtx } from '../../claude/synthetic-ctx.js';
+import type { Journal } from '../../claude/journal.js';
 import { journalOfUpdate } from '../inbox.js';
 import { firstWords } from '../middleware/gathered.js';
-import { replayIntoThread } from '../middleware/queued-messages.js';
+import { replayInPlace, replayIntoThread } from '../middleware/queued-messages.js';
 import { sanitizeError } from '../../utils/sanitize.js';
 import { summarizeTopicWithHaiku } from '../../claude/auto-topic-haiku.js';
 import { sessionHistory } from '../../claude/session-history.js';
@@ -164,6 +169,9 @@ function buildBranchOffer(branch: PendingBranch, mode: 'lazy' | 'proactive'): Br
   if (branch.topic) text.newline().bold('Topic:').add(` ${branch.topic}`);
   if (branch.assistantPreview) {
     text.newline(2).italic('Last assistant message:').newline().add(branch.assistantPreview.substring(0, 200));
+  }
+  if (branch.prompt) {
+    text.newline(2).bold('It starts with your prompt:').add(` ${promptLine(branch.prompt.text, MARKER_PROMPT_LEN)}`);
   }
   text.newline(2).add("Accepting will replace this bot's current conversation (saved to /resume history). Decline to discard the branch.");
   if (mode === 'lazy') {
@@ -288,19 +296,22 @@ async function onTo(ctx: Context, targetBotId: string, sourceMsgId: number): Pro
 
   const projectLabel = path.basename(offset.projectPath);
   const isSelf = targetBotId === BOT_ID;
+  const prompt = promptOfPicker(ctx, sourceMsgId);
   const text = new EntityText();
   if (isSelf) {
     text.add('🌱 ').bold('Branch into a new conversation?').newline(2)
       .add('This copies ').bold(projectLabel)
       .add(' up to that point into a fresh conversation on this bot. '
-        + 'Your current conversation is saved to /resume history, and you continue from the branch point.');
+        + 'Your current conversation is saved to /resume history, '
+        + (prompt ? 'and the branch starts on your prompt.' : 'and you continue from the branch point.'));
   } else {
     const name = target.name;
     text.add('🌱 ').bold(`Branch to ${name}?`).newline(2)
       .add('This will copy the conversation in ').bold(projectLabel)
       .add(' up to that point and hand it off to ').bold(name).add('.').newline(2)
       .add('When you open ').bold(name).add(" and send any message, you'll get a prompt to accept the branch. ")
-      .add('Accepting replaces ').bold(name).add("'s current conversation (saved to its /resume history).");
+      .add('Accepting replaces ').bold(name).add("'s current conversation (saved to its /resume history)"
+        + (prompt ? ', and starts on your prompt.' : '.'));
   }
 
   try {
@@ -335,12 +346,13 @@ async function onConfirm(ctx: Context, targetBotId: string, sourceMsgId: number)
     return;
   }
 
-  const cut = cutBranch(ctx, keyInfo.sessionKey, offset, takeTypedName(keyInfo.sessionKey, sourceMsgId));
+  const cut = cutBranch(ctx, keyInfo.sessionKey, offset);
   if ('error' in cut) {
     await ctx.answerCallbackQuery({ text: cut.error });
     return;
   }
   const { branch } = cut;
+  const prompt = promptOfPicker(ctx, sourceMsgId);
 
   const userId = ctx.from?.id;
   if (!userId) {
@@ -353,8 +365,9 @@ async function onConfirm(ctx: Context, targetBotId: string, sourceMsgId: number)
   // source and target are the same conversation, so load the branch right
   // now. loadBranch saves the current conversation to /resume history first.
   if (targetBotId === BOT_ID) {
-    await loadBranch(ctx, keyInfo.sessionKey, branch);
-    await ctx.answerCallbackQuery({ text: 'Branched.' });
+    const loaded = await loadBranch(ctx, keyInfo.sessionKey, branch);
+    if (loaded && prompt) startOn(ctx, prompt);
+    await ctx.answerCallbackQuery({ text: loaded ? 'Branched.' : 'Could not load the branch.' });
     return;
   }
 
@@ -363,7 +376,7 @@ async function onConfirm(ctx: Context, targetBotId: string, sourceMsgId: number)
   // can't find the branch by chatId-based key. User id is constant across
   // bots; the offer will land in whichever chat the user next messages
   // the target bot in.
-  putPendingBranch(target.botId, userId, branch);
+  putPendingBranch(target.botId, userId, prompt ? { ...branch, prompt } : branch);
 
   await ctx.answerCallbackQuery({ text: 'Branched.' });
 
@@ -374,7 +387,8 @@ async function onConfirm(ctx: Context, targetBotId: string, sourceMsgId: number)
       new EntityText()
         .add('✅ ').bold(`Branched to ${target.name}`).newline(2)
         .add('Open ').bold(target.name)
-        .add(` and send any message — you'll get the option to accept the branched conversation (${projectLabel}).`)
+        .add(` and send any message — you'll get the option to accept the branched conversation (${projectLabel}).`
+          + (prompt ? ' It then starts on your prompt.' : ''))
         .newline(2)
         .italic('This conversation carries on here unchanged.')
         .build(),
@@ -399,7 +413,6 @@ function cutBranch(
   ctx: Context,
   sessionKey: string,
   offset: MessageOffsetEntry,
-  name?: string,
 ): { branch: PendingBranch } | { error: string } {
   const sourceJsonl = sessionJsonlPath(offset.projectPath, offset.claudeSessionId);
   if (!fs.existsSync(sourceJsonl)) return { error: 'Source transcript no longer on disk.' };
@@ -423,8 +436,7 @@ function cutBranch(
       fromChatId: ctx.chat?.id,
       projectPath: offset.projectPath,
       jsonl: truncated,
-      // A name given with /branch <name> is the branch's topic, and so its thread's name.
-      topic: name || getSessionTopic(sessionKey),
+      topic: getSessionTopic(sessionKey),
       // The reply the branch was taken from, read out of the cut transcript. The
       // chat's stored preview is its latest reply, which a branch taken from any
       // earlier message doesn't contain.
@@ -452,23 +464,29 @@ async function tell(ctx: Context, text: string): Promise<void> {
  * thread; here, a reply to `replyTo`, the message the branch was taken from,
  * says where it went, links to it, and keeps the branch point as 🌱 Branch
  * again. On that message itself, the tapped 🌱 Branch turns into the link.
+ *
+ * With a `prompt`, from /branch <prompt>, the new thread starts on that at once,
+ * and is named after it as a spinoff is after its task. A /branch that a restart
+ * cuts off is run again (bot.ts), so what it does in the chat is in steps.
  */
 async function branchIntoThread(
   ctx: Context,
   sessionKey: string,
   offset: MessageOffsetEntry,
   replyTo: number,
-  typedName?: string,
+  prompt?: BranchPrompt,
 ): Promise<void> {
-  const cut = cutBranch(ctx, sessionKey, offset, typedName);
+  const cut = cutBranch(ctx, sessionKey, offset);
   if ('error' in cut) {
     await tell(ctx, cut.error);
     return;
   }
   const { branch } = cut;
-  const opened = await openBranchThread(ctx, sessionKey, branch, {
+  const journal = journalOfUpdate(ctx.update);
+  if (prompt) branch.topic = await topicFor(journal, prompt.text, branch);
+  const opened = await journal.step('opened', () => openBranchThread(ctx, sessionKey, branch, {
     above: 'The conversation it was branched from carries on in its own thread.',
-  });
+  }));
   if ('error' in opened) {
     await tell(ctx, opened.error);
     return;
@@ -480,7 +498,8 @@ async function branchIntoThread(
   const b = new EntityText().add('✅ ').bold('Branched into a new thread').newline(2);
   if (link) b.link(name, link);
   else b.bold(name);
-  b.add(' carries on from that point in ').bold(projectLabel).add('.').newline(2)
+  b.add(' carries on from that point in ').bold(projectLabel)
+    .add(prompt ? ', starting on your prompt.' : '.').newline(2)
     .italic('This thread carries on here unchanged.');
   const text = b.build();
   const chatId = ctx.chat!.id;
@@ -509,11 +528,13 @@ async function branchIntoThread(
     }
   }
 
+  const promptLineId = prompt && await postPromptLine(ctx, journal, opened.threadId, prompt.text);
+
   try {
-    const anchorId = (await replyFormatted(ctx, text, {
+    const anchorId = await journal.step('confirmed', async () => (await replyFormatted(ctx, text, {
       reply_markup: link ? openKeyboard(BRANCH_AGAIN_ROWS, name, link) : { inline_keyboard: BRANCH_AGAIN_ROWS },
       reply_parameters: { message_id: replyTo },
-    })).message_id;
+    })).message_id);
     // Same as a branch to another bot: this message stands for the point the
     // branch was taken from, so it can be branched again from here.
     if (anchorId) {
@@ -529,6 +550,83 @@ async function branchIntoThread(
   } catch (err) {
     console.debug('[Branch] branchIntoThread reply failed:', err instanceof Error ? err.message : err);
   }
+
+  if (!prompt) return;
+  // As if typed in the new thread: under the You line, or as the thread's first
+  // message when that line didn't go up.
+  void replayIntoThread(ctx.update, opened.threadId, { ...prompt, message_id: promptLineId ?? opened.threadId })
+    .catch((err: unknown) => {
+      console.error(`[Branch] Starting the branch in thread ${opened.threadId} failed:`, sanitizeError(err));
+    });
+}
+
+/**
+ * What a new thread that starts on `prompt` is named after: the prompt, asked
+ * without the topic of the conversation it came from (see handleSpinoffCommand),
+ * or that topic when there's no summary to be had.
+ */
+async function topicFor(journal: Journal, prompt: string, branch: PendingBranch): Promise<string | undefined> {
+  if (!config.AUTO_TOPIC_HAIKU) return branch.topic;
+  return await journal.wait('topic', () =>
+    summarizeTopicWithHaiku(prompt, undefined, path.basename(branch.projectPath))) ?? branch.topic;
+}
+
+/** Show the prompt a new thread starts on in that thread, since the bot can't post it as the user. Its message id. */
+async function postPromptLine(ctx: Context, journal: Journal, threadId: number, prompt: string): Promise<number | undefined> {
+  try {
+    return await journal.step('task-line', async () =>
+      (await sendFormatted(ctx.api, ctx.chat!.id, youLine(prompt, MARKER_PROMPT_LEN), {
+        message_thread_id: threadId,
+      })).message_id);
+  } catch (err) {
+    console.warn('[Branch] Could not post the You line:', sanitizeError(err));
+    return undefined;
+  }
+}
+
+const BRANCH_COMMAND = /^\/branch(?:@\w+)?(?:\s+|$)/i;
+const SPINOFF_COMMAND = /^\/spinoff(?:@\w+)?\s*/i;
+
+/** What was typed after a command, with its formatting, or undefined when there's nothing. */
+function promptAfter(command: RegExp, { text = '', entities = [] }: Pick<Message, 'text' | 'entities'>): BranchPrompt | undefined {
+  const start = text.match(command)?.[0].length;
+  if (start === undefined) return undefined;
+  const prompt = text.slice(start).trim();
+  if (!prompt) return undefined;
+  return {
+    text: prompt,
+    entities: entities
+      .filter((e) => e.offset >= start && e.type !== 'bot_command')
+      .map((e) => ({ ...e, offset: e.offset - start })),
+  };
+}
+
+/** The /branch message a picker was posted under, which it is a reply to. A tap brings it along, also after a restart. */
+function commandOfPicker(ctx: Context, sourceMsgId: number): Message | undefined {
+  const picker = ctx.callbackQuery?.message;
+  const repliedTo = picker && 'reply_to_message' in picker ? picker.reply_to_message : undefined;
+  return repliedTo?.message_id === sourceMsgId && !repliedTo.from?.is_bot ? repliedTo as Message : undefined;
+}
+
+/** The prompt typed with the /branch a picker came from, if any. */
+function promptOfPicker(ctx: Context, sourceMsgId: number): BranchPrompt | undefined {
+  const command = commandOfPicker(ctx, sourceMsgId);
+  return command && promptAfter(BRANCH_COMMAND, command);
+}
+
+/**
+ * Send the branch just loaded into this chat its prompt, as if the one who
+ * tapped or typed had sent it here. For a tap it goes in under the message with
+ * the button, which is the branch's banner by now.
+ */
+function startOn(ctx: Context, prompt: BranchPrompt): void {
+  const tapped = ctx.callbackQuery?.message;
+  const update = tapped
+    ? { update_id: ctx.update.update_id, message: { ...tapped, from: ctx.from, date: Math.floor(Date.now() / 1000) } } as Update
+    : ctx.update;
+  void replayInPlace(update, prompt).catch((err: unknown) => {
+    console.error('[Branch] Starting the branch on its prompt failed:', sanitizeError(err));
+  });
 }
 
 /** Under a "Branched into" reply: the same point, branched once more. */
@@ -574,7 +672,9 @@ async function openBranchThread(
   userPreferences.copyScope(sessionKey, threadKey);
 
   const threadCtx = buildSyntheticCtx({ api: ctx.api, sessionKey: threadKey, syntheticText: '' });
-  await loadBranch(threadCtx, threadKey, branch, marker);
+  if (!await loadBranch(threadCtx, threadKey, branch, marker)) {
+    return { error: 'Could not load the conversation into the new thread.' };
+  }
 
   return { threadId, threadKey, name, link: threadLink(ctx, threadId) };
 }
@@ -828,9 +928,10 @@ async function onAccept(ctx: Context): Promise<void> {
     return;
   }
 
-  await loadBranch(ctx, keyInfo.sessionKey, branch);
+  const loaded = await loadBranch(ctx, keyInfo.sessionKey, branch);
   removePendingBranch(BOT_ID, userId);
-  await ctx.answerCallbackQuery({ text: 'Branch loaded.' });
+  if (loaded && branch.prompt) startOn(ctx, branch.prompt);
+  await ctx.answerCallbackQuery({ text: loaded ? 'Branch loaded.' : 'Could not load the branch.' });
 }
 
 async function onDecline(ctx: Context): Promise<void> {
@@ -852,26 +953,14 @@ async function onDecline(ctx: Context): Promise<void> {
  * users who'd rather type. Both shape the response the same as the buttons.
  */
 /**
- * Names typed with /branch <name> on a bot without threads, waiting for the
- * picker's tap, keyed by session and the /branch message the picker anchors on.
- * In memory only: a picker that outlives a restart branches under the topic.
- */
-const typedNames = new Map<string, string>();
-
-/** The name typed with the /branch a picker came from, if any, taken once. */
-function takeTypedName(sessionKey: string, anchorMsgId: number): string | undefined {
-  const key = `${sessionKey}:${anchorMsgId}`;
-  const name = typedNames.get(key);
-  typedNames.delete(key);
-  return name;
-}
-
-/**
- * /branch [name] — alternative to tapping the 🌱 Branch button. Branches from
+ * /branch [prompt] — alternative to tapping the 🌱 Branch button. Branches from
  * the current session state (the latest JSONL line): on a bot with threads
- * straight into a new thread, otherwise through the target picker. A name is
- * the branch's topic, so it names the thread, as Claude Code's `/branch <name>`
- * names its branch; without one the branch keeps this conversation's topic.
+ * straight into a new thread, otherwise through the target picker. The branch
+ * starts on the prompt at once; without one it waits for a message.
+ *
+ * Claude Code's own `/branch <name>` takes a name there, and its `/fork <prompt>`
+ * the prompt. Here it's the prompt on purpose: that's what one types after it in
+ * a chat, where the thread gets a name by itself.
  */
 export async function handleBranchCommand(ctx: Context): Promise<void> {
   const keyInfo = getSessionKeyFromCtx(ctx);
@@ -912,25 +1001,29 @@ export async function handleBranchCommand(ctx: Context): Promise<void> {
     conversationId: session.conversationId,
   });
   const offset = messageOffsets.lookup(keyInfo.sessionKey, anchorMsgId);
-  const name = (ctx.message?.text ?? '').replace(/^\/\S*\s*/, '').trim() || undefined;
   if (offset && canBranchToThread(ctx)) {
-    await branchIntoThread(ctx, keyInfo.sessionKey, offset, anchorMsgId, name);
+    await branchIntoThread(ctx, keyInfo.sessionKey, offset, anchorMsgId, promptAfter(BRANCH_COMMAND, ctx.message!));
     return;
   }
-  if (name) typedNames.set(`${keyInfo.sessionKey}:${anchorMsgId}`, name);
 
   const projectLabel = path.basename(session.workingDirectory);
 
   const picker = buildTargetPicker(anchorMsgId);
-  await replyFormatted(
-    ctx,
-    new EntityText()
-      .add('🌱 ').bold('Branch conversation').newline(2)
-      .add('From the current state of ').bold(projectLabel).add(' — pick where to branch it:').newline(2)
-      .add(picker.lines.join('\n'))
-      .build(),
-    { reply_markup: { inline_keyboard: picker.keyboard } },
-  );
+  // As a reply, since that's where the tap finds the prompt (promptOfPicker).
+  await journalOfUpdate(ctx.update).step('picker', async () => {
+    await replyFormatted(
+      ctx,
+      new EntityText()
+        .add('🌱 ').bold('Branch conversation').newline(2)
+        .add('From the current state of ').bold(projectLabel).add(' — pick where to branch it:').newline(2)
+        .add(picker.lines.join('\n'))
+        .build(),
+      {
+        reply_parameters: { message_id: anchorMsgId },
+        reply_markup: { inline_keyboard: picker.keyboard },
+      },
+    );
+  });
 }
 
 /**
@@ -955,9 +1048,8 @@ export function spinoffCompactFocus(task: string): string {
  * works mid-turn: it's registered ahead of sequentialize, and the new thread
  * has a queue of its own.
  *
- * Unlike a /branch, which takes the whole conversation along, the spinoff
- * starts with only what its task needs, and starts on it without waiting for
- * another message.
+ * Unlike a /branch <prompt>, which takes the whole conversation along, the
+ * spinoff starts with only what its task needs.
  *
  * Sent as a reply to one of the bot's messages, it spins off from that point
  * instead, the way that message's 🌱 button branches: for a task planned before
@@ -976,9 +1068,8 @@ export async function handleSpinoffCommand(ctx: Context): Promise<void> {
   const message = ctx.message;
   if (!keyInfo || !message?.text) return;
 
-  const argStart = message.text.match(/^\/spinoff(?:@\w+)?\s*/i)?.[0].length ?? message.text.length;
-  const task = message.text.slice(argStart).trim();
-  if (!task) {
+  const prompt = promptAfter(SPINOFF_COMMAND, message);
+  if (!prompt) {
     await ctx.reply(
       'Usage: /spinoff <task>\n\n'
       + 'Opens a new thread with this conversation compacted around the task, and starts on it there. '
@@ -986,6 +1077,7 @@ export async function handleSpinoffCommand(ctx: Context): Promise<void> {
     );
     return;
   }
+  const task = prompt.text;
   if (!canBranchToThread(ctx)) {
     await ctx.reply('A spinoff opens a new thread, and threads are off for this bot.');
     return;
@@ -1009,10 +1101,7 @@ export async function handleSpinoffCommand(ctx: Context): Promise<void> {
   }
   const { branch } = cut;
   const journal = journalOfUpdate(ctx.update);
-  if (config.AUTO_TOPIC_HAIKU) {
-    branch.topic = await journal.wait('topic', () =>
-      summarizeTopicWithHaiku(task, undefined, path.basename(branch.projectPath))) ?? branch.topic;
-  }
+  branch.topic = await topicFor(journal, task, branch);
 
   const opened = await journal.step('opened', () => openBranchThread(ctx, keyInfo.sessionKey, branch, {
     above: 'The conversation it was spun off from carries on in its own thread. '
@@ -1023,15 +1112,7 @@ export async function handleSpinoffCommand(ctx: Context): Promise<void> {
     return;
   }
 
-  let taskLineId: number | undefined;
-  try {
-    taskLineId = await journal.step('task-line', async () =>
-      (await sendFormatted(ctx.api, message.chat.id, youLine(task, MARKER_PROMPT_LEN), {
-        message_thread_id: opened.threadId,
-      })).message_id);
-  } catch (err) {
-    console.warn('[Spinoff] Could not post the You line:', sanitizeError(err));
-  }
+  const taskLineId = await postPromptLine(ctx, journal, opened.threadId, task);
 
   const b = new EntityText().add('🌱 ').bold('Spun off into ');
   if (opened.link) b.link(opened.name, opened.link);
@@ -1058,15 +1139,11 @@ export async function handleSpinoffCommand(ctx: Context): Promise<void> {
   // The compact and then the task, each as if typed in the new thread. The task
   // under the You line, or the thread's first message when that line didn't go up.
   const compact = `/compact ${spinoffCompactFocus(task)}`;
-  const taskEntities = (message.entities ?? [])
-    .filter((e) => e.offset >= argStart && e.type !== 'bot_command')
-    .map((e) => ({ ...e, offset: e.offset - argStart }));
   void replayIntoThread(ctx.update, opened.threadId, {
     text: compact,
     entities: [{ type: 'bot_command', offset: 0, length: '/compact'.length }],
   }, {
-    text: task,
-    entities: taskEntities,
+    ...prompt,
     message_id: taskLineId ?? opened.threadId,
   }).catch((err: unknown) => {
     console.error(`[Spinoff] Starting the spinoff in thread ${opened.threadId} failed:`, sanitizeError(err));
@@ -1107,13 +1184,15 @@ export async function handleBranchDeclineCommand(ctx: Context): Promise<void> {
  *
  * `marker` rewords the banner for a caller whose branch doesn't come from the
  * chat above it — /tree branches from any point, not the message you tapped.
+ *
+ * False when it couldn't be loaded, which the chat has been told by then.
  */
 export async function loadBranch(
   ctx: Context,
   sessionKey: string,
   branch: PendingBranch,
   marker?: BranchMarkerOptions,
-): Promise<void> {
+): Promise<boolean> {
   // Generate a fresh sessionId for this bot's copy of the transcript. We
   // rewrite the `sessionId` field in each record so the file is internally
   // consistent — Claude Code stamps the original session's id into every
@@ -1129,7 +1208,7 @@ export async function loadBranch(
   } catch (err) {
     console.error('[Branch] Failed to write target JSONL:', err);
     await ctx.reply('❌ Failed to load branch: could not write transcript to disk.');
-    return;
+    return false;
   }
 
   // The branch point, for the 🌱 Branch button on the done message below.
@@ -1174,6 +1253,7 @@ export async function loadBranch(
     projectPath: branch.projectPath,
     lineCount: loadedLineCount,
   });
+  return true;
 }
 
 /**

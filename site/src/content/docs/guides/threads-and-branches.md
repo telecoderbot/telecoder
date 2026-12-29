@@ -95,7 +95,9 @@ on unchanged.
 
 - **`🌱 Branch` under a reply** branches from that reply. Every reply ends with one, including
   a reply to a background task that reported back between your messages.
-- **`/branch`** branches from where the conversation is now. `/branch <name>` names the branch, and so its thread, as Claude Code's `/branch <name>` does.
+- **`/branch`** branches from where the conversation is now. `/branch <prompt>` also starts the
+  branch on that prompt, so you don't have to go there and send it. Sent while Claude is busy, it
+  waits for the reply and branches after it.
 
 With threads on, the branch opens straight away in a new thread named `🌱 project · topic`,
 starting with a banner that recaps where it picks up. The `🌱 Branch` button you tapped
@@ -103,7 +105,8 @@ then becomes **Open 🌱 …**, so tapping it again opens the branch you made an
 another. The "Branched into" reply under it has the same Open button, and a
 **🌱 Branch again** button for a second branch from the same point. Without threads, you choose between
 a **new branch here** (your current conversation goes to `/resume`) or handing the branch
-to one of your [other bots](multiple-bots.md), which gets an offer to accept it.
+to one of your [other bots](multiple-bots.md), which gets an offer to accept it. A prompt sent
+with `/branch` goes in once you've chosen, or once the other bot's offer is accepted.
 
 A message you send while Claude is busy gets a **`🌱 Ask in a branch`** button: it asks in
 a branch of the conversation as it was before the running turn, so you don't have to wait.
@@ -116,7 +119,8 @@ a branch of the conversation as it was before the running turn, so you don't hav
 
 `/spinoff` splits a task off into a new thread. The new thread compacts the conversation
 around that task, then starts on it, while this thread carries on. Send it as a reply to
-one of the bot's messages to spin off from that earlier point. Spinoffs need threads.
+one of the bot's messages to spin off from that earlier point. Spinoffs need threads. To start
+on a task with the whole conversation instead, use `/branch <prompt>`.
 
 When you don't need the full conversation any more, `/refocus <task>` does the same in this
 chat: it compacts the conversation around the task, then starts on it. That differs from a

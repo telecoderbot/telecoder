@@ -46,7 +46,7 @@ export function buildCommandMenu(): CommandMenuEntry[] {
     { command: 'rewind', description: '⏪ Go back to an earlier prompt: conversation, code, or both' },
     { command: 'cc', description: "⤵️ Run Claude Code's own command where the bot has one too: /cc model" },
     { command: 'botupdate', description: isCheckout() ? '⬆️ Update the Claude Code CLI' : '⬆️ Update TeleCoder or the Claude Code CLI' },
-    { command: 'branch', description: '🌱 Branch this conversation into a new thread or another bot' },
+    { command: 'branch', description: '🌱 Branch this conversation into a new thread or another bot, and start on a prompt there' },
     { command: 'spinoff', description: '🌱 Split a task off into a new thread' },
     { command: 'threaddelete', description: '🗑️ Delete this thread and end its session' },
     { command: 'threads', description: '🧵 See which threads wait on you, are working, or are done' },

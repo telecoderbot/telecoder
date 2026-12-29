@@ -77,7 +77,7 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
 ## Branches
 
 - `/branch` copies the conversation into a new thread on a bot with threads, or a new branch on
-  this one, or hands it to a sibling bot
+  this one, or hands it to a sibling bot; `/branch <prompt>` starts the branch on that prompt
 - `/spinoff <task>` splits a task off into a new thread, with the context compacted around it
   and the task as its first prompt
 - `/refocus <task>` does the same in this chat: compacts around the task, then starts on it

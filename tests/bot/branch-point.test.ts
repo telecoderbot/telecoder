@@ -44,6 +44,19 @@ vi.mock('../../src/bot/handlers/command.handler.js', async (importOriginal) => (
   restoreTopic: vi.fn(async () => {}),
   getSessionTopic: vi.fn(() => undefined),
 }));
+const summarizeTopicWithHaiku = vi.fn(async (_message: string, _previous?: string, _project?: string): Promise<string | undefined> => undefined);
+vi.mock('../../src/claude/auto-topic-haiku.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/claude/auto-topic-haiku.js')>()),
+  summarizeTopicWithHaiku,
+}));
+// What the bot would send on to Claude, recorded instead.
+const replayIntoThread = vi.fn(async (_update: object, _threadId: number, _changes: object) => {});
+const replayInPlace = vi.fn(async (_update: object, _changes: object) => {});
+vi.mock('../../src/bot/middleware/queued-messages.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/bot/middleware/queued-messages.js')>()),
+  replayIntoThread,
+  replayInPlace,
+}));
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'telecoder-branch-'));
 process.env.TELECODER_TEST_HOME = home;
@@ -51,6 +64,7 @@ const PROJECT = path.join(home, 'project');
 fs.mkdirSync(PROJECT);
 
 const { handleBranchCallback, handleBranchAcceptCommand, handleBranchCommand, buildBranchMarker, replyQuote } = await import('../../src/bot/handlers/branch.handler.js');
+const { keep } = await import('../../src/bot/inbox.js');
 const { putPendingBranch, getPendingBranch } = await import('../../src/claude/pending-branches.js');
 const { messageOffsets } = await import('../../src/claude/message-offsets.js');
 const { sessionManager } = await import('../../src/claude/session-manager.js');
@@ -124,6 +138,7 @@ function tap(chatId: number, userId: number, data: string, messageId: number) {
   return {
     chat: { id: chatId },
     from: { id: userId },
+    update: { update_id: 1 },
     callbackQuery: { data, message: { message_id: messageId, chat: { id: chatId } } },
     answerCallbackQuery: vi.fn(async () => true),
     editMessageText,
@@ -514,6 +529,7 @@ describe('a branch into a new thread', () => {
       chat: { id: chatId, type: 'private' },
       from: { id: 1 },
       message: { message_id: 75, text: '/branch' },
+      update: { update_id: 1 },
       me: { username: 'telecoder_bot', has_topics_enabled: true },
       api: { createForumTopic, sendMessage: vi.fn(async () => ({ message_id: 503 })) },
       reply: vi.fn(async () => ({ message_id: 76 })),
@@ -532,22 +548,155 @@ describe('a branch into a new thread', () => {
     expect(command.reply).toHaveBeenCalledWith(expect.any(String), linkTo('https://t.me/telecoder_bot/12'));
   });
 
-  it('names the branch after the words typed with /branch, as Claude Code\'s /branch <name> does', async () => {
-    const chatId = 407;
-    sourceChat(chatId, 77);
-    sessionManager.createSession(String(chatId), PROJECT).claudeSessionId = `source-${chatId}`;
-    const createForumTopic = vi.fn(async () => ({ message_thread_id: 13, name: '🌱 x', icon_color: 0 }));
-    const command = {
+  /** `/branch <text>` as sent, its first word after the command in bold. */
+  function branchCommand(chatId: number, text: string, topics: boolean) {
+    const message = {
+      message_id: 78,
+      text,
+      chat: { id: chatId, type: 'private' },
+      from: { id: 1, is_bot: false, first_name: 'Someone' },
+      entities: [
+        { type: 'bot_command', offset: 0, length: '/branch'.length },
+        { type: 'bold', offset: '/branch '.length, length: 'try'.length },
+      ],
+    };
+    return {
       chat: { id: chatId, type: 'private' },
       from: { id: 1 },
-      message: { message_id: 78, text: '/branch try_the cache' },
-      me: { username: 'telecoder_bot', has_topics_enabled: true },
-      api: { createForumTopic, sendMessage: vi.fn(async () => ({ message_id: 504 })) },
-      reply: vi.fn(async () => ({ message_id: 79 })),
+      message,
+      update: { update_id: 1, message },
+      me: { username: 'telecoder_bot', has_topics_enabled: topics },
+      api: {
+        createForumTopic: vi.fn(async () => ({ message_thread_id: 13, name: '🌱 x', icon_color: 0 })),
+        sendMessage: vi.fn(async (_chat: number, _text: string, _options: object) => ({ message_id: 504 })),
+      },
+      reply: vi.fn(async (_text: string, _options: object) => ({ message_id: 79 })),
     };
+  }
+  /** `try the cache`, with the bold where it is once the command is off. */
+  const PROMPT = { text: 'try the cache', entities: [{ type: 'bold', offset: 0, length: 3 }] };
+
+  function inConversation(chatId: number): void {
+    sourceChat(chatId, 77);
+    sessionManager.createSession(String(chatId), PROJECT).claudeSessionId = `source-${chatId}`;
+  }
+
+  it('starts the new thread on the prompt typed with /branch, and names it after that', async () => {
+    const chatId = 407;
+    inConversation(chatId);
+    replayIntoThread.mockClear();
+    summarizeTopicWithHaiku.mockResolvedValueOnce('Caching · Trying the cache');
+    const command = branchCommand(chatId, '/branch try the cache', true);
 
     await handleBranchCommand(asCtx(command));
 
-    expect(createForumTopic).toHaveBeenCalledWith(chatId, expect.stringMatching(/^🌱 .*try_the cache/));
+    expect(summarizeTopicWithHaiku).toHaveBeenLastCalledWith('try the cache', undefined, 'project');
+    expect(command.api.createForumTopic).toHaveBeenCalledWith(chatId, '🌱 project · Caching');
+    expect(command.api.sendMessage).toHaveBeenLastCalledWith(
+      chatId, 'You: try the cache', expect.objectContaining({ message_thread_id: 13 }),
+    );
+    expect(command.reply).toHaveBeenCalledWith(expect.stringContaining('starting on your prompt'), expect.anything());
+    // The prompt alone, with no compact ahead of it.
+    expect(replayIntoThread.mock.calls).toEqual([[command.update, 13, { ...PROMPT, message_id: 504 }]]);
+  });
+
+  it('sends nothing into the new thread for a bare /branch', async () => {
+    const chatId = 409;
+    inConversation(chatId);
+    replayIntoThread.mockClear();
+    await handleBranchCommand(asCtx(branchCommand(chatId, '/branch@telecoder_bot ', true)));
+    expect(sessionManager.getSession(`${chatId}:13`)).toBeTruthy();
+    expect(replayIntoThread).not.toHaveBeenCalled();
+  });
+
+  it('is gone on with where it was when a restart cut it off', async () => {
+    const chatId = 410;
+    inConversation(chatId);
+    replayIntoThread.mockClear();
+    const command = branchCommand(chatId, '/branch try the cache', true);
+    keep(String(chatId), command.update as never);
+    // The thread is open and has its banner, and then the bot goes down.
+    command.reply.mockImplementation(() => new Promise(() => {}));
+    void handleBranchCommand(asCtx(command));
+    await vi.waitFor(() => expect(command.reply).toHaveBeenCalled());
+    expect(replayIntoThread).not.toHaveBeenCalled();
+
+    const next = { ...branchCommand(chatId, '/branch try the cache', true), update: command.update };
+    await handleBranchCommand(asCtx(next));
+
+    expect(next.api.createForumTopic).not.toHaveBeenCalled();
+    expect(next.reply).toHaveBeenCalledTimes(1);
+    expect(replayIntoThread.mock.calls).toEqual([[command.update, 13, { ...PROMPT, message_id: 504 }]]);
+  });
+
+  it("doesn't send the prompt when the conversation couldn't be loaded", async () => {
+    const chatId = 411;
+    inConversation(chatId);
+    replayIntoThread.mockClear();
+    const command = branchCommand(chatId, '/branch try the cache', true);
+    const transcripts = path.dirname(sessionJsonlPath(PROJECT, 'any'));
+    fs.chmodSync(transcripts, 0o555);
+    try {
+      await handleBranchCommand(asCtx(command));
+    } finally {
+      fs.chmodSync(transcripts, 0o755);
+    }
+    expect(command.reply).toHaveBeenLastCalledWith(expect.stringContaining('Could not load the conversation'));
+    expect(replayIntoThread).not.toHaveBeenCalled();
+  });
+
+  /** A tap under the picker that `/branch` got, which Telegram sends along with the command it replies to. */
+  function pickerTap(command: ReturnType<typeof branchCommand>, data: string) {
+    const base = tap(command.chat.id, 1, data, 79);
+    const callbackQuery = {
+      data,
+      message: { ...base.callbackQuery.message, reply_to_message: command.message },
+    };
+    return { ...base, callbackQuery, update: { update_id: 2, callback_query: callbackQuery } };
+  }
+
+  it('starts a branch on this bot on the prompt, on a bot without threads', async () => {
+    const chatId = 412;
+    inConversation(chatId);
+    replayInPlace.mockClear();
+    const command = branchCommand(chatId, '/branch try the cache', false);
+    await handleBranchCommand(asCtx(command));
+    // The tap finds the prompt in what the picker replies to.
+    expect(command.reply).toHaveBeenCalledWith(
+      expect.stringContaining('Branch conversation'),
+      expect.objectContaining({ reply_parameters: { message_id: 78 } }),
+    );
+    expect(replayInPlace).not.toHaveBeenCalled();
+
+    const confirm = pickerTap(command, `branch:confirm:${BOT_ID}:78`);
+    await handleBranchCallback(asCtx(confirm));
+
+    expect(loadedSessionId(chatId)).not.toBe(`source-${chatId}`);
+    expect(replayInPlace).toHaveBeenCalledTimes(1);
+    const [update, changes] = replayInPlace.mock.calls[0]!;
+    // From the one who tapped, not from the bot whose message has the button.
+    expect(update).toMatchObject({ message: { message_id: 79, chat: { id: chatId }, from: { id: 1 } } });
+    expect(changes).toEqual(PROMPT);
+  });
+
+  it('hands the prompt to another bot, which starts on it once the branch is accepted', async () => {
+    const chatId = 413;
+    inConversation(chatId);
+    replayInPlace.mockClear();
+    const command = branchCommand(chatId, '/branch try the cache', false);
+    await handleBranchCommand(asCtx(command));
+    await handleBranchCallback(asCtx(pickerTap(command, 'branch:confirm:b2:78')));
+    const handedOver = getPendingBranch('b2', 1)!;
+    expect(handedOver.prompt).toEqual(PROMPT);
+    expect(replayInPlace).not.toHaveBeenCalled();
+
+    // In the other bot.
+    putPendingBranch(BOT_ID, 1, handedOver);
+    const accept = tap(414, 1, 'branch:accept', 55);
+    await handleBranchCallback(asCtx({ ...accept, update: { update_id: 3 } }));
+    expect(replayInPlace).toHaveBeenCalledTimes(1);
+    expect(replayInPlace.mock.calls[0]).toEqual([
+      expect.objectContaining({ message: expect.objectContaining({ message_id: 55, chat: { id: 414 } }) }), PROMPT,
+    ]);
   });
 });
