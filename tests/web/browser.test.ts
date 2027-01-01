@@ -250,6 +250,10 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     fixture.append(1, user('again'));
     await page.until('!document.querySelector(".pending")');
 
+    // With the time in its corner: of what you sent, and not in the text of it.
+    const times = '(() => { const of = (kind) => document.querySelector(`.scroller:not(.away) .content .item.${kind}`); return [getComputedStyle(of("prompt"), "::before").content, of("prompt").title, getComputedStyle(of("reply"), "::before").content]; })()';
+    expect(await page.evaluate(times)).toEqual([expect.stringMatching(/^"(?=.*\b1\b).*:\d\d.*"$/), '', 'none']);
+
     // One the bot turns down can go back in the box.
     await page.type('refuse this');
     await page.press('Enter');

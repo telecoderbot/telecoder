@@ -11,7 +11,7 @@
 
 import type { Item, ItemButton } from '../protocol.js';
 import type { Conversation } from './conversation.js';
-import { el } from './dom.js';
+import { clock, el } from './dom.js';
 import { describePending, type PendingMessage } from './pending.js';
 
 /** Items drawn when a thread opens, and how many more each time you near the top. */
@@ -74,7 +74,16 @@ function itemElement(item: Item, toolsOpen: boolean): HTMLElement {
   // Escaped by the server (markdown-html.ts), and the page's policy runs no script in it.
   else element.innerHTML = item.html ?? '';
   if (item.rows) element.append(...item.rows.map((row) => el('div', 'answers', ...row.map((button) => buttonElement(button, item.message)))));
+  if (item.at && (item.kind === 'prompt' || item.kind === 'command')) {
+    element.dataset.at = String(item.at);
+    showTime(element);
+  }
   return element;
+}
+
+/** Drawn by app.css from the attribute, so it's not in what you copy or search for. */
+function showTime(element: HTMLElement): void {
+  element.dataset.time = clock(Number(element.dataset.at));
 }
 
 function pendingElement(message: PendingMessage): HTMLElement {
@@ -102,6 +111,7 @@ export class ThreadView {
   private readonly panes = new Map<string, Pane>();
   private current: Pane | undefined;
   private toolsOpen = false;
+  private day = new Date().toDateString();
   private readonly loading = el('p', 'empty', 'Loading…');
   /** Heights change as items come into view, and with the window: the end stays in view then. */
   private readonly resized = new ResizeObserver(() => this.follow());
@@ -220,6 +230,14 @@ export class ThreadView {
     if (pane?.atEnd) pane.unseen = false;
     this.jump.hidden = !pane || pane.atEnd;
     this.jump.classList.toggle('unseen', pane?.unseen === true);
+  }
+
+  /** After midnight, what you sent today is from yesterday. */
+  updateTimes(): void {
+    const day = new Date().toDateString();
+    if (day === this.day) return;
+    this.day = day;
+    for (const element of this.host.querySelectorAll<HTMLElement>('.item[data-at]')) showTime(element);
   }
 
   /** What is below the conversation changed. */

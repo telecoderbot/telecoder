@@ -439,7 +439,10 @@ function actOnPending(action: string, id: string): void {
   view.updateTail(message.key);
 }
 
-setInterval(() => list.render(), TIMES_MS);
+setInterval(() => {
+  list.render();
+  view.updateTimes();
+}, TIMES_MS);
 document.body.classList.toggle('no-sidebar', localStorage.getItem(SIDEBAR) === 'hidden');
 // The link with the key was opened here, or in another tab: start again with it.
 window.addEventListener('hashchange', () => { if (location.hash.length > 1) location.reload(); });

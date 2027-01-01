@@ -277,6 +277,10 @@ h1 { font-size: 16px; font-weight: 600; line-height: 1.35; }
 
 .item.prompt, .item.command { margin: 18px 0 10px; padding: 10px 14px; border-radius: 10px; background: var(--teal-wash); }
 .item.prompt { scroll-margin-top: 12px; }
+/* When you sent it. The text goes around it. */
+.item[data-time]::before { content: attr(data-time); float: right; margin: 1px 0 0 14px; color: var(--soft); font: 12px/1.9 ui-sans-serif, system-ui, "Segoe UI", "Noto Sans", sans-serif; font-variant-numeric: tabular-nums; }
+/* Laid out in a row, like the commands of the palette. */
+.item.command[data-time]::before { order: 1; margin-left: auto; }
 /* A question Claude asked, and what you said to it. */
 .item.answer { margin: 14px 0 10px; padding: 8px 14px; border-left: 3px solid var(--teal); }
 .item.answer p { margin: 0 0 2px; }

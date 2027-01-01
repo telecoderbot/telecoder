@@ -1,12 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { ACTION_NAMES, DEFAULT_KEYS } from '../../src/web/app/actions.js';
 import { applyItems, prependItems } from '../../src/web/app/conversation.js';
+import { clock } from '../../src/web/app/dom.js';
 import { bind, isForBox, isTyping, namesOf, normalizeKeys, showKeys } from '../../src/web/app/keys.js';
 import { describePending, Pending } from '../../src/web/app/pending.js';
 import { abbreviate, colourProjects, nameProjects, projectsOf } from '../../src/web/app/projects.js';
 import { describeState, orderThreads, searchThreads, wantYou } from '../../src/web/app/search.js';
 import { findCommands, typedCommand } from '../../src/web/app/slash-commands.js';
 import type { Item, ItemsMessage, ThreadInfo } from '../../src/web/protocol.js';
+
+describe('the time of what you sent', () => {
+  it('has the day in front only when that is not today', () => {
+    const now = new Date(2026, 11, 2, 0, 5).getTime();
+    expect(clock(new Date(2026, 11, 2, 0, 1).getTime(), now)).toMatch(/^\D*(?:12|0?0|24):01\D*$/);
+    expect(clock(new Date(2026, 11, 1, 23, 58).getTime(), now)).toMatch(/\b1\b.*:58/);
+  });
+});
 
 describe('keys', () => {
   it('reads shortcuts however they are written', () => {
