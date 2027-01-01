@@ -111,7 +111,7 @@ const slashCommands = new SlashCommands(byId('slash-commands'), box, () => {
   const path = projectOfNew(list.openKey);
   const thread = path === undefined ? store.threads.get(list.openKey ?? '') : threadLike(store.threads.values(), path, previousKey);
   return thread && { place: `${thread.botId} ${thread.projectPath}`, get: () => store.commands(thread.key) };
-}, () => composer.submit());
+});
 const questions = new Questions(byId('questions'), (key, question, data) => store.tap(key, question, data), (n) => {
   const keys = [...bindings.commands].find(([, command]) => command === `answer_${n}`)?.[0];
   return keys && showKeys(keys);

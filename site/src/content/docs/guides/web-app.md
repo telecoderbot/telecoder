@@ -158,7 +158,8 @@ A message goes to the bot, which treats it like one from Telegram:
 Type `/` and the commands that fit show above the box, with what each one does: TeleCoder's,
 Claude Code's own, and the skills, plugins and [project commands](../reference/commands.md) of the project you're in.
 
-- **Enter** sends the marked one. **Tab** or a click only fills it in, so you can type what goes after it.
+- **Enter**, **Tab** or a click fills in the marked one, so you can type what goes after it. Enter again sends it.
+  If you typed the whole name yourself, Enter sends it right away.
 - **↑** and **↓** go through the list, and **Esc** closes it.
 - From three letters on it also looks at what commands do: `/kill` finds `/shells`. Such a command isn't
   marked until you go to it with the arrow keys, so Enter sends what you typed.

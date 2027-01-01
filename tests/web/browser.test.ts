@@ -296,12 +296,24 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     await page.press('Enter');
     await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ text: '/model opus' }));
 
-    // Enter sends the one that is marked.
+    // Enter fills in the one that is marked, and then sends it.
     await page.type('/comp');
     expect(await listed()).toEqual(['/compact <instructions>']);
     await page.press('Enter');
+    expect([await value(), await listed(), sent.length]).toEqual(['/compact ', [], 1]);
+    await page.press('Enter');
     await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ text: '/compact' }));
     expect([await value(), await listed()]).toEqual(['', []]);
+    // With the whole name typed it sends at once, unless the arrows went to another.
+    await page.type('/mode');
+    await page.press('ArrowDown');
+    await page.press('Enter');
+    expect([await value(), sent.length]).toEqual(['/model ', 2]);
+    await clear();
+    await page.type('/mode');
+    expect(await marked()).toBe('/mode');
+    await page.press('Enter');
+    await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ text: '/mode' }));
     // One that fits only by what it does isn't, and then what you typed goes.
     await page.type('/kill');
     expect([await listed(), await marked()]).toEqual([['/shells'], null]);
@@ -338,7 +350,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     expect(await listed()).toEqual([]);
     await clear();
     expect(new Set(asked)).toEqual(new Set(['5:1']));
-    fixture.append(1, user('/model opus'), user('/compact'), user('/kill'));
+    fixture.append(1, user('/model opus'), user('/compact'), user('/mode'), user('/kill'));
     await page.until('!document.querySelector(".pending")');
   }, 20_000);
 

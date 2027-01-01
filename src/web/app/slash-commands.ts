@@ -1,10 +1,11 @@
 /**
  * The slash commands that fit what you type, in a list above the message box.
  *
- * It works as it does in Claude Code and in Telegram: Enter sends the one that is
- * marked, Tab only fills it in. One is marked when its name starts with what you
- * typed, or when the arrow keys went to it. So Enter never sends another command
- * than you can see it will, and a command that isn't in the list goes as you typed it.
+ * Enter and Tab fill in the one that is marked, and the next Enter sends it. That
+ * isn't how Claude Code and Telegram have it, where Enter sends right away. With
+ * the whole name typed there is nothing to fill in, and Enter sends. One is marked
+ * when its name starts with what you typed, or when the arrow keys went to it, so a
+ * command that isn't in the list goes as you typed it.
  */
 
 import type { CommandInfo, CommandsAnswer } from '../protocol.js';
@@ -89,7 +90,6 @@ export class SlashCommands {
     private readonly host: HTMLElement,
     private readonly box: HTMLTextAreaElement,
     private readonly source: () => CommandSource | undefined,
-    private readonly submit: () => void,
   ) {
     for (const event of ['focus', 'blur', 'click', 'keyup']) box.addEventListener(event, () => this.update());
     host.addEventListener('mousedown', (event) => {
@@ -138,10 +138,8 @@ export class SlashCommands {
       this.chosen = true;
       this.mark();
     } else if (event.key === 'Tab') this.fill(Math.max(0, this.at));
-    else if (event.key === 'Enter' && this.at !== -1) {
-      this.fill(this.at);
-      this.submit();
-    } else return false;
+    else if (event.key === 'Enter' && this.at !== -1 && !this.isWhole(this.at)) this.fill(this.at);
+    else return false;
     return true;
   }
 
@@ -197,6 +195,11 @@ export class SlashCommands {
     row.setAttribute('aria-selected', 'true');
     row.scrollIntoView({ block: 'nearest' });
     this.box.setAttribute('aria-activedescendant', row.id);
+  }
+
+  /** Whether all of its name is in the box already. */
+  private isWhole(at: number): boolean {
+    return this.box.value.split(/\s/, 1)[0] === `/${this.found[at]?.name}`;
   }
 
   /** Put a command in the box in place of what was typed of it, with room for what follows. */
