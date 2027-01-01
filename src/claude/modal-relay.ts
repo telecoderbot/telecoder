@@ -310,7 +310,8 @@ async function tell(hook: (() => Promise<void>) | undefined): Promise<void> {
  *
  * Entities rather than a parse mode: the body is claude's own render, and the
  * underscores and asterisks of whatever command it is asking about would be
- * read as Markdown and 400 the send.
+ * read as Markdown and 400 the send. For the same reason only one piece of
+ * Markdown in it is rendered, see {@link LABELLED_ENTRY}.
  */
 export function buildModalMessage(modal: TuiModal, cwd: string, stage: RelayStage): EntityMessage {
   const b = new EntityText();
@@ -320,8 +321,26 @@ export function buildModalMessage(modal: TuiModal, cwd: string, stage: RelayStag
   return b.newline(2).italic(closingLine(modal, stage)).build();
 }
 
+/**
+ * An entry of a list whose label is in bold, in Markdown that claude draws as
+ * it is: `· **Trusted repo**: telecoder`. The review `/auto-mode-setup` ends on
+ * is a page of these. Anything less specific could be part of a command, where
+ * `**` is a glob, and a command is shown to the letter.
+ */
+const LABELLED_ENTRY = /^(· )\*\*([^*]+)\*\*(:.*)$/u;
+
+function appendLine(b: EntityText, line: string): void {
+  const entry = LABELLED_ENTRY.exec(line);
+  if (entry) b.add(entry[1]).bold(entry[2]).add(entry[3]);
+  else b.add(line);
+}
+
 function appendDialog(b: EntityText, modal: TuiModal): void {
-  const { parts } = modal;
+  const { parts, cutOff } = modal;
+  if (cutOff) {
+    b.italic(`↑ ${cutOff} more line${cutOff === 1 ? '' : 's'} above this didn't fit on Claude Code's screen, so I can't show them`)
+      .newline(2);
+  }
   // The line the rows answer — "Do you want to proceed?" — sits right above them.
   const question = parts.findIndex((p) => p.kind === 'options') - 1;
 
@@ -342,11 +361,12 @@ function appendDialog(b: EntityText, modal: TuiModal): void {
       ].forEach((row, n) => b.newline(n > 0 ? 1 : 0).add(row));
     } else {
       part.lines.forEach((line, n) => {
-        const heading = (i === 0 && n === 0)
+        const heading = (i === 0 && n === 0 && !cutOff)
+          || part.bold?.includes(n)
           || (i === question && n === part.lines.length - 1 && line.endsWith('?'));
         b.newline(n > 0 ? 1 : 0);
         if (heading) b.bold(line);
-        else b.add(line);
+        else appendLine(b, line);
         if (i === 0 && n === 0 && modal.tabs) appendTabs(b.newline(), modal.tabs);
       });
     }

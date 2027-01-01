@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import headless from '@xterm/headless';
-import { FILLED, MUTED, screenMarks } from '../../src/claude/screen-marks.js';
+import { BOLD, FILLED, MUTED, screenMarks } from '../../src/claude/screen-marks.js';
 import { parseModal } from '../../src/claude/tui-modal.js';
 
 const { Terminal } = headless;
@@ -27,9 +27,9 @@ describe('screenMarks', () => {
       await write(term, strip(sgr));
       const [row] = screenMarks(term).split('\n');
       expect(row).toHaveLength(60);
-      // ` Config ` with its padding, and nothing else on the row.
+      // ` Config ` with its padding, and nothing else on the row but the heading, in bold.
       expect(row.indexOf(FILLED)).toBe(screenText(term).indexOf(' Config'));
-      expect(row.replace(/ /g, '')).toBe(FILLED.repeat(8));
+      expect(row.replace(/ /g, '')).toBe(BOLD.repeat('Settings'.length) + FILLED.repeat(8));
     }
   });
 

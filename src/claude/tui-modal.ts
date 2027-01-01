@@ -39,7 +39,7 @@
  * did, with no tabs and a list assumed to be listening.
  */
 
-import { FILLED, MUTED } from './screen-marks.js';
+import { BOLD, FILLED, MUTED } from './screen-marks.js';
 
 /** One selectable row of a numbered dialog. */
 export interface ModalOption {
@@ -65,8 +65,11 @@ export interface ModalOption {
  * tells a command from the prose around it means nothing.
  */
 export type ModalPart =
-  /** Prose, with claude's wraps at the terminal edge undone — each line is a real break. */
-  | { kind: 'text'; lines: string[]; gapBefore: boolean }
+  /**
+   * Prose, with claude's wraps at the terminal edge undone — each line is a real
+   * break. `bold` is the indexes of the lines claude drew in bold, when it drew any.
+   */
+  | { kind: 'text'; lines: string[]; gapBefore: boolean; bold?: number[] }
   /**
    * Drawn content, exactly as drawn: the command in its `│` gutter, the diff
    * between an edit's dashed fences. Rewrapping either would change what it says.
@@ -84,6 +87,12 @@ export interface ModalKeyHint {
 }
 
 export interface TuiModal {
+  /**
+   * How many of the dialog's lines are missing above {@link body}, when it is
+   * too tall for the screen. Its heading is among them, so {@link title} is
+   * then only the first line that is left.
+   */
+  cutOff?: number;
   /** The dialog's heading, or the first body line when it has no heading. */
   title: string;
   /** Numbered rows, empty for a dialog that offers none. */
@@ -184,7 +193,17 @@ const MORE_ROWS = /^\s*([↑↓])\s+(\d+)\s+more\s*$/u;
  * the screen was never offered for approval, and its turn sat there until the
  * ceiling. Measured on Claude Code 2.1.332.
  */
-const SCROLLED_OFF = /^\s*[↑↓]\s+\d+\s+more\s+lines?\s*$/u;
+const SCROLLED_OFF = /^\s*[↑↓]\s+(\d+)\s+more\s+lines?\s*$/u;
+/**
+ * An entry of a list in a dialog's prose. The rest of an entry that wraps goes
+ * further left than its dot, which is how the two are told apart:
+ *
+ *         · Protected namespaces: nas, patchright, x11vnc (none
+ *       named prod/production)
+ *
+ * Measured on `/auto-mode-setup`'s review, Claude Code 2.1.358.
+ */
+const BULLET = /^\s*· /u;
 /**
  * A text field: a rounded box one row high, drawn the dialog's full width.
  *
@@ -268,6 +287,12 @@ const NUMBER_WIDTH = 3;
 /** How far up from the footer a dialog's body can reach. */
 const MAX_BODY_ROWS = 30;
 /**
+ * How much of a dialog that fills the screen is kept, in characters. All of
+ * its rows are the dialog's, so {@link MAX_BODY_ROWS} doesn't count for it, but
+ * the message it goes out in has to stay under Telegram's 4096.
+ */
+const MAX_BODY_CHARS = 3500;
+/**
  * How many lines of chrome may sit *below* the footer.
  *
  * The footer is not reliably the last thing on screen. Claude draws its status
@@ -294,10 +319,14 @@ const MAX_LABEL = 48;
  * the gaps are for showing the result, since they are how claude splits a
  * dialog into its title, command, reason and question. `styles` is each kept
  * row's marks, empty strings when the caller had none to give.
+ *
+ * A dialog that says it is too tall for the screen ({@link SCROLLED_OFF}) has
+ * every row of it, and is kept whole. Which rows those are is in the marks:
+ * the scrollback above has none. `dropped` is how many had to go even so.
  */
 function bodyLines(
   screenText: string, marks?: string,
-): { lines: string[]; gaps: boolean[]; styles: string[] } {
+): { lines: string[]; gaps: boolean[]; styles: string[]; dropped: number } {
   const lines: string[] = [];
   const gaps: boolean[] = [];
   const styles: string[] = [];
@@ -314,11 +343,16 @@ function bodyLines(
     styles.push(markRows?.[row] ?? '');
     gap = false;
   });
-  return {
-    lines: lines.slice(-MAX_BODY_ROWS),
-    gaps: gaps.slice(-MAX_BODY_ROWS),
-    styles: styles.slice(-MAX_BODY_ROWS),
-  };
+  let from = Math.max(0, lines.length - MAX_BODY_ROWS);
+  let dropped = 0;
+  const onScreen = styles.findIndex((style) => style !== '');
+  if (onScreen !== -1 && lines.slice(-1 - MAX_FOOTER_CHROME).some((line) => SCROLLED_OFF.test(line))) {
+    let chars = 0;
+    from = lines.length;
+    while (from > onScreen && chars + lines[from - 1].length < MAX_BODY_CHARS) chars += lines[--from].length + 1;
+    dropped = from - onScreen;
+  }
+  return { lines: lines.slice(from), gaps: gaps.slice(from), styles: styles.slice(from), dropped };
 }
 
 function collapse(text: string): string {
@@ -421,7 +455,7 @@ export function parseKeyHints(footer: string): ModalKeyHint[] {
  * draws no footer ({@link findTabbedEnd}).
  */
 export function parseModal(screenText: string, marks?: string): TuiModal | null {
-  const { lines, gaps, styles } = bodyLines(screenText, marks);
+  const { lines, gaps, styles, dropped } = bodyLines(screenText, marks);
   if (lines.length === 0) return null;
   // The terminal's width, near enough: the seam is drawn edge to edge.
   const width = Math.max(...lines.map((l) => l.length));
@@ -433,7 +467,10 @@ export function parseModal(screenText: string, marks?: string): TuiModal | null 
   // Body starts below the seam rule when there is one; a dialog that redrew
   // the whole screen has no seam, and everything we kept is its body.
   let seam = lastRuleBefore(lines, footerIndex);
-  let body: string[] = lines.slice(seam + 1, footerIndex);
+  // The note that the dialog has scrolled is about it, and not a line of it.
+  const scrolled = SCROLLED_OFF.exec(lines[footerIndex - 1] ?? '');
+  const bodyEnd = scrolled ? footerIndex - 1 : footerIndex;
+  let body: string[] = lines.slice(seam + 1, bodyEnd);
 
   // A rule can also sit *inside* a dialog. Auto mode draws one between its
   // numbered choices and a trailing "Chat about this", which left a body of a
@@ -454,7 +491,7 @@ export function parseModal(screenText: string, marks?: string): TuiModal | null 
   const numbers = body.map((line) => ROW_NUMBER.exec(line.replace(/^(\s*)❯/u, '$1 ').trimStart())?.[1]);
   if (seam > 0 && body.length > 0 && numbers.every((n) => n !== undefined)) {
     const outer = lastRuleBefore(lines, seam);
-    const extended = lines.slice(outer + 1, footerIndex);
+    const extended = lines.slice(outer + 1, bodyEnd);
     const before = `${Number(numbers[0]) - 1}.`;
     const continues = body.some((line) => CURSOR_ROW.test(line))
       ? lines.slice(outer + 1, seam).some((line) => line.trimStart().startsWith(`${before} `))
@@ -465,7 +502,7 @@ export function parseModal(screenText: string, marks?: string): TuiModal | null 
     }
   }
   if (body.length === 0) return null;
-  const bodyStyles = styles.slice(seam + 1, footerIndex);
+  const bodyStyles = styles.slice(seam + 1, bodyEnd);
 
   // Read the rows with only the live cursor's glyph on them.
   const cursors = readCursors(body, bodyStyles);
@@ -491,7 +528,9 @@ export function parseModal(screenText: string, marks?: string): TuiModal | null 
   const shown = strip && !headless
     ? [body[0].slice(0, indentOf(body[0])) + strip.title, ...body.slice(1)]
     : body;
-  const parts = readParts(shown, gaps.slice(seam + 1, footerIndex), list, width, bareFieldRow(body, rows, hints));
+  const parts = readParts(shown, gaps.slice(seam + 1, bodyEnd), bodyStyles, list, width, bareFieldRow(body, rows, hints));
+  // Under a seam the dialog is there from its first line.
+  const cutOff = scrolled ? Number(scrolled[1]) + (seam < 0 ? dropped : 0) : 0;
 
   return {
     title: strip && !headless ? clip(strip.title, 120) : title ? clip(title, 120) : clip(body[0], 120),
@@ -502,6 +541,7 @@ export function parseModal(screenText: string, marks?: string): TuiModal | null 
     ...(strip ? { tabs: strip.tabs } : {}),
     ...(cursors.resting && highlighted >= 0 ? { resting: true as const } : {}),
     ...(field ? { field } : {}),
+    ...(cutOff > 0 ? { cutOff } : {}),
     body: drawn.join('\n'),
     parts: headless ? withoutFirstLine(parts) : parts,
   };
@@ -512,7 +552,9 @@ function withoutFirstLine(parts: ModalPart[]): ModalPart[] {
   const [first, ...rest] = parts;
   if (first?.kind !== 'text') return parts;
   if (first.lines.length <= 1) return rest.map((part, i) => (i === 0 ? { ...part, gapBefore: false } : part));
-  return [{ ...first, lines: first.lines.slice(1) }, ...rest];
+  const { bold, ...part } = first;
+  const left = (bold ?? []).filter((n) => n > 0).map((n) => n - 1);
+  return [{ ...part, lines: first.lines.slice(1), ...(left.length > 0 ? { bold: left } : {}) }, ...rest];
 }
 
 /**
@@ -626,7 +668,8 @@ function lastRuleBefore(lines: string[], before: number): number {
  * title, the blurb or prose, and that really is the end of the list. Two
  * things are drawn in the rows' column without being rows, and are told
  * apart by what they say: the `↓ 92 more` of a list that scrolls, and the
- * headings of one in groups.
+ * headings of one in groups. An entry of a list in the prose above
+ * ({@link BULLET}) can be in that column too, and isn't a row either.
  *
  * One shape starts shallower and is a row all the same: a list that shows a
  * window of its rows marks the window's edge with a bare arrow where the
@@ -640,6 +683,7 @@ function rowRole(line: string, col: number, glyphCol: number): 'row' | 'edge' | 
   if (at < 0) return 'skip';
   if (MORE_ROWS.test(line)) return 'more';
   if (SCROLLED_OFF.test(line)) return 'end';
+  if (at === col && BULLET.test(line)) return 'end';
   if (at === col) return LIST_HEADING.test(line) ? 'skip' : 'row';
   if (at === glyphCol && /[↑↓]/u.test(line[at]!) && line.slice(at + 1).search(/\S/) === col - at - 1) {
     return 'edge';
@@ -861,9 +905,12 @@ function bareValue(row: string): string {
  * does any change between prose and drawn content — a Bash prompt's command
  * sits straight under its title, with nothing but its gutter to set it off.
  */
-function readParts(body: string[], gaps: boolean[], list: BodySpan | null, width: number, field = -1): ModalPart[] {
-  const parts: ModalPart[] = [];
-  let open: { kind: 'text' | 'verbatim'; lines: string[]; gapBefore: boolean } | null = null;
+function readParts(
+  body: string[], gaps: boolean[], styles: string[], list: BodySpan | null, width: number, field = -1,
+): ModalPart[] {
+  type Open = { kind: 'text' | 'verbatim'; lines: string[]; gapBefore: boolean; drawnBold: boolean[] };
+  const parts: (Open | Exclude<ModalPart, { kind: 'text' }>)[] = [];
+  let open: Open | null = null;
   let fenced = false;
 
   for (let i = 0; i < body.length; i++) {
@@ -897,10 +944,11 @@ function readParts(body: string[], gaps: boolean[], list: BodySpan | null, width
       // A blank row inside drawn content is part of the content.
       open.lines.push('');
     } else if (!open || open.kind !== kind || gaps[i]) {
-      open = { kind, lines: [], gapBefore: gaps[i] };
+      open = { kind, lines: [], gapBefore: gaps[i], drawnBold: [] };
       parts.push(open);
     }
     open.lines.push(gutter ? gutter[1].replace(/\s*│$/u, '') : line);
+    if (kind === 'text') open.drawnBold.push(drawnBold(line, styles[i] ?? ''));
   }
 
   // The dialog's own prose sits at one indent; what it quotes — a one-line
@@ -910,26 +958,43 @@ function readParts(body: string[], gaps: boolean[], list: BodySpan | null, width
   const base = Math.min(...parts.flatMap((p) => (p.kind === 'text' ? p.lines.map(indentOf) : [])));
 
   return parts.map((part) => {
-    if (part.kind === 'text') return { ...part, lines: unwrap(part.lines, width, base) };
-    if (part.kind === 'verbatim') return { ...part, lines: dedent(part.lines) };
-    return part;
+    if (part.kind === 'options') return part;
+    const { kind, gapBefore } = part;
+    if (kind === 'verbatim') return { kind, lines: dedent(part.lines), gapBefore };
+    return { kind, gapBefore, ...unwrap(part.lines, 'drawnBold' in part ? part.drawnBold : [], width, base) };
   });
+}
+
+/** True when every character of the row is in bold. */
+function drawnBold(line: string, style: string): boolean {
+  return style !== '' && [...line.matchAll(/\S/g)].every(({ index }) => style[index] === BOLD);
 }
 
 /**
  * Undo claude's wraps at the terminal edge. It breaks prose where the width
  * runs out, and a phone then wraps both halves again, stranding the odd word
  * on a line of its own. A row carries on into the next exactly when the next
- * one's first word would not have fitted on it.
+ * one's first word would not have fitted on it. That goes for prose at the
+ * dialog's own indent, and for an entry of a list ({@link BULLET}).
  */
-function unwrap(lines: string[], width: number, indent: number): string[] {
-  const out: string[] = [];
+function unwrap(
+  lines: string[], drawnBold: boolean[], width: number, indent: number,
+): { lines: string[]; bold?: number[] } {
+  const out: { text: string; bold: boolean }[] = [];
   lines.forEach((line, i) => {
-    const prose = i > 0 && indentOf(lines[i - 1]) === indent && indentOf(line) === indent;
-    if (prose && wrapsOnto(lines[i - 1], line, width)) out[out.length - 1] += ` ${line.trim()}`;
-    else out.push(line.trim());
+    const above = lines[i - 1];
+    const prose = above !== undefined && indentOf(line) === indent && indentOf(above) === indent;
+    const entry = above !== undefined && BULLET.test(above) && indentOf(line) < indentOf(above);
+    const last = out.at(-1);
+    if (last && (prose || entry) && wrapsOnto(above, line, width)) {
+      last.text += ` ${line.trim()}`;
+      last.bold &&= drawnBold[i] ?? false;
+    } else {
+      out.push({ text: line.trim(), bold: drawnBold[i] ?? false });
+    }
   });
-  return out;
+  const bold = out.flatMap((line, n) => (line.bold ? [n] : []));
+  return { lines: out.map((line) => line.text), ...(bold.length > 0 ? { bold } : {}) };
 }
 
 function indentOf(line: string): number {

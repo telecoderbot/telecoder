@@ -1,12 +1,13 @@
 /**
- * How the screen is drawn, for the two things Claude Code says in colour only.
+ * How the screen is drawn, for the things Claude Code says in colour and weight only.
  *
  * Which tab of a dialog is open: `/permissions` and `/config` print every
  * tab's name in one row and fill the open one's background. And which list
  * holds the cursor: `/memory` has two, each with a `❯` of its own, and
  * `/config` keeps its `❯` on screen while the keys go to the search box above
  * it. The glyph that isn't taking keys is drawn grey. As plain text, each of
- * those pairs reads the same.
+ * those pairs reads the same. Headings inside a dialog are in bold, and are
+ * lines like any other without it.
  *
  * So the screen gets a second reading, the same shape as its text: one mark
  * for every character, row for row, saying only what the dialog parser needs
@@ -24,6 +25,8 @@ type Cell = NonNullable<ReturnType<NonNullable<ReturnType<Terminal['buffer']['ac
 export const FILLED = '#';
 /** Drawn grey or dim: a cursor glyph whose list isn't taking keys. */
 export const MUTED = '.';
+/** Drawn in bold, and neither of the above: a heading. */
+export const BOLD = '*';
 /** Anything else. */
 export const PLAIN = ' ';
 
@@ -45,7 +48,7 @@ function markFor(cell: Cell): string {
   if (cell.isDim()) return MUTED;
   if (cell.isFgPalette() && greyInPalette(cell.getFgColor())) return MUTED;
   if (cell.isFgRGB() && greyRgb(cell.getFgColor())) return MUTED;
-  return PLAIN;
+  return cell.isBold() ? BOLD : PLAIN;
 }
 
 /**

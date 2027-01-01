@@ -8,6 +8,7 @@ import {
   type Asker, type ModalPty, type OpenDialog, type RelayHooks,
 } from '../../src/claude/modal-relay.js';
 import { memoryJournal } from '../../src/claude/journal.js';
+import { BOLD } from '../../src/claude/screen-marks.js';
 import { parseModal } from '../../src/claude/tui-modal.js';
 import { resolvePendingQuestion } from '../../src/claude/ask-user.js';
 import { _resetTypedAnswersForTests, pickTaker } from '../../src/claude/typed-answer.js';
@@ -805,6 +806,80 @@ describe('buildModalMessage', () => {
       expect(buildModalMessage(modal, '/tmp/x', 'mid-turn').text).not.toMatch(/[❯│╌─]/);
     }
     expect(styled(buildModalMessage(edit, '/tmp/x', 'mid-turn'))).toContainEqual(['pre', '1  hello\n2 -world\n2 +there']);
+  });
+
+  /**
+   * The end of `/auto-mode-setup`'s review, laid out as Claude Code 2.1.358
+   * draws it on a screen it is too tall for: no heading and no seam, headings
+   * in bold, labels in Markdown, and a wrapped entry going on left of its dot.
+   */
+  const review = (entries: number): { screen: string; marks: string } => {
+    const rows = [
+      ...Array.from({ length: entries }, (_, i) => `    · **Label ${i + 1}**: not found`),
+      `    · **Protected namespaces**: namespaces seen in usage — ${'alpha, '.repeat(7)}beta (none`,
+      '  named prod)',
+      '    · **Trusted repo**: example/app',
+      '',
+      '  Extra soft blocks',
+      '   none suggested',
+      '',
+      '  Notes',
+      '    · rm **/*.js is not in `allow`',
+      '',
+      '  ❯ Looks good — save it',
+      '    Discard and exit',
+      ' ↑ 22 more lines',
+      '  enter to confirm · esc to cancel',
+    ];
+    const bold = (row: string) => /^ {2}(Extra|Notes)/.test(row);
+    const marks = rows.map((row) => (bold(row) ? row.replace(/\S/g, BOLD) : '').padEnd(120));
+    // What is above the screen has no marks, and is not the dialog's.
+    return { screen: ['an old reply', ...rows].join('\n'), marks: ['', ...marks].join('\n') };
+  };
+
+  it('lays out a list of labelled entries, with the headings claude draws in bold', () => {
+    const { screen, marks } = review(1);
+    const message = buildModalMessage(parseModal(screen, marks)!, '/tmp/x', 'mid-turn');
+    expect(message.text).toContain([
+      "↑ 22 more lines above this didn't fit on Claude Code's screen, so I can't show them",
+      '',
+      '· Label 1: not found',
+      `· Protected namespaces: namespaces seen in usage — ${'alpha, '.repeat(7)}beta (none named prod)`,
+      '· Trusted repo: example/app',
+      '',
+      'Extra soft blocks',
+      'none suggested',
+      '',
+      'Notes',
+      // Not a label, so to the letter.
+      '· rm **/*.js is not in `allow`',
+      '',
+      '• Looks good — save it',
+      '• Discard and exit',
+      '',
+      'Tap your answer',
+    ].join('\n'));
+    expect(styled(message).filter(([type]) => type === 'bold').map(([, text]) => text)).toEqual([
+      'Claude Code needs an answer', 'x', 'Label 1', 'Protected namespaces', 'Trusted repo', 'Extra soft blocks', 'Notes',
+    ]);
+  });
+
+  it('shows every row of a dialog that fills the screen, and none from above it', () => {
+    const { screen, marks } = review(28);
+    const modal = parseModal(screen, marks)!;
+    const { text } = buildModalMessage(modal, '/tmp/x', 'mid-turn');
+    expect(modal.cutOff).toBe(22);
+    expect(text).toContain('· Label 1: not found\n· Label 2: not found');
+    expect(text).not.toContain('an old reply');
+  });
+
+  it('counts what it leaves out of a dialog too long for a message', () => {
+    const { screen, marks } = review(150);
+    const modal = parseModal(screen, marks)!;
+    const { text } = buildModalMessage(modal, '/tmp/x', 'mid-turn');
+    expect(text.length).toBeLessThan(4096);
+    const shown = text.match(/· Label \d+/g)!.length;
+    expect(modal.cutOff).toBe(22 + 150 - shown);
   });
 
   it('writes out in full each row its button clips, keyed by the same number', () => {

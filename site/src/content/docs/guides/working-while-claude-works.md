@@ -98,6 +98,9 @@ Code's own dialogs.
 Claude Code's own dialogs arrive as buttons too: a permission prompt, a menu like `/mcp`
 or `/config`, a question Claude asks, a plan to approve. Some also take a message.
 
+A dialog too tall for Claude Code's screen arrives without its top. The message then starts
+with how many lines are missing.
+
 When a dialog opens partway through a turn, what Claude has written so far is posted above
 it, and the rest of the reply arrives under it as a new message once you have answered.
 
