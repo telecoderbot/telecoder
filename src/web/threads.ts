@@ -17,6 +17,7 @@ import { sessionHistoryDataSchema, type SessionHistoryEntry } from '../claude/se
 import { sessionJsonlPath } from '../claude/session-jsonl.js';
 import type { ThreadQuestion } from '../claude/pty-watch.js';
 import { feedFileName, feedSchema, type FeedEntry } from '../telegram/chat-feed-file.js';
+import { shownNameFileName, shownNameSchema } from '../telegram/shown-name-file.js';
 import { threadActivityFileName, threadActivitySchema } from '../telegram/thread-activity-file.js';
 import { isOwnThread, ownThreadsFileName, ownThreadsSchema } from '../telegram/own-threads-file.js';
 import { readJsonFile } from '../utils/json-store.js';
@@ -115,6 +116,7 @@ interface BotFiles {
   feed: CachedFile<z.infer<typeof feedSchema>>;
   own: CachedFile<z.infer<typeof ownThreadsSchema>>;
   activity: CachedFile<z.infer<typeof threadActivitySchema>>;
+  name: CachedFile<z.infer<typeof shownNameSchema>>;
   threads: StoredThread[];
 }
 
@@ -141,11 +143,13 @@ export class ThreadStore {
           feed: new CachedFile(path.join(this.dir, feedFileName(id)), feedSchema),
           own: new CachedFile(path.join(this.dir, ownThreadsFileName(id)), ownThreadsSchema),
           activity: new CachedFile(path.join(this.dir, threadActivityFileName(id)), threadActivitySchema),
+          name: new CachedFile(path.join(this.dir, shownNameFileName(id)), shownNameSchema),
           threads: [],
         };
         this.bots.set(id, files);
       }
       const changed = [files.sessions.refresh(), files.titles.refresh(), files.deleted.refresh(), files.own.refresh(), files.activity.refresh()];
+      files.name.refresh();
       if (changed.includes(true)) files.threads = threadsOf(id, files);
     }
   }
@@ -164,12 +168,12 @@ export class ThreadStore {
     return (feed?.get()?.entries ?? []).filter((entry) => entry.sessionKey === sessionKey && entry.kind !== 'question');
   }
 
-  /** Every thread, with what the bots say each is doing. */
+  /** Every thread, with what the bots say each is doing. A bot goes by its name in Telegram, or else by the one in `botNames`. */
   list(statuses: Map<string, BotStatus>, botNames: Map<string, string>): Map<string, StoredThread> {
     const all = new Map<string, StoredThread>();
     for (const [botId, files] of this.bots) {
       const status = statuses.get(botId);
-      const bot = botNames.get(botId) ?? status?.username ?? `Bot ${botId}`;
+      const bot = files.name.get()?.name ?? botNames.get(botId) ?? status?.username ?? `Bot ${botId}`;
       for (const thread of files.threads) {
         const now = thread.info.deleted ? undefined : status?.threads.get(thread.info.key.slice(botId.length + 1));
         const info: ThreadInfo = { ...thread.info, bot, state: now?.state ?? 'idle' };

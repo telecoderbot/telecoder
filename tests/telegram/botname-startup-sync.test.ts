@@ -132,3 +132,29 @@ describe('syncBotNameOnStartup', () => {
     }
   });
 });
+
+describe('noteShownName', () => {
+  const shown = () => (JSON.parse(fs.readFileSync(path.join(tmpHome, '.telecoder', 'setmyname-lastsent-123456789.json'), 'utf-8')) as { name: string }).name;
+
+  it('keeps a name given in BotFather, and the old one can be set again', async () => {
+    const { noteShownName, pushBotName } = await freshModule();
+    const api = fakeApi('From BotFather');
+    await pushBotName(api, 'TeleCoder');
+    await noteShownName(api);
+    expect(shown()).toBe('From BotFather');
+
+    const { pushBotName: push } = await freshModule();
+    const later = fakeApi('From BotFather');
+    expect((await push(later, 'TeleCoder')).status).toBe('sent');
+  });
+
+  it('leaves a name that was set while Telegram was answering', async () => {
+    const { noteShownName, pushBotName } = await freshModule();
+    const api = fakeApi('');
+    await noteShownName({ getMyName: async () => {
+      await pushBotName(api, 'Brand new');
+      return { name: 'Old' };
+    } });
+    expect(shown()).toBe('Brand new');
+  });
+});

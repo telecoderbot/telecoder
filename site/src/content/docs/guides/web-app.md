@@ -109,6 +109,9 @@ open there.
 
 The project with the latest activity is on top. Claude stopping to ask you something counts too.
 
+Where several bots work in one project, a thread says which bot it's with, by the bot's name in
+Telegram. A name you change in BotFather shows within ten minutes.
+
 ## Threads and their status
 
 Next to the projects are the threads of the one you're in, each with how it's doing:

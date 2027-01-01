@@ -14,6 +14,8 @@ import * as path from 'path';
 import { z } from 'zod';
 import { GrammyError } from 'grammy';
 import { ensureStateDir, getStateDir, readJsonFile, writeJsonFile } from '../utils/json-store.js';
+import { sanitizeError } from '../utils/sanitize.js';
+import { shownNameFileName, shownNameSchema } from './shown-name-file.js';
 
 const SETTINGS_DIR = getStateDir();
 
@@ -30,10 +32,9 @@ const MIN_NAME_UPDATE_INTERVAL_MS = 60_000; // 1 minute soft cooldown
 // setmyname-lastsent.json are deliberately not read: their entries can't be
 // trusted, and starting without them costs at most one extra call per bot.
 const COOLDOWN_FILE = path.join(SETTINGS_DIR, `setmyname-cooldown-${BOT_ID}.json`);
-const LAST_SENT_FILE = path.join(SETTINGS_DIR, `setmyname-lastsent-${BOT_ID}.json`);
+const LAST_SENT_FILE = path.join(SETTINGS_DIR, shownNameFileName(BOT_ID));
 
 const cooldownSchema = z.object({ blockedUntil: z.number() });
-const lastSentSchema = z.object({ name: z.string() });
 
 // Persistent 429 cooldown. Telegram's setMyName limit is much stricter than our
 // soft local interval, and the local state is reset on every restart — so we
@@ -70,7 +71,7 @@ export function formatCooldownLeft(blockedUntilMs: number): string {
 // first name push after a restart always hits Telegram even when the name is
 // unchanged. Persisting it lets the `no_change` short-circuit survive restarts.
 function getPersistedLastSentName(): string | null {
-  return readJsonFile(LAST_SENT_FILE, lastSentSchema, 'BotName')?.name ?? null;
+  return readJsonFile(LAST_SENT_FILE, shownNameSchema, 'BotName')?.name ?? null;
 }
 
 function setPersistedLastSentName(name: string): void {
@@ -333,4 +334,33 @@ export async function syncBotNameOnStartup(api: {
     return { status: 'newly_blocked', blockedUntilMs: result.blockedUntilMs };
   }
   return { status: 'sent' };
+}
+
+// ---------------------------------------------------------------------------
+// The name Telegram shows
+// ---------------------------------------------------------------------------
+
+const LOOK_AGAIN_MS = 10 * 60_000;
+
+/**
+ * Keep on disk what Telegram calls the bot, also when that was changed in
+ * BotFather, which tells the bot nothing. The web app shows the bot by it.
+ */
+export async function noteShownName(api: { getMyName(): Promise<{ name: string }> }): Promise<void> {
+  const before = getPersistedLastSentName();
+  const { name } = await api.getMyName();
+  // Renamed while Telegram was answering: that one is newer.
+  if (name === before || getPersistedLastSentName() !== before) return;
+  setPersistedLastSentName(name);
+  const state = nameRateStates.get(api);
+  if (state) state.lastSentName = name;
+}
+
+/** {@link noteShownName} now and every so often. Call once, after the startup sync. */
+export function followShownName(api: { getMyName(): Promise<{ name: string }> }): void {
+  const look = () => noteShownName(api).catch((err: unknown) => {
+    console.debug('[BotName] Could not ask Telegram for the name:', sanitizeError(err));
+  });
+  void look();
+  setInterval(look, LOOK_AGAIN_MS).unref();
 }

@@ -160,6 +160,15 @@ describe('the web server', () => {
     app.close();
   });
 
+  it('calls a bot what Telegram calls it', async () => {
+    const app = await listen('client-one');
+    await app.next('threads');
+    fs.writeFileSync(path.join(fixture.dir, `setmyname-lastsent-${BOT}.json`), JSON.stringify({ name: 'Chef' }));
+    const { changed } = await app.next('threads', (data: ThreadsMessage) => data.changed !== undefined) as ThreadsMessage;
+    expect(new Set(changed!.map((thread) => thread.bot))).toEqual(new Set(['Chef']));
+    app.close();
+  });
+
   it('goes by the last message in a thread, when that is after the start of its turn', async () => {
     const app = await listen('client-one');
     const { all } = await app.next('threads') as ThreadsMessage;
