@@ -183,6 +183,19 @@ describe('the web server', () => {
     app.close();
   });
 
+  it('has the picture of a bot for its project, and hears of a new one', async () => {
+    homes.set(BOT, PROJECT);
+    const file = path.join(fixture.dir, `bot-photo-${BOT}.json`);
+    fs.writeFileSync(file, JSON.stringify({ id: 'one', jpeg: 'AAAA' }));
+    const app = await listen('client-one');
+    expect(await app.next('icons')).toEqual({ [PROJECT]: 'data:image/jpeg;base64,AAAA' });
+    fs.writeFileSync(file, JSON.stringify({ id: 'two', jpeg: 'BBBBBBBB' }));
+    expect(await app.next('icons', (icons) => icons[PROJECT] !== 'data:image/jpeg;base64,AAAA')).toEqual({ [PROJECT]: 'data:image/jpeg;base64,BBBBBBBB' });
+    fs.writeFileSync(file, JSON.stringify({ id: 'three', jpeg: '");color:red' }));
+    expect(await app.next('icons')).toEqual({});
+    app.close();
+  });
+
   it('goes by the last message in a thread, when that is after the start of its turn', async () => {
     const app = await listen('client-one');
     const { all } = await app.next('threads') as ThreadsMessage;

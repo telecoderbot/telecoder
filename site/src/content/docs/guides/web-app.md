@@ -100,7 +100,8 @@ find it see the sign-in page.
 Down the left side are your projects, each with an icon and its name. A project is a
 directory, so two checkouts of the same repository are two projects, and the name then says
 which is which (`old/shop`, `dev/shop`). A project with [a bot of its own](multiple-bots.md) goes by
-that bot's name in Telegram instead. Going to a project opens the thread you last had
+that bot's name in Telegram instead, with its profile picture as the icon. A new picture shows
+within ten minutes. Going to a project opens the thread you last had
 open there.
 
 - A number on a project says how many of its threads want something from you. It's filled in

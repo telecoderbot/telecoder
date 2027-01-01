@@ -16,6 +16,7 @@ import { z } from 'zod';
 import { sessionHistoryDataSchema, type SessionHistoryEntry } from '../claude/session-history.js';
 import { sessionJsonlPath } from '../claude/session-jsonl.js';
 import type { ThreadQuestion } from '../claude/pty-watch.js';
+import { botPhotoFileName, botPhotoSchema } from '../telegram/bot-photo-file.js';
 import { feedFileName, feedSchema, type FeedEntry } from '../telegram/chat-feed-file.js';
 import { shownNameFileName, shownNameSchema } from '../telegram/shown-name-file.js';
 import { threadActivityFileName, threadActivitySchema } from '../telegram/thread-activity-file.js';
@@ -117,6 +118,7 @@ interface BotFiles {
   own: CachedFile<z.infer<typeof ownThreadsSchema>>;
   activity: CachedFile<z.infer<typeof threadActivitySchema>>;
   name: CachedFile<z.infer<typeof shownNameSchema>>;
+  photo: CachedFile<z.infer<typeof botPhotoSchema>>;
   threads: StoredThread[];
 }
 
@@ -144,12 +146,14 @@ export class ThreadStore {
           own: new CachedFile(path.join(this.dir, ownThreadsFileName(id)), ownThreadsSchema),
           activity: new CachedFile(path.join(this.dir, threadActivityFileName(id)), threadActivitySchema),
           name: new CachedFile(path.join(this.dir, shownNameFileName(id)), shownNameSchema),
+          photo: new CachedFile(path.join(this.dir, botPhotoFileName(id)), botPhotoSchema),
           threads: [],
         };
         this.bots.set(id, files);
       }
       const changed = [files.sessions.refresh(), files.titles.refresh(), files.deleted.refresh(), files.own.refresh(), files.activity.refresh()];
       files.name.refresh();
+      files.photo.refresh();
       if (changed.includes(true)) files.threads = threadsOf(id, files);
     }
   }
@@ -168,23 +172,27 @@ export class ThreadStore {
     return (feed?.get()?.entries ?? []).filter((entry) => entry.sessionKey === sessionKey && entry.kind !== 'question');
   }
 
+  /** The pictures of the bots that are for a project, by its directory. */
+  icons(botHomes: Map<string, string>): Record<string, string> {
+    return Object.fromEntries([...botsOfProjects(botHomes)].flatMap(([home, botId]) => {
+      const photo = this.bots.get(botId)?.photo.get();
+      return photo ? [[home, `data:image/jpeg;base64,${photo.jpeg}`]] : [];
+    }));
+  }
+
   /** Every thread, with what the bots say each is doing. A bot goes by its name in Telegram, or else by the one in `botNames`. */
   list(statuses: Map<string, BotStatus>, botNames: Map<string, string>, botHomes = new Map<string, string>()): Map<string, StoredThread> {
     const all = new Map<string, StoredThread>();
     const nameOf = (botId: string) => this.bots.get(botId)?.name.get()?.name ?? botNames.get(botId) ?? statuses.get(botId)?.username;
-    const homes = [...botHomes.values()];
-    /** By directory. Of two bots for one project, neither is what it's called. */
-    const projectBots = new Map([...botHomes].flatMap(([botId, home]) => {
-      const name = homes.filter((other) => other === home).length === 1 && nameOf(botId);
-      return name ? [[home, name]] : [];
-    }));
+    const projectBots = botsOfProjects(botHomes);
     for (const [botId, files] of this.bots) {
       const status = statuses.get(botId);
       const bot = nameOf(botId) ?? `Bot ${botId}`;
       for (const thread of files.threads) {
         const now = thread.info.deleted ? undefined : status?.threads.get(thread.info.key.slice(botId.length + 1));
         const info: ThreadInfo = { ...thread.info, bot, state: now?.state ?? 'idle' };
-        const projectBot = projectBots.get(info.projectPath);
+        const itsBot = projectBots.get(info.projectPath);
+        const projectBot = itsBot && nameOf(itsBot);
         if (projectBot) info.projectBot = projectBot;
         if (now?.detail) info.detail = now.detail;
         if (now?.since) info.since = now.since;
@@ -199,6 +207,12 @@ export class ThreadStore {
     }
     return all;
   }
+}
+
+/** By directory, the bot that is for the project there. Of two for the same one, neither is. */
+function botsOfProjects(botHomes: Map<string, string>): Map<string, string> {
+  const homes = [...botHomes.values()];
+  return new Map([...botHomes].flatMap(([botId, home]) => (homes.filter((other) => other === home).length === 1 ? [[home, botId]] : [])));
 }
 
 function threadsOf(botId: string, files: BotFiles): StoredThread[] {

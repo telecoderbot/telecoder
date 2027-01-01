@@ -35,6 +35,7 @@ import { startPendingBranchWatcher } from './bot/handlers/branch.handler.js';
 import { initPrefsSync } from './providers/prefs-sync.js';
 import { initRestartWhenIdle } from './restart-when-idle.js';
 import { stripParentClaudeSession } from './utils/claude-env.js';
+import { followBotPhoto } from './telegram/bot-photo.js';
 import { followShownName, syncBotNameOnStartup } from './telegram/botname-settings.js';
 import { autoResumeAfterReload } from './startup/auto-resume.js';
 import { autoContinueOnStartup } from './startup/auto-continue.js';
@@ -348,6 +349,7 @@ async function main() {
     console.debug('[BotName] Startup sync failed:', err instanceof Error ? err.message : err);
   }
   followShownName(bot.api);
+  followBotPhoto(bot.api);
 
   // Re-arm persisted scheduled tasks (/loop). Runs after session
   // restore so the first scheduled fire can resolve the live session

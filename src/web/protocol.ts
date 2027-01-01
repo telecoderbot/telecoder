@@ -160,6 +160,9 @@ export interface BotsMessage {
   silent: string[];
 }
 
+/** By a project's directory: the picture of the bot that is for it, as a data URL. All of them each time. */
+export type IconsMessage = Record<string, string>;
+
 export interface OpenRequest {
   key: string;
   /** The stream to send what follows to. Without it, only an answer is wanted. */

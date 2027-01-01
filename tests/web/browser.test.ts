@@ -43,6 +43,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
   const sent: WebMessage[] = [];
   const status: ThreadStatus[] = [];
   const taps: WebTap[] = [];
+  const homes = new Map<string, string>();
 
   beforeAll(async () => {
     fixture = makeFixture([...threads, lost]);
@@ -56,7 +57,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     });
     await startWatchServer('kitchen_bot', path.join(fixture.dir, 'watch'));
     startWeb = async (build, port = 0) => {
-      web = createWebServer({ appDir, token: TOKEN, build, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch') });
+      web = createWebServer({ appDir, token: TOKEN, build, botHomes: () => homes, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch') });
       await new Promise<void>((resolve) => web.server.listen(port, '127.0.0.1', resolve));
     };
     await startWeb('build-1');
@@ -111,6 +112,21 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     expect(working).toBe(done);
     status.length = 0;
     await page.until('!document.querySelector(".row.working")');
+  });
+
+  it('shows a bot\'s picture as the icon of its project, and its letters without one', async () => {
+    const file = path.join(fixture.dir, `bot-photo-${BOT}.json`);
+    const icon = '(() => { const i = document.querySelector(\'.tile[data-path="/work/sjs-ops"] .icon\'); return [i.textContent, getComputedStyle(i).backgroundImage]; })()';
+    const before = await page.evaluate(icon);
+    homes.set(BOT, '/work/sjs-ops');
+    fs.writeFileSync(file, JSON.stringify({ id: 'one', jpeg: '/9j/4AAQ' }));
+    await page.until('document.querySelector(".icon.picture")');
+    expect(await page.evaluate(icon)).toEqual(['', 'url("data:image/jpeg;base64,/9j/4AAQ")']);
+    fs.rmSync(file);
+    await page.until('!document.querySelector(".icon.picture")');
+    homes.clear();
+    await page.until('document.querySelector(\'.tile[data-path="/work/sjs-ops"] .label\').textContent === "sjs-ops"');
+    expect(await page.evaluate(icon)).toEqual(before);
   });
 
   it('goes through projects, and back to the thread you had open in each', async () => {

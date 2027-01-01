@@ -219,7 +219,7 @@ function renderAround(): void {
   questions.show(thread);
   renderStatus();
   projects = projectsOf(list.listed());
-  rail.render(projects, list.project);
+  rail.render(projects, list.project, store.icons);
   const project = projects.find((other) => other.path === list.project);
   setText(byId('project'), project?.name ?? 'All projects');
   setText(byId('project-path'), project?.path ?? '');

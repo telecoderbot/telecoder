@@ -8,6 +8,7 @@ interface Tile {
   icon: HTMLElement;
   name: HTMLElement;
   badge: HTMLElement;
+  picture?: string;
 }
 
 export class ProjectRail {
@@ -23,7 +24,8 @@ export class ProjectRail {
     });
   }
 
-  render(projects: Project[], chosen: string | undefined): void {
+  /** `pictures` has the icons that aren't letters, by directory. */
+  render(projects: Project[], chosen: string | undefined, pictures: Record<string, string>): void {
     const all: Project = {
       path: '', name: 'All', short: '∗', hue: 0,
       needsYou: projects.reduce((sum, project) => sum + project.needsYou, 0),
@@ -31,7 +33,7 @@ export class ProjectRail {
       working: projects.some((project) => project.working),
       active: 0,
     };
-    const elements = [all, ...projects].map((project) => this.tile(project, project.path === (chosen ?? '')));
+    const elements = [all, ...projects].map((project) => this.tile(project, project.path === (chosen ?? ''), pictures[project.path]));
     const same = elements.length === this.host.childNodes.length && elements.every((element, i) => element === this.host.childNodes[i]);
     if (!same) this.host.replaceChildren(...elements);
     for (const path of this.tiles.keys()) if (path && !projects.some((project) => project.path === path)) this.tiles.delete(path);
@@ -41,7 +43,7 @@ export class ProjectRail {
     this.host.querySelector('.chosen')?.scrollIntoView({ block: 'nearest' });
   }
 
-  private tile(project: Project, chosen: boolean): HTMLElement {
+  private tile(project: Project, chosen: boolean, picture: string | undefined): HTMLElement {
     let tile = this.tiles.get(project.path);
     if (!tile) {
       const [icon, name, badge] = [el('span', 'icon'), el('span', 'label'), el('span', 'badge')];
@@ -50,7 +52,12 @@ export class ProjectRail {
       tile.element.setAttribute('role', 'tab');
       this.tiles.set(project.path, tile);
     }
-    setText(tile.icon, project.short);
+    setText(tile.icon, picture ? '' : project.short);
+    if (tile.picture !== picture) {
+      tile.picture = picture;
+      tile.icon.style.backgroundImage = picture ? `url("${picture}")` : '';
+      tile.icon.classList.toggle('picture', Boolean(picture));
+    }
     // A new project can take the colour of one that comes after it.
     if (tile.icon.style.getPropertyValue('--hue') !== String(project.hue)) tile.icon.style.setProperty('--hue', String(project.hue));
     setText(tile.name, project.name);

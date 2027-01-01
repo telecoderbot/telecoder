@@ -7,7 +7,7 @@
  */
 
 import type {
-  BotsMessage, CommandsAnswer, CommandsRequest, DevicesAnswer, HandledMessage, HelloMessage, ItemsMessage, LoginHeader, OlderRequest, OpenRequest, SendAnswer, SendRequest, ShortcutsMessage, StartAnswer, TapAnswer,
+  BotsMessage, CommandsAnswer, CommandsRequest, DevicesAnswer, HandledMessage, HelloMessage, IconsMessage, ItemsMessage, LoginHeader, OlderRequest, OpenRequest, SendAnswer, SendRequest, ShortcutsMessage, StartAnswer, TapAnswer,
   TapRequest, TelegramAnswer, TelegramRequest, ThreadInfo, ThreadsMessage,
 } from '../protocol.js';
 import { Pending } from './pending.js';
@@ -96,6 +96,8 @@ function openDatabase(): Promise<IDBDatabase> {
 
 export class Store {
   threads = new Map<string, ThreadInfo>();
+  /** The projects' pictures, by directory. */
+  icons: IconsMessage = {};
   readonly pending = new Pending((key) => this.tell.pending(key));
   private readonly conversations = new Map<string, Conversation>();
   /** The thread's lastActivity when its conversation was last brought up to date. */
@@ -125,6 +127,7 @@ export class Store {
       this.database = await openDatabase();
       const reading = this.database.transaction(['conversations', 'lists']);
       const list = await asPromise(reading.objectStore('lists').get('threads')) as ThreadInfo[] | undefined;
+      const icons = await asPromise(reading.objectStore('lists').get('icons')) as IconsMessage | undefined;
       const kept = reading.objectStore('conversations');
       const [keys, values] = await Promise.all([asPromise(kept.getAllKeys()), asPromise(kept.getAll() as IDBRequest<Saved[]>)]);
       keys.forEach((key, i) => {
@@ -132,6 +135,7 @@ export class Store {
         this.fetchedAt.set(String(key), values[i]!.lastActivity);
       });
       if (this.threads.size === 0 && list) {
+        this.icons = icons ?? {};
         // Nobody knows any more what they were doing.
         this.threads = new Map(list.map((thread) => [thread.key, { ...thread, state: 'idle', detail: undefined, questions: undefined, details: undefined }]));
         this.tell.threads();
@@ -182,6 +186,11 @@ export class Store {
       this.build = build ?? '';
     });
     listen<ThreadsMessage>('threads', (message) => this.takeThreads(message));
+    // The threads come right behind them, or are there.
+    listen<IconsMessage>('icons', (icons) => {
+      this.icons = icons;
+      if (this.threads.size > 0) this.tell.threads();
+    });
     listen<ItemsMessage>('items', (message) => this.takeItems(message));
     listen<HandledMessage>('handled', ({ id }) => this.pending.handled(id));
     listen<ShortcutsMessage>('shortcuts', this.tell.shortcuts);
@@ -433,6 +442,7 @@ export class Store {
       }
       this.toSave.clear();
       writing.objectStore('lists').put([...this.threads.values()], 'threads');
+      writing.objectStore('lists').put(this.icons, 'icons');
     } catch (err) {
       console.warn('Could not keep the threads for the next visit:', err);
     }

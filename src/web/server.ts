@@ -41,7 +41,7 @@ import { Attempts, whereFrom } from './attempts.js';
 import { Login, MAX_DEVICE_NAME, MAX_PASSWORD, MIN_PASSWORD } from './login.js';
 import type { PublicAddress } from './public-address.js';
 import type {
-  BotsMessage, CommandsAnswer, DevicesAnswer, HandledMessage, HelloMessage, ItemsMessage, LoginHeader, NewLoginAnswer, SendAnswer, StartAnswer, TapAnswer,
+  BotsMessage, CommandsAnswer, DevicesAnswer, HandledMessage, HelloMessage, IconsMessage, ItemsMessage, LoginHeader, NewLoginAnswer, SendAnswer, StartAnswer, TapAnswer,
   TelegramAnswer, ThreadInfo, ThreadsMessage,
 } from './protocol.js';
 import { BotAwayError, commandsOfBot, MessageRefusedError, putInTelegram, sendToBot, startInBot, tapInBot } from './send.js';
@@ -73,7 +73,7 @@ const MAX_BACKLOG_BYTES = 32 * 1024 * 1024;
 
 const HEADERS = {
   'Content-Security-Policy': [
-    "default-src 'none'", "script-src 'self'", "style-src 'self'", "connect-src 'self'", "img-src 'self'",
+    "default-src 'none'", "script-src 'self'", "style-src 'self'", "connect-src 'self'", "img-src 'self' data:",
     "manifest-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
   ].join('; '),
   'X-Content-Type-Options': 'nosniff',
@@ -229,6 +229,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
   let told = new Map<string, string>();
   let toldShortcuts = '';
   let toldBots = '';
+  let toldIcons = '{}';
   let timers: NodeJS.Timeout[] = [];
 
   const status = new BotStatusReader(options.watchDir ?? getWatchDir(), () => update(), options.settleMs);
@@ -249,6 +250,8 @@ export function createWebServer(options: WebServerOptions): WebServer {
 
   const botsMessage = (): BotsMessage => ({ silent: status.silentBots() });
 
+  const icons = (): IconsMessage => store.icons(options.botHomes?.() ?? new Map());
+
   /** Look at everything again and tell the apps what is different. */
   function update(): void {
     store.refresh();
@@ -264,6 +267,11 @@ export function createWebServer(options: WebServerOptions): WebServer {
     if (bots !== toldBots) {
       toldBots = bots;
       broadcast('bots', botsMessage());
+    }
+    const nowIcons = JSON.stringify(icons());
+    if (nowIcons !== toldIcons) {
+      toldIcons = nowIcons;
+      broadcast('icons', icons());
     }
     const shortcuts = readShortcuts(stateDir);
     if (JSON.stringify(shortcuts) !== toldShortcuts) {
@@ -407,6 +415,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
     });
     setLooking(true);
     send(client, 'hello', { build: options.build } satisfies HelloMessage);
+    send(client, 'icons', icons());
     send(client, 'threads', { all: [...threads.values()].map((thread) => thread.info) } satisfies ThreadsMessage);
     send(client, 'shortcuts', readShortcuts(stateDir));
     send(client, 'bots', botsMessage());

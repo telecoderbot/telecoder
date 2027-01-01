@@ -87,6 +87,8 @@ a { color: var(--teal); }
   font-weight: 650;
 }
 
+/* The line is for a picture as dark, or as light, as what is behind it. */
+.icon.picture { background-size: cover; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 18%, transparent); }
 .tile.all .icon { background: var(--raised); color: var(--text); font-size: 20px; }
 .tile.working .icon { outline: 2px solid var(--teal); outline-offset: 2px; }
 .label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: 11px; line-height: 1.25; color: var(--soft); }
