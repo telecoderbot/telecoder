@@ -553,6 +553,35 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     expect(await page.evaluate('document.getElementById("search").value')).toBe('');
   });
 
+  it('says that a conversation is gone, above what the bot said since', async () => {
+    const open = await title();
+    const cleared = { id: 91, title: 'Cleared out', project: '/old/mealplan', records: [] };
+    fixture.write([...threads, lost, cleared]);
+    const feed = path.join(fixture.dir, `chat-feed-${BOT}.json`);
+    const before = fs.existsSync(feed) ? fs.readFileSync(feed, 'utf8') : undefined;
+    const said = { id: 3_900_000_001, chatId: 5, sessionKey: `5:${cleared.id}`, at: Date.now(), kind: 'said', text: 'Kitchen restarted', rows: [] };
+    fs.writeFileSync(feed, JSON.stringify({ entries: [said] }));
+    await page.press('k', ['ctrl']);
+    await page.type('cleared out');
+    await page.until('document.querySelectorAll(".row").length === 1');
+    await page.press('Enter');
+    await page.until('document.querySelector(".scroller:not(.away) .item")?.textContent === "Kitchen restarted"');
+    const shown = () => page.evaluate<string>('document.querySelector(".scroller:not(.away)").textContent');
+    expect(await shown()).toMatch(/^This conversation is no longer on the server[^]*Kitchen restarted\s*$/);
+    // It stays when the bot says more.
+    fs.writeFileSync(feed, JSON.stringify({ entries: [said, { ...said, id: said.id + 1, text: 'And again' }] }));
+    await page.until('document.querySelectorAll(".scroller:not(.away) .item").length === 2');
+    expect(await shown()).toMatch(/^This conversation is no longer on the server[^]*And again\s*$/);
+    if (before === undefined) fs.rmSync(feed);
+    else fs.writeFileSync(feed, before);
+    fixture.write([...threads, lost]);
+    await page.press('k', ['ctrl']);
+    await page.type(open);
+    await page.until('document.querySelectorAll(".row").length === 1');
+    await page.press('Enter');
+    expect(await title()).toBe(open);
+  });
+
   it('runs a command from the palette, and closes it with Escape', async () => {
     await page.press('P', ['ctrl', 'shift']);
     await page.type('list 3');

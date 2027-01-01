@@ -358,15 +358,19 @@ export function createWebServer(options: WebServerOptions): WebServer {
     await transcript?.refresh();
     const feed = feedOf(key, transcript);
     const id = conversation?.id ?? '';
-    const usage = () => (transcript?.usage ? { usage: transcript.usage } : {});
+    const about = () => ({
+      ...(transcript?.usage ? { usage: transcript.usage } : {}),
+      // What was read before the log went is still here. And while the first turn runs, it just isn't there yet.
+      ...(transcript?.missing && transcript.length === 0 && !['waiting', 'working'].includes(threads.get(key)?.info.state ?? '') ? { missing: true as const } : {}),
+    });
     const end = (): ItemsMessage => {
       const from = Math.max(0, feed.length - TAIL_ITEMS);
-      return { key, conversation: id, from, items: feed.items(from), ...usage(), reset: true, ...(transcript?.missing ? { missing: true as const } : {}) };
+      return { key, conversation: id, from, items: feed.items(from), ...about(), reset: true };
     };
     // From here on nothing is awaited, so no item falls between the answer and what follows it.
     if (client && following && client.following === following && clients.get(client.id) === client) {
       const tell = (from: number) => send(client, 'items', feed.length - from > MAX_CHANGED_ITEMS
-        ? end() : { key, conversation: id, from, items: feed.items(from), ...usage() } satisfies ItemsMessage);
+        ? end() : { key, conversation: id, from, items: feed.items(from), ...about() } satisfies ItemsMessage);
       let toldUsage = transcript?.usage;
       if (transcript) {
         following.stop = transcript.onChange((changed) => {
@@ -388,7 +392,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
     if (has.conversation === id && has.last !== undefined && has.lastId && feed.idAt(has.last) === has.lastId) {
       // What the bot said can have changed since, unlike what is in the log.
       const from = Math.min(has.last, feed.firstSaid(Math.max(0, feed.length - TAIL_ITEMS)) ?? Infinity);
-      return { key, conversation: id, from, items: feed.items(from), ...usage() };
+      return { key, conversation: id, from, items: feed.items(from), ...about() };
     }
     return end();
   }

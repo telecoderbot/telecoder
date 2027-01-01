@@ -126,7 +126,7 @@ export interface ItemsMessage {
   usage?: Usage;
   /** Nothing the app had can be kept: `from` is where its copy now begins. */
   reset?: true;
-  /** There is no log of the conversation on disk. */
+  /** The log of the conversation is gone from disk: all there is, is what the bot said itself. */
   missing?: true;
 }
 

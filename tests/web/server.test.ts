@@ -268,6 +268,28 @@ describe('the web server', () => {
     app.close();
   });
 
+  it('says that a conversation is gone once its log is, and no longer that it asked something', async () => {
+    const said = { id: 3_000_000_001, chatId: 5, sessionKey: '5:2', at: Date.now(), kind: 'said', text: 'Kitchen restarted', entities: [], rows: [] };
+    fs.writeFileSync(path.join(fixture.dir, `chat-feed-${BOT}.json`), JSON.stringify({ entries: [said] }));
+    let now: ThreadStatus[] = [{ key: '5:2', state: 'asks' }];
+    setStatusSource({ botId: BOT, read: () => ({ threads: now, unjudged: 0 }), judge: async () => true });
+    await startWatchServer('kitchen_bot', path.join(fixture.dir, 'watch'));
+    const app = await listen('client-one');
+    const becomes = (state: string) => app.next('threads', (data: ThreadsMessage) => !!data.changed?.some((thread) => thread.key === key(2) && thread.state === state));
+    await becomes('asks');
+    expect((await post<ItemsMessage>('/api/open', { key: key(2) })).missing).toBeUndefined();
+    fs.rmSync(fixture.file(2));
+    await becomes('idle');
+    // A new server, as this one has the conversation in memory.
+    await web.close();
+    web = createWebServer({ appDir: path.join(fixture.dir, 'app'), token: TOKEN, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch'), build: 'build-1' });
+    await new Promise<void>((resolve) => web.server.listen(socketPath, resolve));
+    const gone = await post<ItemsMessage>('/api/open', { key: key(2) });
+    expect(gone.missing).toBe(true);
+    expect(gone.items.map((item) => item.html)).toEqual([expect.stringContaining('Kitchen restarted')]);
+    app.close();
+  });
+
   it('hands what you type to the bot, and says when that is done with it', async () => {
     const send = (body: object) => request('/api/send', { method: 'POST', body });
     const message = { id: 'message-1', key: key(2), text: 'hello\nthere', client: 'client-one' };

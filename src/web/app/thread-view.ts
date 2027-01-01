@@ -193,10 +193,11 @@ export class ThreadView {
     const first = Math.max(conversation.from, conversation.from + conversation.items.length - FIRST_ITEMS);
     const pane: Pane = { key, conversation, scroller, content, tail, first, scrollTop: 0, atEnd: true, unseen: false };
     content.append(...this.elements(conversation, first));
-    if (conversation.items.length === 0) {
-      content.append(el('p', 'empty', conversation.missing
-        ? 'This conversation is no longer on the server: Claude Code clears out logs it hasn\'t used for a while.'
-        : 'Nothing has been said here yet.'));
+    if (conversation.missing) {
+      // Above what the bot said itself, which would otherwise look like all there ever was.
+      scroller.prepend(el('p', 'empty', 'This conversation is no longer on the server: Claude Code clears out logs it hasn\'t used for a while.'));
+    } else if (conversation.items.length === 0) {
+      content.append(el('p', 'empty', 'Nothing has been said here yet.'));
     }
     scroller.addEventListener('scroll', () => {
       if (this.current !== pane) return;
@@ -252,7 +253,7 @@ export class ThreadView {
   private patch(pane: Pane, conversation: Conversation): boolean {
     const old = pane.conversation;
     if (old === conversation) return true;
-    if (old.id !== conversation.id || conversation.from > pane.first || old.items.length === 0) return false;
+    if (old.id !== conversation.id || conversation.from > pane.first || old.items.length === 0 || old.missing !== conversation.missing) return false;
     const end = conversation.from + conversation.items.length;
     let from = pane.first;
     while (from < end && same(old.items[from - old.from], conversation.items[from - conversation.from])) from++;

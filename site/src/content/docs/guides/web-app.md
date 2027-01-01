@@ -135,6 +135,10 @@ conversation, as in [`/threads`](threads-and-branches.md), so it can be wrong. W
 is open, each bot has Haiku read the threads that changed, which takes a little of your Claude
 usage. A bot's 40 most recently used threads get a verdict.
 
+Claude Code deletes the log of a conversation that hasn't been used for 30 days, unless you set
+[`cleanupPeriodDays`](https://code.claude.com/docs/en/settings-reference#cleanupperioddays) higher. Such a thread stays in the list
+without one of those three, and says that its conversation is gone when you open it.
+
 The status comes from the bots, so it needs `PTY_WATCH` on (the
 [default](../reference/configuration.md)) and bots that run this version.
 

@@ -25,13 +25,15 @@ import { readJsonFile } from '../utils/json-store.js';
 import { parseSessionKey } from '../utils/session-key.js';
 import type { BotStatus } from './bot-status.js';
 import { entitiesToHtml, markdownToHtml } from './markdown-html.js';
-import type { Question, ThreadInfo } from './protocol.js';
+import type { Question, ThreadInfo, ThreadState } from './protocol.js';
 
 /** What of a prompt or a reply goes along to search in. */
 const PREVIEW_CHARS = 400;
 const SEPARATOR = ' · ';
 /** A session id becomes part of a file's path. */
 const SESSION_ID = /^[\w-]+$/;
+/** What Haiku made of a finished thread. */
+const VERDICTS: ReadonlySet<ThreadState> = new Set(['asks', 'open', 'done']);
 
 const titlesSchema = z.object({
   threads: z.record(z.string(), z.object({
@@ -197,6 +199,8 @@ export class ThreadStore {
         if (now?.detail) info.detail = now.detail;
         if (now?.since) info.since = now.since;
         if (now?.questions) info.questions = now.questions.map(questionFor);
+        // A verdict comes from a preview the bot keeps for good. Without the log there is nothing left to answer or go on with.
+        if (VERDICTS.has(info.state) && !(thread.conversation && fs.existsSync(thread.conversation.file))) info.state = 'idle';
         const details = thread.info.deleted ? undefined : status?.details[thread.info.key.slice(botId.length + 1)];
         if (details) info.details = details;
         if (status && !info.deleted && !info.onlyHere && thread.chatId > 0) {
