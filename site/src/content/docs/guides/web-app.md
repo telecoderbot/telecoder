@@ -121,8 +121,9 @@ Next to the projects are the threads of the one you're in, each with how it's do
 | Unfinished | Its turn is over, with loose ends |
 | Finished | Its turn is over, and the work looks done |
 
-Threads that wait on you are on top, the longest wait first. The rest follow by their latest
-activity: a message of yours or a reply.
+Threads that wait on you are on top, the longest wait first. The rest are in the order
+Telegram has them in: the one with the latest message first, whether it's yours, Claude's or the
+bot's. So a thread where Claude is working moves up each time it says something.
 
 *Asked you something*, *Unfinished* and *Finished* are Haiku's guess from the end of the
 conversation, as in [`/threads`](threads-and-branches.md), so it can be wrong. While the app

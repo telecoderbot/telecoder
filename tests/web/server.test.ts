@@ -160,6 +160,17 @@ describe('the web server', () => {
     app.close();
   });
 
+  it('goes by the last message in a thread, when that is after the start of its turn', async () => {
+    const app = await listen('client-one');
+    const { all } = await app.next('threads') as ThreadsMessage;
+    const before = all!.find((thread) => thread.key === key(1))!.lastActivity;
+    const last = Date.now();
+    fs.writeFileSync(path.join(fixture.dir, `thread-activity-${BOT}.json`), JSON.stringify({ threads: { '5:2': last, '5:1': before - 1000 } }));
+    const { changed } = await app.next('threads', (data: ThreadsMessage) => data.changed !== undefined) as ThreadsMessage;
+    expect(changed!.map((thread) => [thread.key, thread.lastActivity])).toEqual([[key(2), last]]);
+    app.close();
+  });
+
   it('opens a thread at its end, and gives the rest when asked', async () => {
     const opened = await post<ItemsMessage>('/api/open', { key: key(1) });
     expect(opened).toMatchObject({ from: 200 - TAIL_ITEMS, reset: true });

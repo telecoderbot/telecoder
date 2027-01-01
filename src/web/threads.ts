@@ -17,6 +17,7 @@ import { sessionHistoryDataSchema, type SessionHistoryEntry } from '../claude/se
 import { sessionJsonlPath } from '../claude/session-jsonl.js';
 import type { ThreadQuestion } from '../claude/pty-watch.js';
 import { feedFileName, feedSchema, type FeedEntry } from '../telegram/chat-feed-file.js';
+import { threadActivityFileName, threadActivitySchema } from '../telegram/thread-activity-file.js';
 import { isOwnThread, ownThreadsFileName, ownThreadsSchema } from '../telegram/own-threads-file.js';
 import { readJsonFile } from '../utils/json-store.js';
 import { parseSessionKey } from '../utils/session-key.js';
@@ -113,6 +114,7 @@ interface BotFiles {
   deleted: CachedFile<z.infer<typeof deletedSchema>>;
   feed: CachedFile<z.infer<typeof feedSchema>>;
   own: CachedFile<z.infer<typeof ownThreadsSchema>>;
+  activity: CachedFile<z.infer<typeof threadActivitySchema>>;
   threads: StoredThread[];
 }
 
@@ -138,11 +140,12 @@ export class ThreadStore {
           deleted: new CachedFile(path.join(this.dir, `deleted-threads-${id}.json`), deletedSchema),
           feed: new CachedFile(path.join(this.dir, feedFileName(id)), feedSchema),
           own: new CachedFile(path.join(this.dir, ownThreadsFileName(id)), ownThreadsSchema),
+          activity: new CachedFile(path.join(this.dir, threadActivityFileName(id)), threadActivitySchema),
           threads: [],
         };
         this.bots.set(id, files);
       }
-      const changed = [files.sessions.refresh(), files.titles.refresh(), files.deleted.refresh(), files.own.refresh()];
+      const changed = [files.sessions.refresh(), files.titles.refresh(), files.deleted.refresh(), files.own.refresh(), files.activity.refresh()];
       if (changed.includes(true)) files.threads = threadsOf(id, files);
     }
   }
@@ -188,6 +191,7 @@ export class ThreadStore {
 function threadsOf(botId: string, files: BotFiles): StoredThread[] {
   const deleted = new Set(files.deleted.get()?.threads ?? []);
   const titles = files.titles.get()?.threads ?? {};
+  const lastMessages = files.activity.get()?.threads ?? {};
   const threads: StoredThread[] = [];
   for (const [sessionKey, history] of Object.entries(files.sessions.get()?.sessions ?? {})) {
     const entry = history[0];
@@ -211,7 +215,8 @@ function threadsOf(botId: string, files: BotFiles): StoredThread[] {
         botId,
         bot: botId,
         state: 'idle',
-        lastActivity: Date.parse(entry.lastActivity) || 0,
+        // The history has the start and end of a turn, and what there was before messages were noted.
+        lastActivity: Math.max(Date.parse(entry.lastActivity) || 0, lastMessages[sessionKey] ?? 0),
         prompt: preview(entry.lastMessagePreview),
         reply: preview(entry.lastAssistantPreview),
         ...(deleted.has(sessionKey) ? { deleted: true as const } : {}),

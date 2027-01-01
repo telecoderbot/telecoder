@@ -57,6 +57,7 @@ export interface ThreadInfo {
   since?: number;
   questions?: Question[];
   details?: ThreadDetails;
+  /** When it last got a message, or a turn in it started or ended. */
   lastActivity: number;
   /** The start of what the user last sent and of Claude's last reply, to search in. */
   prompt: string;

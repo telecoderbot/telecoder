@@ -121,6 +121,7 @@ import { trackForceReplyPrompts } from '../telegram/force-reply-tracker.js';
 import { answerWebTaps } from './web-taps.js';
 import { noteCommand } from '../telegram/chat-feed.js';
 import { standInForTelegram } from '../telegram/own-threads.js';
+import { noteIncoming, noteSends } from '../telegram/thread-activity.js';
 import { trackChat } from '../telegram/track-chat.js';
 import { letTapsGoUnanswered } from '../telegram/unanswered-taps.js';
 import { trackCardBurial } from '../telegram/background-activity-card.js';
@@ -317,6 +318,8 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
   // What the web app shows of what the bot says and asks, and what it hears of a button pressed there.
   trackChat(bot);
   answerWebTaps(bot);
+  // And what it sorts the threads by.
+  noteSends(bot);
 
   // Register command menu for autocomplete (non-blocking). The list lives in
   // command-catalog.ts, where /commands <search> and the typo fallback read it.
@@ -339,6 +342,7 @@ export async function createBot(botInfo?: UserFromGetMe): Promise<Bot> {
 
   // Apply auth middleware to all updates
   bot.use(authMiddleware);
+  noteIncoming(bot);
 
   // Keep every message on disk until it has been dealt with, so a restart finds
   // what was still waiting. Behind auth, or a stranger's would be kept as well,

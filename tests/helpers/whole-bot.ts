@@ -200,6 +200,7 @@ export async function start(): Promise<Running> {
   // And so do these, which keep what the web app shows of a question and hears of a button.
   (await import('../../src/telegram/track-chat.js')).trackChat(bot);
   (await import('../../src/bot/web-taps.js')).answerWebTaps(bot);
+  (await import('../../src/telegram/thread-activity.js')).noteSends(bot);
   for (const chat of [CHAT, GROUP]) sessionManager.createSession(String(chat), HOME);
   if (fx.btw) sessionManager.setClaudeSessionId(String(CHAT), 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
   now = { bot, queue, turns, closing, config };
