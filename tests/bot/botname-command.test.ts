@@ -86,6 +86,21 @@ describe('/botname <name>', () => {
   });
 });
 
+describe('/botname after a rename in Telegram', () => {
+  it('sends the name the bot had before, also when it had not seen the new one yet', async () => {
+    const { handleBotName } = await load();
+    await handleBotName(chat('/botname Mine').ctx);
+    vi.resetModules();
+    const restarted = await load();
+    const { ctx, sent } = chat('/botname Mine', 'From BotFather');
+
+    await restarted.handleBotName(ctx);
+
+    expect(sent).toEqual(['Mine']);
+    expect(restarted.config.BOT_NAME).toBe('Mine');
+  });
+});
+
 describe('/botname reset', () => {
   it('goes back to BOT_NAME and removes the saved name', async () => {
     const { handleBotName, config, getBotNameSource } = await load();
@@ -112,7 +127,7 @@ describe('/botname', () => {
 
     const [text, opts] = reply.mock.calls[0];
     expect(text).toContain('Telegram shows: Old');
-    expect(text).toContain('Set with /botname: Wanted');
+    expect(text).toContain('Set with /botname or in Telegram: Wanted');
     expect(text).toContain('rate-limiting renames');
     expect(text).toContain('~2h');
     expect(opts).not.toHaveProperty('parse_mode');

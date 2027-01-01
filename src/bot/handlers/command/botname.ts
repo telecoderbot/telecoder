@@ -15,6 +15,7 @@ import {
   pushBotName,
   getBotNameCooldownUntil,
   formatCooldownLeft,
+  noteShownName,
   type SetMyNameResult,
 } from '../../../telegram/botname-settings.js';
 
@@ -32,6 +33,9 @@ export async function handleBotName(ctx: Context): Promise<void> {
     await replyFormatted(ctx, `❌ A bot name is at most ${MAX_NAME_LENGTH} characters; this one is ${name.length}.`);
     return;
   }
+
+  // One given in Telegram since the last look would be taken for a newer name than this.
+  await noteShownName(ctx.api).catch(() => {});
 
   try {
     setStoredBotName(name);
@@ -76,7 +80,7 @@ async function showBotName(ctx: Context): Promise<void> {
   if (source === 'default') {
     msg.add('As chosen in BotFather; ').code('BOT_NAME').add(' is not set.');
   } else {
-    msg.add(source === 'command' ? 'Set with /botname: ' : 'From BOT_NAME: ').bold(config.BOT_NAME);
+    msg.add(source === 'command' ? 'Set with /botname or in Telegram: ' : 'From BOT_NAME: ').bold(config.BOT_NAME);
     const cooldownUntil = getBotNameCooldownUntil();
     if (live !== undefined && live !== config.BOT_NAME && cooldownUntil !== undefined) {
       msg.newline().add(`⏳ Telegram is rate-limiting renames; it gets this name in ${formatCooldownLeft(cooldownUntil)}.`);

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -16,6 +16,11 @@ beforeAll(() => {
 /** The file /botname writes, for the test bot's id. */
 function botNameFile(): string {
   return path.join(tmpHome, '.telecoder', 'botname-123456789.json');
+}
+
+/** What the test bot last saw Telegram call it. */
+function lastSeenFile(): string {
+  return path.join(tmpHome, '.telecoder', 'setmyname-lastsent-123456789.json');
 }
 
 // The sync is once-per-process by design, so every case needs a fresh module.
@@ -37,6 +42,7 @@ function fakeApi(currentName: string) {
 describe('syncBotNameOnStartup', () => {
   beforeEach(() => {
     vi.resetModules();
+    fs.rmSync(lastSeenFile(), { force: true });
   });
 
   it('renames a bot still carrying a stale display name', async () => {
@@ -133,14 +139,60 @@ describe('syncBotNameOnStartup', () => {
   });
 });
 
+describe('a name given in Telegram', () => {
+  beforeEach(() => {
+    fs.mkdirSync(path.dirname(botNameFile()), { recursive: true });
+    fs.writeFileSync(lastSeenFile(), JSON.stringify({ name: 'TeleCoder' }));
+  });
+  afterEach(() => {
+    vi.stubEnv('BOT_NAME', 'TeleCoder');
+    fs.rmSync(botNameFile(), { force: true });
+    fs.rmSync(lastSeenFile(), { force: true });
+  });
+
+  it('is still there after a restart', async () => {
+    await (await freshModule()).noteShownName(fakeApi('From BotFather'));
+
+    const { syncBotNameOnStartup } = await freshModule();
+    const api = fakeApi('From BotFather');
+    expect((await syncBotNameOnStartup(api)).status).toBe('no_change');
+    expect(api.sent).toEqual([]);
+    expect((await import('../../src/config.js')).config.BOT_NAME).toBe('From BotFather');
+  });
+
+  it('is kept when it was given while the bot was off', async () => {
+    const { syncBotNameOnStartup } = await freshModule();
+    const api = fakeApi('From BotFather');
+    expect((await syncBotNameOnStartup(api)).status).toBe('no_change');
+    expect(api.sent).toEqual([]);
+    expect(JSON.parse(fs.readFileSync(botNameFile(), 'utf-8'))).toEqual({ name: 'From BotFather' });
+  });
+
+  it('does not stand in the way of a BOT_NAME changed between runs', async () => {
+    vi.stubEnv('BOT_NAME', 'New setting');
+    const { syncBotNameOnStartup } = await freshModule();
+    const api = fakeApi('TeleCoder');
+    expect((await syncBotNameOnStartup(api)).status).toBe('sent');
+    expect(api.sent).toEqual(['New setting']);
+  });
+
+  it('is not what Telegram still answers just after a rename from here', async () => {
+    const { noteShownName, pushBotName } = await freshModule();
+    const api = fakeApi('TeleCoder');
+    await pushBotName(api, 'Brand new');
+    await noteShownName(api);
+    expect(fs.existsSync(botNameFile())).toBe(false);
+    expect(JSON.parse(fs.readFileSync(lastSeenFile(), 'utf-8'))).toEqual({ name: 'Brand new' });
+  });
+});
+
 describe('noteShownName', () => {
-  const shown = () => (JSON.parse(fs.readFileSync(path.join(tmpHome, '.telecoder', 'setmyname-lastsent-123456789.json'), 'utf-8')) as { name: string }).name;
+  const shown = () => (JSON.parse(fs.readFileSync(lastSeenFile(), 'utf-8')) as { name: string }).name;
 
   it('keeps a name given in BotFather, and the old one can be set again', async () => {
-    const { noteShownName, pushBotName } = await freshModule();
-    const api = fakeApi('From BotFather');
-    await pushBotName(api, 'TeleCoder');
-    await noteShownName(api);
+    await (await freshModule()).pushBotName(fakeApi(''), 'TeleCoder');
+    const { noteShownName } = await freshModule();
+    await noteShownName(fakeApi('From BotFather'));
     expect(shown()).toBe('From BotFather');
 
     const { pushBotName: push } = await freshModule();

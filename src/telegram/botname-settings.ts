@@ -9,7 +9,7 @@
  * project carries it in its name from the start (`/newbot`).
  */
 
-import { config, BOT_ID, getBotNameSource } from '../config.js';
+import { config, BOT_ID, getBotNameSource, setStoredBotName } from '../config.js';
 import * as path from 'path';
 import { z } from 'zod';
 import { GrammyError } from 'grammy';
@@ -292,8 +292,11 @@ export async function pushBotName(api: NameApi, name: string): Promise<SetMyName
  * Deliberately bypasses the `lastSentName` dedup in `rateLimitedSetMyName`:
  * `getMyName()` is authoritative about what Telegram actually shows, and the
  * case worth catching here is exactly the one where our cached name and the
- * live name disagree (BOT_NAME edited between runs, or a BotFather rename).
+ * live name disagree (BOT_NAME edited between runs).
  * The persistent 429 cooldown still applies.
+ *
+ * A name that is neither the wanted one nor the last one seen was given in
+ * Telegram while the bot was off, and is kept ({@link keepNameFromTelegram}).
  *
  * Without a name of its own (neither `/botname` nor `BOT_NAME`) the name chosen
  * in BotFather is kept: the "TeleCoder" default would otherwise overwrite it on
@@ -315,6 +318,12 @@ export async function syncBotNameOnStartup(api: {
   }
 
   if (current === wanted) return { status: 'no_change' };
+
+  const lastSeen = getPersistedLastSentName();
+  if (lastSeen !== null && current !== lastSeen) {
+    keepNameFromTelegram(current);
+    return { status: 'no_change' };
+  }
 
   const blockedUntil = getBlockedUntil();
   const now = Date.now();
@@ -343,17 +352,33 @@ export async function syncBotNameOnStartup(api: {
 const LOOK_AGAIN_MS = 10 * 60_000;
 
 /**
+ * Take a name given to the bot in Telegram as if it was set with `/botname`:
+ * the next start would otherwise put the configured one back. A bot nothing
+ * names keeps its Telegram name anyway.
+ */
+function keepNameFromTelegram(name: string): void {
+  if (getBotNameSource() === 'default' || name === config.BOT_NAME) return;
+  console.log(`[BotName] Renamed in Telegram: "${config.BOT_NAME}" → "${name}"`);
+  setStoredBotName(name);
+}
+
+/**
  * Keep on disk what Telegram calls the bot, also when that was changed in
  * BotFather, which tells the bot nothing. The web app shows the bot by it.
+ * Such a change also becomes the bot's own name.
  */
 export async function noteShownName(api: { getMyName(): Promise<{ name: string }> }): Promise<void> {
+  const state = getRateState(api);
+  // Just renamed from here: Telegram may still answer with the name before it.
+  if (Date.now() - state.lastUpdateTime < MIN_NAME_UPDATE_INTERVAL_MS) return;
   const before = getPersistedLastSentName();
   const { name } = await api.getMyName();
   // Renamed while Telegram was answering: that one is newer.
   if (name === before || getPersistedLastSentName() !== before) return;
+  // One still waiting to go out is newer too.
+  if (before !== null && state.pendingName === null) keepNameFromTelegram(name);
   setPersistedLastSentName(name);
-  const state = nameRateStates.get(api);
-  if (state) state.lastSentName = name;
+  state.lastSentName = name;
 }
 
 /** {@link noteShownName} now and every so often. Call once, after the startup sync. */
