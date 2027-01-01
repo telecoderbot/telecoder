@@ -18,6 +18,7 @@ import './guard-log.js';
 import { run, type RunnerHandle } from '@grammyjs/runner';
 import { isMainThread, parentPort } from 'worker_threads';
 import { createBot } from './bot/bot.js';
+import { commandsForWeb } from './bot/web-commands.js';
 import { takeWebMessage } from './bot/web-messages.js';
 import { resumeThreadsSetup } from './telegram/threads-setup.js';
 import { armReminders, leaveWaiting, resendWaiting } from './bot/middleware/queued-messages.js';
@@ -55,7 +56,7 @@ import { verifyBotTokenOrExit } from './startup/verify-token.js';
 import { warnIfClaudeNotLoggedIn } from './claude/claude-auth.js';
 import { loadsUserSetup } from './claude/pty-spawn-config.js';
 import { redactSecrets, sanitizeError } from './utils/sanitize.js';
-import { setMessageTaker, setStatusSource, setTapTaker, setWebThreads, startWatchServer, stopWatchServer } from './claude/pty-watch.js';
+import { setCommandLister, setMessageTaker, setStatusSource, setTapTaker, setWebThreads, startWatchServer, stopWatchServer } from './claude/pty-watch.js';
 import { takeWebTap } from './bot/web-taps.js';
 import { putInTelegram, startWebThread } from './bot/web-threads.js';
 import { judgeForWeb, threadDetails, webStatus } from './bot/web-status.js';
@@ -325,6 +326,7 @@ async function main() {
   // Not before what waited from before the restart is in line.
   setMessageTaker((message) => takeWebMessage(bot, message));
   setTapTaker((tap) => takeWebTap(bot, tap));
+  setCommandLister(commandsForWeb);
   setWebThreads({ start: (message) => startWebThread(bot, message), putInTelegram: (key) => putInTelegram(bot, key) });
 
   // The recap in recently used chats after a restart that ended Claude Code

@@ -18,6 +18,8 @@ export class Composer {
     private readonly box: HTMLTextAreaElement,
     private readonly button: HTMLButtonElement,
     private readonly send: (key: string, text: string) => void,
+    /** There is other text in the box. */
+    private readonly changedText: () => void,
   ) {
     let kept: Record<string, string> = {};
     try {
@@ -91,6 +93,7 @@ export class Composer {
     this.box.value = text;
     this.box.setSelectionRange(text.length, text.length);
     this.grow();
+    this.changedText();
   }
 
   private changed(): void {
@@ -99,6 +102,7 @@ export class Composer {
     else delete this.drafts[this.key];
     this.button.disabled = this.box.value.trim() === '';
     this.grow();
+    this.changedText();
     clearTimeout(this.saving);
     this.saving = setTimeout(() => this.save(), SAVE_MS);
   }

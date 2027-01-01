@@ -198,6 +198,26 @@ export interface TelegramAnswer {
   link: string;
 }
 
+/** The slash commands that work in a thread. */
+export interface CommandsRequest {
+  key: string;
+}
+
+export interface CommandInfo {
+  /** Without the slash. */
+  name: string;
+  description?: string;
+  /** What can follow it: `[name]`. */
+  hint?: string;
+  aliases?: string[];
+}
+
+export interface CommandsAnswer {
+  commands: CommandInfo[];
+  /** Claude Code's own aren't all there yet. */
+  partial?: true;
+}
+
 /** Where the app has an address on the internet, a browser signs in there. Every answer has this header then. */
 export type LoginHeader = 'X-Login';
 

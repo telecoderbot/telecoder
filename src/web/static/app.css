@@ -32,7 +32,7 @@
     --bad: #b3362b;
   }
   /* That one is darker than what these are made for. */
-  .row.open, .tile.chosen, .command.cursor { --soft: #43525a; --teal: #075f57; --wait: #7a4700; }
+  .row.open, .tile.chosen, .command.cursor, .suggestion.cursor { --soft: #43525a; --teal: #075f57; --wait: #7a4700; }
 }
 
 * { box-sizing: border-box; }
@@ -220,11 +220,21 @@ h1 { font-size: 16px; font-weight: 600; line-height: 1.35; }
 #to-end { position: absolute; right: 24px; bottom: 14px; z-index: 1; width: 38px; height: 38px; border: 1px solid var(--line); border-radius: 50%; background: var(--raised); color: var(--text); font-size: 17px; cursor: pointer; }
 #to-end.unseen { background: var(--teal); border-color: var(--teal); color: var(--ground); }
 
-#composer { display: flex; align-items: flex-end; gap: 10px; width: 100%; max-width: 860px; margin: 0 auto; padding: 10px 24px 6px; }
+#composer { position: relative; display: flex; align-items: flex-end; gap: 10px; width: 100%; max-width: 860px; margin: 0 auto; padding: 10px 24px 6px; }
 #message { flex: 1; min-width: 0; min-height: 44px; max-height: 40vh; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--side); color: var(--text); font: inherit; line-height: 1.45; resize: none; field-sizing: content; }
 #message:focus { outline: none; border-color: var(--teal); }
 #send { height: 44px; padding: 0 16px; border: 0; border-radius: 12px; background: var(--teal); color: var(--ground); font: inherit; font-weight: 600; cursor: pointer; }
 #send:disabled { background: var(--raised); color: var(--soft); cursor: default; }
+
+/* Over the thread, so nothing moves while you type. */
+#slash-commands { position: absolute; z-index: 2; left: 24px; right: 24px; bottom: calc(100% - 4px); max-height: min(330px, 45vh); padding: 5px; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--side); box-shadow: 0 6px 24px rgb(0 0 0 / 28%); }
+.suggestion { display: flex; align-items: baseline; gap: 14px; padding: 5px 10px; border-radius: 7px; cursor: pointer; }
+.suggestion:hover { background: var(--raised); }
+.suggestion.cursor { background: var(--chosen); }
+.suggestion > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggestion .call { flex: none; max-width: 55%; font-family: var(--mono); font-size: 13.5px; }
+.suggestion .hint, .suggestion .does { color: var(--soft); }
+.suggestion .does { flex: 1; min-width: 0; font-size: 13px; }
 
 /* What Claude asks */
 

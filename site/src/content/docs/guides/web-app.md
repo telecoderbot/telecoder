@@ -150,6 +150,16 @@ A message goes to the bot, which treats it like one from Telegram:
 - While a question is open, it's the answer in your own words, if the question takes one.
 - Commands work too, and the answer shows in the thread, from Claude Code as well as from TeleCoder.
 
+Type `/` and the commands that fit show above the box, with what each one does: TeleCoder's,
+Claude Code's own, and the skills, plugins and [project commands](../reference/commands.md) of the project you're in.
+
+- **Enter** sends the marked one. **Tab** or a click only fills it in, so you can type what goes after it.
+- **↑** and **↓** go through the list, and **Esc** closes it.
+- From three letters on it also looks at what commands do: `/kill` finds `/shells`. Such a command isn't
+  marked until you go to it with the arrow keys, so Enter sends what you typed.
+
+The first time in a project, Claude Code's commands can take a second to show.
+
 The bot also posts what you send in the Telegram thread, with 💻 in front, so the conversation is
 whole there too. When Telegram takes no messages for a while, Claude still gets yours.
 

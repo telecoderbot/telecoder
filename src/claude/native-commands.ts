@@ -42,3 +42,23 @@ export const CLAUDE_CODE_COMMAND_NAMES: ReadonlySet<string> = new Set([
   'use-case', 'version', 'voice', 'web-setup', 'wellbeing',
   'workflow-launch-exec', 'workflows',
 ]);
+
+/**
+ * The ones of those worth offering while somebody types, with what they do: they
+ * work in a terminal only, so Claude Code doesn't list them to a program that asks
+ * (described-commands.ts). Their dialogs open in the chat as any other does.
+ */
+export const TERMINAL_COMMANDS: ReadonlyArray<{ name: string; description: string; hint?: string }> = [
+  { name: 'add-dir', description: 'Add a working directory', hint: '<path>' },
+  { name: 'cd', description: 'Move this conversation to another directory', hint: '<path>' },
+  { name: 'diff', description: 'View uncommitted changes and per-turn diffs' },
+  { name: 'hooks', description: 'View hook configurations for tool events' },
+  { name: 'memory', description: 'Edit CLAUDE.md files and other memory' },
+  { name: 'permissions', description: 'Manage allow and deny tool permission rules' },
+  { name: 'plan', description: 'Plan before changing anything' },
+  { name: 'plugin', description: 'Manage Claude Code plugins' },
+  { name: 'release-notes', description: 'View release notes' },
+  { name: 'skills', description: 'List available skills' },
+  { name: 'status', description: 'Show version, model, account and connections' },
+  { name: 'workflows', description: 'Browse running and completed workflows' },
+];

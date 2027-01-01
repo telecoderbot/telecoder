@@ -5,6 +5,7 @@ import { bind, isForBox, isTyping, namesOf, normalizeKeys, showKeys } from '../.
 import { describePending, Pending } from '../../src/web/app/pending.js';
 import { abbreviate, colourProjects, nameProjects, projectsOf } from '../../src/web/app/projects.js';
 import { describeState, orderThreads, searchThreads, wantYou } from '../../src/web/app/search.js';
+import { findCommands, typedCommand } from '../../src/web/app/slash-commands.js';
 import type { Item, ItemsMessage, ThreadInfo } from '../../src/web/protocol.js';
 
 describe('keys', () => {
@@ -219,5 +220,37 @@ describe('messages on their way', () => {
     pending.retry(id);
     pending.sent(id, 'command');
     expect(says()).toBe('The bot has it');
+  });
+});
+
+describe('slash commands', () => {
+  it('are typed at the very start, and a path is none', () => {
+    expect(typedCommand('/', 1)).toEqual({ name: '', end: 1 });
+    expect(typedCommand('/mod', 4)).toEqual({ name: 'mod', end: 4 });
+    expect(typedCommand('/model opus', 3)).toEqual({ name: 'mo', end: 6 });
+    expect(typedCommand('/my-plugin:a-skill\nmore', 18)).toEqual({ name: 'my-plugin:a-skill', end: 18 });
+    for (const [text, cursor] of [['/model ', 7], ['/model', 0], ['/home/rik', 5], ['see /model', 10], [' /model', 7], ['', 0]] as const) {
+      expect(typedCommand(text, cursor)).toBeUndefined();
+    }
+  });
+
+  it('are found by name, alias and what they do, the likeliest first', () => {
+    const commands = [
+      { name: 'model', description: 'Switch AI model' }, { name: 'mode', description: 'How much Claude asks' },
+      { name: 'clear', description: 'Start a new conversation', aliases: ['reset', 'new'] }, { name: 'shells', description: 'List & kill background shells' },
+      { name: 'threadkeep' }, { name: 'ctx:mode-check' }, { name: 'resume', description: 'Resume a session' },
+    ];
+    const names = (typed: string) => findCommands(commands, typed).map(({ name, starts }) => (starts ? `${name}!` : name));
+    expect(names('')).toEqual(commands.map(({ name }) => name));
+    expect(names('mod')).toEqual(['model!', 'mode!', 'ctx:mode-check']);
+    expect(names('mode')).toEqual(['mode!', 'model!', 'ctx:mode-check']);
+    expect(names('MODEL')).toEqual(['model!']);
+    expect(names('res')).toEqual(['resume!', 'reset!']);
+    expect(findCommands(commands, 'res')[1]!.command.name).toBe('clear');
+    // Not marked, so Enter doesn't send it.
+    expect(names('kill')).toEqual(['shells']);
+    expect(names('keep')).toEqual(['threadkeep']);
+    expect(names('ki')).toEqual([]);
+    expect(names('nothing')).toEqual([]);
   });
 });

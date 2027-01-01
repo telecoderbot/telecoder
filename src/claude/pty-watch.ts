@@ -25,11 +25,13 @@
  *                              ← {"type":"handled","id"}, once the turn it started is over
  *   → {"op":"tap","id","key","message","data"}
  *                              ← {"type":"tapped","id","text"} or {"type":"refused",…}
+ *   → {"op":"commands","id","key"}
+ *                              ← {"type":"commands","id","commands":[…],"partial"} or {"type":"refused",…}
  *
- * The last four are for `telecoder web`: how each thread is doing, with the
+ * From `status` on they are for `telecoder web`: how each thread is doing, with the
  * questions it asks, what the user types there, which goes the way of a message
  * from Telegram (bot/web-messages.ts), and the buttons they press
- * (bot/web-taps.ts). `status` can name the threads that somebody has open, with
+ * (bot/web-taps.ts), and the slash commands there are to type (bot/web-commands.ts). `status` can name the threads that somebody has open, with
  * "open":[keys], and gets "details" of those.
  */
 
@@ -39,6 +41,7 @@ import * as path from 'path';
 import type headless from '@xterm/headless';
 import type { MessageEntity } from 'grammy/types';
 import { getStateDir } from '../utils/json-store.js';
+import type { DescribedCommand } from './described-commands.js';
 import { screenSnapshot } from './screen-render.js';
 
 export const WATCH_DIR_NAME = 'watch';
@@ -143,6 +146,15 @@ export class NotNowError extends Error {}
 /** Turns a message down by throwing what to tell the user. */
 export type WebMessageTaker = (message: WebMessage) => Promise<WebMessageTaken>;
 
+/** The slash commands that work in a thread. */
+export interface CommandList {
+  commands: DescribedCommand[];
+  /** Claude Code's aren't all there: it didn't say in time. */
+  partial?: true;
+}
+
+export type CommandLister = (key: string) => Promise<CommandList>;
+
 /** Threads that start in the web app, and what puts one in Telegram. */
 export interface WebThreads {
   /** Start one like the thread `key` is, with this message. Resolves with the key of the new one. */
@@ -172,6 +184,7 @@ let statusSource: StatusSource | null = null;
 let messageTaker: WebMessageTaker | null = null;
 let tapTaker: WebTapTaker | null = null;
 let webThreads: WebThreads | null = null;
+let commandLister: CommandLister | null = null;
 /** Who follows the status, what each was last told, and which threads they have open. */
 const statusFollowers = new Map<net.Socket, { told: string; open: string[] }>();
 let statusTimer: NodeJS.Timeout | null = null;
@@ -276,6 +289,20 @@ export function setTapTaker(taker: WebTapTaker | null): void {
 /** Who sees to threads that start in the web app. */
 export function setWebThreads(threads: WebThreads | null): void {
   webThreads = threads;
+}
+
+/** Who knows which slash commands there are. */
+export function setCommandLister(lister: CommandLister | null): void {
+  commandLister = lister;
+}
+
+async function listCommands(socket: net.Socket, id: string, key: string): Promise<void> {
+  try {
+    if (!commandLister) throw new NotNowError('The bot is starting.');
+    send(socket, { type: 'commands', id, ...await commandLister(key) });
+  } catch (err) {
+    send(socket, { type: 'refused', id, message: err instanceof Error ? err.message : 'It went wrong.', later: err instanceof NotNowError });
+  }
 }
 
 async function putInTelegram(socket: net.Socket, id: string, key: string): Promise<void> {
@@ -413,6 +440,8 @@ function onConnection(socket: net.Socket): void {
         void takeMessage(socket, { id: request.id, key: request.key, text: request.text }, request.op === 'send' ? messageTaker : webThreads?.start);
       } else if (request?.op === 'telegram' && typeof request.id === 'string' && typeof request.key === 'string') {
         void putInTelegram(socket, request.id, request.key);
+      } else if (request?.op === 'commands' && typeof request.id === 'string' && typeof request.key === 'string') {
+        void listCommands(socket, request.id, request.key);
       } else if (request?.op === 'tap' && typeof request.id === 'string' && typeof request.key === 'string'
         && typeof request.message === 'number' && typeof request.data === 'string') {
         void takeTap(socket, request.id, { key: request.key, message: request.message, data: request.data });

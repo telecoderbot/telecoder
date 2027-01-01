@@ -7,7 +7,7 @@
  */
 
 import type {
-  BotsMessage, DevicesAnswer, HandledMessage, HelloMessage, ItemsMessage, LoginHeader, OlderRequest, OpenRequest, SendAnswer, SendRequest, ShortcutsMessage, StartAnswer, TapAnswer,
+  BotsMessage, CommandsAnswer, CommandsRequest, DevicesAnswer, HandledMessage, HelloMessage, ItemsMessage, LoginHeader, OlderRequest, OpenRequest, SendAnswer, SendRequest, ShortcutsMessage, StartAnswer, TapAnswer,
   TapRequest, TelegramAnswer, TelegramRequest, ThreadInfo, ThreadsMessage,
 } from '../protocol.js';
 import { Pending } from './pending.js';
@@ -293,6 +293,11 @@ export class Store {
   /** Give a thread a place in Telegram. Resolves to the link to it. */
   async putInTelegram(key: string): Promise<string> {
     return (await post<TelegramAnswer>('/api/telegram', { key } satisfies TelegramRequest)).link;
+  }
+
+  /** The slash commands that work in a thread. */
+  commands(key: string): Promise<CommandsAnswer> {
+    return post<CommandsAnswer>('/api/commands', { key } satisfies CommandsRequest);
   }
 
   devices(): Promise<DevicesAnswer> {

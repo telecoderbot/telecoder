@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import type { AddressInfo } from 'net';
 import * as path from 'path';
 import {
-  setMessageTaker, setStatusSource, setTapTaker, setWebThreads, startWatchServer, stopWatchServer, type ThreadStatus, type WebMessage, type WebTap,
+  setCommandLister, setMessageTaker, setStatusSource, setTapTaker, setWebThreads, startWatchServer, stopWatchServer, type ThreadStatus, type WebMessage, type WebTap,
 } from '../../src/claude/pty-watch.js';
 import { createWebServer, type WebServer } from '../../src/web/server.js';
 import { CHROME, openChrome, type Page } from '../helpers/chrome.js';
@@ -69,6 +69,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     stopWatchServer();
     setStatusSource(null);
     setMessageTaker(null);
+    setCommandLister(null);
     setTapTaker(null);
     setWebThreads(null);
     fixture?.remove();
@@ -242,6 +243,87 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     expect(await page.evaluate('document.getElementById("message").value')).toBe('refuse this');
     expect(await page.evaluate('document.querySelector(".pending") === null')).toBe(true);
     await page.evaluate('(() => { const box = document.getElementById("message"); box.select(); document.execCommand("delete"); })()');
+  }, 20_000);
+
+  it('completes slash commands as you type', async () => {
+    const box = 'document.getElementById("message")';
+    const value = () => page.evaluate<string>(`${box}.value`);
+    const listed = () => page.evaluate<string[]>('[...document.querySelectorAll("#slash-commands:not([hidden]) .call")].map((c) => c.textContent)');
+    const marked = () => page.evaluate<string | null>('document.querySelector("#slash-commands:not([hidden]) .cursor .call")?.textContent ?? null');
+    const clear = () => page.evaluate(`(() => { ${box}.select(); document.execCommand("delete"); })()`);
+    const asked: string[] = [];
+    let arrive!: () => void;
+    const arrives = new Promise<void>((resolve) => { arrive = resolve; });
+    setCommandLister(async (key) => {
+      asked.push(key);
+      await arrives;
+      return { commands: [
+        { name: 'model', description: 'Switch AI model' }, { name: 'mode', description: 'How much Claude asks' },
+        { name: 'shells', description: 'List & kill background shells' }, { name: 'compact', description: 'Free up <context>', hint: '<instructions>' },
+        ...Array.from({ length: 40 }, (_, i) => ({ name: `tool-${i}`, description: 'Long '.repeat(60) })),
+      ] };
+    });
+    sent.length = 0;
+    // Typing doesn't wait for the list, and the list comes for what is there by then.
+    await page.type('/mo');
+    expect(await listed()).toEqual([]);
+    arrive();
+    await page.until('document.querySelector("#slash-commands .suggestion")');
+    expect(await listed()).toEqual(['/model', '/mode']);
+    expect(await marked()).toBe('/model');
+    await page.press('ArrowDown');
+    expect(await marked()).toBe('/mode');
+    await page.press('ArrowUp');
+    await page.press('Tab');
+    expect([await value(), await listed()]).toEqual(['/model ', []]);
+    await page.type('opus');
+    await page.press('Enter');
+    await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ text: '/model opus' }));
+
+    // Enter sends the one that is marked.
+    await page.type('/comp');
+    expect(await listed()).toEqual(['/compact <instructions>']);
+    await page.press('Enter');
+    await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ text: '/compact' }));
+    expect([await value(), await listed()]).toEqual(['', []]);
+    // One that fits only by what it does isn't, and then what you typed goes.
+    await page.type('/kill');
+    expect([await listed(), await marked()]).toEqual([['/shells'], null]);
+    await page.press('Enter');
+    await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ text: '/kill' }));
+
+    // All of them at a slash. The list stays within the window, and the arrows go round.
+    await page.type('/');
+    expect(await listed()).toHaveLength(44);
+    await page.press('ArrowUp');
+    expect(await marked()).toBe('/tool-39');
+    const inside = `(() => { const list = document.getElementById("slash-commands").getBoundingClientRect(), row = document.querySelector("#slash-commands .cursor").getBoundingClientRect();
+      return list.top > 0 && row.top >= list.top && row.bottom <= list.bottom && list.bottom <= ${box}.getBoundingClientRect().top && document.querySelector("#slash-commands").scrollWidth <= list.width; })()`;
+    expect(await page.evaluate(inside)).toBe(true);
+    // Closed with Escape it stays so, until the next command.
+    await page.press('Escape');
+    await page.type('mo');
+    expect(await listed()).toEqual([]);
+    await clear();
+    await page.type('/mo');
+    expect(await listed()).toEqual(['/model', '/mode']);
+    // A click fills it in, and the box keeps the focus.
+    await page.evaluate('document.querySelectorAll(".suggestion")[0].dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))');
+    expect([await value(), await page.evaluate('document.activeElement.id')]).toEqual(['/model ', 'message']);
+    await clear();
+    // Another thread has its own text, and no list for it.
+    await page.type('/mo');
+    await page.press('2', ['alt'], 'Digit2');
+    expect(await listed()).toEqual([]);
+    await page.press('q', ['alt']);
+    expect([await value(), await listed()]).toEqual(['/mo', ['/model', '/mode']]);
+    await clear();
+    await page.type('/home/rik');
+    expect(await listed()).toEqual([]);
+    await clear();
+    expect(new Set(asked)).toEqual(new Set(['5:1']));
+    fixture.append(1, user('/model opus'), user('/compact'), user('/kill'));
+    await page.until('!document.querySelector(".pending")');
   }, 20_000);
 
   it('shows what Claude asks with its buttons, and answers with a click or a key', async () => {

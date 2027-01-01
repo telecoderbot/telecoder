@@ -89,6 +89,16 @@ export function buildCommandMenu(): CommandMenuEntry[] {
   ];
 }
 
+/** The other names that bot.ts registers for some of them. The menu in Telegram leaves those out. */
+export const BOT_COMMAND_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  clear: ['reset', 'new'],
+  loop: ['proactive'],
+  resume: ['continue'],
+  rewind: ['undo', 'checkpoint'],
+  tasks: ['bashes'],
+  usage: ['cost', 'stats'],
+};
+
 let catalog: CommandMenuEntry[] = [];
 
 /** Remember the menu as registered, for the lookups below. */

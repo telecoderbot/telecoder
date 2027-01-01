@@ -10,6 +10,7 @@ import { newThreadIn, projectOfNew, threadLike } from './new-thread.js';
 import { Overlay } from './overlay.js';
 import { Store, TOKEN_KEY } from './store.js';
 import { Questions } from './questions.js';
+import { SlashCommands } from './slash-commands.js';
 import { StatusBar, statusLine } from './status-bar.js';
 import { ProjectRail } from './project-rail.js';
 import { projectsOf, type Project } from './projects.js';
@@ -105,7 +106,12 @@ const composer = new Composer(box, byId<HTMLButtonElement>('send'), (key, text) 
   }
   // You want to see it, wherever you were reading.
   view.toEnd();
-});
+}, () => slashCommands.update());
+const slashCommands = new SlashCommands(byId('slash-commands'), box, () => {
+  const path = projectOfNew(list.openKey);
+  const thread = path === undefined ? store.threads.get(list.openKey ?? '') : threadLike(store.threads.values(), path, previousKey);
+  return thread && { place: `${thread.botId} ${thread.projectPath}`, get: () => store.commands(thread.key) };
+}, () => composer.submit());
 const questions = new Questions(byId('questions'), (key, question, data) => store.tap(key, question, data), (n) => {
   const keys = [...bindings.commands].find(([, command]) => command === `answer_${n}`)?.[0];
   return keys && showKeys(keys);
@@ -384,6 +390,10 @@ window.addEventListener('keydown', (event) => {
     return;
   }
   if (overlay.isOpen) return;
+  if (inBox && plain && slashCommands.key(event)) {
+    event.preventDefault();
+    return;
+  }
   const altGraph = event.getModifierState('AltGraph');
   if (inField && isTyping(event, altGraph)) return;
   if (inBox && isForBox(event, composer.isEmpty, altGraph)) return;

@@ -41,10 +41,10 @@ import { Attempts, whereFrom } from './attempts.js';
 import { Login, MAX_DEVICE_NAME, MAX_PASSWORD, MIN_PASSWORD } from './login.js';
 import type { PublicAddress } from './public-address.js';
 import type {
-  BotsMessage, DevicesAnswer, HandledMessage, HelloMessage, ItemsMessage, LoginHeader, NewLoginAnswer, SendAnswer, StartAnswer, TapAnswer,
+  BotsMessage, CommandsAnswer, DevicesAnswer, HandledMessage, HelloMessage, ItemsMessage, LoginHeader, NewLoginAnswer, SendAnswer, StartAnswer, TapAnswer,
   TelegramAnswer, ThreadInfo, ThreadsMessage,
 } from './protocol.js';
-import { BotAwayError, MessageRefusedError, putInTelegram, sendToBot, startInBot, tapInBot } from './send.js';
+import { BotAwayError, commandsOfBot, MessageRefusedError, putInTelegram, sendToBot, startInBot, tapInBot } from './send.js';
 import { readShortcuts } from './shortcuts-file.js';
 import { tokenCheck } from './token.js';
 import { SECRET, newTotpSecret, totpUri } from './totp.js';
@@ -121,7 +121,7 @@ const sendSchema = z.object({
   client: z.string().optional(),
 });
 const tapSchema = z.object({ key: z.string(), question: z.number().int(), data: z.string().max(64) });
-const telegramSchema = z.object({ key: z.string() });
+const threadSchema = z.object({ key: z.string() });
 const loginSchema = z.object({
   password: z.string().max(MAX_PASSWORD),
   // As the apps show it, with a space in the middle.
@@ -572,11 +572,15 @@ export function createWebServer(options: WebServerOptions): WebServer {
       const thread = threadOr404(`${threadOr404(key).info.botId}/${started}`).info;
       json(response, { as, thread } satisfies StartAnswer);
     } else if (request.method === 'POST' && url.pathname === '/api/telegram') {
-      const asked = telegramSchema.safeParse(await readBody(request));
+      const asked = threadSchema.safeParse(await readBody(request));
       if (!asked.success) throw new HttpError(400, 'Not a thread');
       const link = await withBot(asked.data.key, putInTelegram);
       update();
       json(response, { link } satisfies TelegramAnswer);
+    } else if (request.method === 'POST' && url.pathname === '/api/commands') {
+      const asked = threadSchema.safeParse(await readBody(request));
+      if (!asked.success) throw new HttpError(400, 'Not a thread');
+      json(response, await withBot(asked.data.key, commandsOfBot) satisfies CommandsAnswer);
     } else if (request.method === 'GET' && url.pathname === '/api/devices') {
       const here = at && login.signedIn(cookieOf(request, SESSION_COOKIE))?.id;
       json(response, {

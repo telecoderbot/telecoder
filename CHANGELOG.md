@@ -65,6 +65,8 @@ reasoning — the commit bodies are the long form, this is the index.
   model, the effort and how full the context is, also while Claude works. What the bot
   says itself, like the answer to `/model`, shows there with its buttons. That and Claude's
   questions don't go through Telegram, so they work while Telegram refuses the bot's messages.
+  Slash commands complete as you type, with what each one does: the bot's, Claude Code's, and
+  the skills and commands of the project.
   A thread you start in the app stays out of Telegram until you choose **Open in Telegram**,
   and is in both from then on. After a rebuild it
   starts again by itself.

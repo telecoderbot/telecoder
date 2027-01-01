@@ -2,7 +2,7 @@
 
 import { randomUUID } from 'crypto';
 import * as net from 'net';
-import type { WebMessage, WebMessageTaken, WebTap } from '../claude/pty-watch.js';
+import type { CommandList, WebMessage, WebMessageTaken, WebTap } from '../claude/pty-watch.js';
 
 /** The bot posts the message in Telegram before it answers, and one that is ahead of it. */
 const ANSWER_MS = 20_000;
@@ -20,6 +20,8 @@ interface Answer {
   key?: string;
   url?: string;
   later?: boolean;
+  commands?: CommandList['commands'];
+  partial?: true;
 }
 
 /** Ask the bot something. Resolves with its first answer; `onHandled` hears the one after, for a request that has one. */
@@ -48,7 +50,7 @@ function askBot(socketPath: string, request: object, onHandled?: () => void): Pr
         if (taken) {
           if (answer.type === 'handled') onHandled?.();
           socket.destroy();
-        } else if (answer.type === 'sent' || answer.type === 'tapped' || answer.type === 'placed') {
+        } else if (answer.type === 'sent' || answer.type === 'tapped' || answer.type === 'placed' || answer.type === 'commands') {
           taken = true;
           resolve(answer);
           if (!onHandled) socket.destroy();
@@ -84,6 +86,12 @@ export async function startInBot(socketPath: string, message: WebMessage, onHand
 /** Put a thread in Telegram. Resolves with the link to it there. */
 export async function putInTelegram(socketPath: string, key: string): Promise<string> {
   return (await askBot(socketPath, { op: 'telegram', id: randomUUID(), key })).url!;
+}
+
+/** The slash commands that work in a thread. */
+export async function commandsOfBot(socketPath: string, key: string): Promise<CommandList> {
+  const { commands, partial } = await askBot(socketPath, { op: 'commands', id: randomUUID(), key });
+  return { commands: commands ?? [], ...(partial ? { partial } : {}) };
 }
 
 /** Press a button of a question. Resolves with what the bot says to it, if anything. */

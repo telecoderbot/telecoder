@@ -17,6 +17,7 @@
 <link rel="modulepreload" href="/app/projects.js">
 <link rel="modulepreload" href="/app/overlay.js">
 <link rel="modulepreload" href="/app/composer.js">
+<link rel="modulepreload" href="/app/slash-commands.js">
 <link rel="modulepreload" href="/app/pending.js">
 <link rel="modulepreload" href="/app/questions.js">
 <link rel="modulepreload" href="/app/status-bar.js">
@@ -61,7 +62,8 @@
   <div id="questions" role="region" aria-label="Claude asks" hidden></div>
   <p id="problem" class="notice" role="alert" hidden></p>
   <div id="composer">
-    <textarea id="message" rows="1" aria-label="Message" placeholder="Message Claude" autocomplete="off"></textarea>
+    <div id="slash-commands" role="listbox" aria-label="Slash commands" hidden></div>
+    <textarea id="message" rows="1" aria-label="Message" aria-autocomplete="list" aria-controls="slash-commands" placeholder="Message Claude" autocomplete="off"></textarea>
     <button type="button" id="send" disabled>Send</button>
   </div>
   <footer id="status" aria-label="Status of this thread"></footer>
