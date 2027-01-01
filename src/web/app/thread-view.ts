@@ -74,7 +74,6 @@ function itemElement(item: Item, toolsOpen: boolean): HTMLElement {
   // Escaped by the server (markdown-html.ts), and the page's policy runs no script in it.
   else element.innerHTML = item.html ?? '';
   if (item.rows) element.append(...item.rows.map((row) => el('div', 'answers', ...row.map((button) => buttonElement(button, item.message)))));
-  if (item.at) element.title = new Date(item.at).toLocaleString();
   return element;
 }
 
