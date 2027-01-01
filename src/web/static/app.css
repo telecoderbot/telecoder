@@ -89,7 +89,7 @@ a { color: var(--teal); }
 
 .tile.all .icon { background: var(--raised); color: var(--text); font-size: 20px; }
 .tile.working .icon { outline: 2px solid var(--teal); outline-offset: 2px; }
-.label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 1.35; color: var(--soft); }
+.label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: 11px; line-height: 1.25; color: var(--soft); }
 .tile.chosen .label { color: var(--text); }
 
 .badge {

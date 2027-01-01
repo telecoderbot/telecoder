@@ -2,7 +2,7 @@
 
 import type { ThreadInfo } from '../protocol.js';
 import { ago, el, setText } from './dom.js';
-import { nameProjects } from './projects.js';
+import { namesOfProjects } from './projects.js';
 import { describeState, orderThreads, searchThreads } from './search.js';
 
 /** More than this nobody scrolls through; another word in the search does more. */
@@ -46,7 +46,7 @@ export class ThreadList {
     // A search looks everywhere, in deleted threads too: finding one back is half the point of it.
     const candidates = searching ? [...this.threads()] : this.listed().filter((thread) => !this.project || thread.projectPath === this.project);
     const withProject = searching || !this.project;
-    const names = withProject ? nameProjects([...new Set(candidates.map((thread) => thread.projectPath))]) : undefined;
+    const names = withProject ? namesOfProjects(this.threads()) : undefined;
     const withBot = !withProject && new Set(candidates.map((thread) => thread.botId)).size > 1;
     const found = searching ? searchThreads(candidates, this.query) : orderThreads(candidates);
     this.shown = found.slice(0, MAX_ROWS);

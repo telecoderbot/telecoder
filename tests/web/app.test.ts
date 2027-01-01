@@ -99,6 +99,16 @@ describe('projects', () => {
       .map((project) => project.name)).toEqual(['a/shop', 'b/shop']);
   });
 
+  it('go by the name of the bot that is for them, when that says which one it is', () => {
+    const names = (...threads: ThreadInfo[]) => projectsOf(threads).map(({ name, short }) => `${short} ${name}`);
+    const jobs = thread('a', { projectPath: '/dev/sjs-ops', projectBot: 'Smart Job Seeker' });
+    expect(names(jobs, thread('b', { projectPath: '/dev/blog' }))).toEqual(['Bl blog', 'SJ Smart Job Seeker']);
+    expect(names(jobs, thread('b', { projectPath: '/dev/blog', projectBot: 'Smart Job Seeker' }))).toEqual(['Bl blog', 'SO sjs-ops']);
+    expect(names(thread('a', { projectPath: '/dev/x', projectBot: 'blog' }), thread('b', { projectPath: '/dev/blog' }))).toEqual(['Bl blog', 'X x']);
+    expect(searchThreads([jobs], 'job seeker')).toEqual([jobs]);
+    expect(searchThreads([jobs], 'mealplan')).toEqual([jobs]);
+  });
+
   it('have two letters and a colour of their own', () => {
     expect(['telecoder', 'sjs-ops', 'agent-browser', 'a/myShop', 'x', '.dotfiles', '3d_print', '--'].map(abbreviate))
       .toEqual(['Te', 'SO', 'AB', 'MS', 'X', 'Do', '3P', '?']);

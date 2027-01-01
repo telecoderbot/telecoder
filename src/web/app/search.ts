@@ -11,7 +11,7 @@ export function searchThreads(threads: ThreadInfo[], query: string): ThreadInfo[
   const found: Array<{ thread: ThreadInfo; rank: number }> = [];
   for (const thread of threads) {
     const name = plain(thread.name);
-    const place = `${name}\n${plain(thread.project)}\n${plain(thread.bot)}`;
+    const place = `${name}\n${plain(thread.project)}\n${plain(thread.projectBot ?? '')}\n${plain(thread.bot)}`;
     const everything = `${place}\n${plain(thread.prompt)}\n${plain(thread.reply)}`;
     if (!words.every((word) => everything.includes(word))) continue;
     const rank = words.every((word) => name.includes(word)) ? 0 : words.every((word) => place.includes(word)) ? 1 : 2;

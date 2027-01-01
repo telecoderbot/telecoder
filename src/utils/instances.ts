@@ -13,12 +13,15 @@ import { configFile } from './config-home.js';
 export interface BotInstance {
   name: string;
   botId: string;
+  /** The directory of the project it is for, as it is written there. */
+  home?: string;
 }
 
 interface RawEntry {
   name: string;
   token?: string;
   tokens?: string[];
+  overrides?: { HOME_PROJECT?: unknown };
 }
 
 interface RawConfig {
@@ -61,17 +64,19 @@ export function listAllBots(): BotInstance[] {
 
   const out: BotInstance[] = [];
   for (const entry of parsed.instances ?? []) {
+    const home = entry.overrides?.HOME_PROJECT;
+    const project = typeof home === 'string' && home ? { home } : {};
     if (entry.tokens?.length) {
       const total = entry.tokens.length;
       entry.tokens.forEach((token, i) => {
         const botId = token.split(':')[0];
         if (!botId) return;
-        out.push({ name: expandName(entry.name, i + 1, total), botId });
+        out.push({ name: expandName(entry.name, i + 1, total), botId, ...project });
       });
     } else if (entry.token) {
       const botId = entry.token.split(':')[0];
       if (!botId) continue;
-      out.push({ name: entry.name, botId });
+      out.push({ name: entry.name, botId, ...project });
     }
   }
 

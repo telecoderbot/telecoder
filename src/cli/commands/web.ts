@@ -116,6 +116,8 @@ export async function run(args: string[], io: CliIo): Promise<CommandResult> {
     address: settings?.address,
     build: getRunningBuild()?.builtAt,
     botNames: () => new Map(listAllBots().map((bot) => [bot.botId, bot.name])),
+    // Where a relative one starts is a setting of the bots'.
+    botHomes: () => new Map(listAllBots().flatMap(({ botId, home }) => (home && path.isAbsolute(home) ? [[botId, path.resolve(home)]] : []))),
   });
   const listen = (server: http.Server, at: string) => new Promise<void>((resolve, reject) => {
     server.once('error', reject);

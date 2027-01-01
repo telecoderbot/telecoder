@@ -9,7 +9,7 @@ import {
 import { createWebServer, isLocalHost, TAIL_ITEMS, type WebServer } from '../../src/web/server.js';
 import type { ItemsMessage, ThreadsMessage } from '../../src/web/protocol.js';
 import { TOKEN_FILE_NAME, webToken } from '../../src/web/token.js';
-import { BOT, makeFixture, reply, user, type Fixture } from './fixture.js';
+import { BOT, PROJECT, makeFixture, reply, user, type Fixture } from './fixture.js';
 
 let fixture: Fixture;
 let web: WebServer;
@@ -21,11 +21,14 @@ const threads = [
   { id: 3, title: 'Gone', records: [user('old')], deleted: true },
 ];
 
+const homes = new Map<string, string>();
+
 beforeEach(async () => {
+  homes.clear();
   fixture = makeFixture(threads);
   socketPath = path.join(fixture.dir, 'web.sock');
   web = createWebServer({
-    appDir: path.join(fixture.dir, 'app'), token: TOKEN, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch'), botNames: () => new Map([[BOT, 'Kitchen']]), settleMs: 0, build: 'build-1',
+    appDir: path.join(fixture.dir, 'app'), token: TOKEN, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch'), botNames: () => new Map([[BOT, 'Kitchen']]), botHomes: () => homes, settleMs: 0, build: 'build-1',
   });
   await new Promise<void>((resolve) => web.server.listen(socketPath, resolve));
 });
@@ -166,6 +169,17 @@ describe('the web server', () => {
     fs.writeFileSync(path.join(fixture.dir, `setmyname-lastsent-${BOT}.json`), JSON.stringify({ name: 'Chef' }));
     const { changed } = await app.next('threads', (data: ThreadsMessage) => data.changed !== undefined) as ThreadsMessage;
     expect(new Set(changed!.map((thread) => thread.bot))).toEqual(new Set(['Chef']));
+    app.close();
+  });
+
+  it('says which bot a project has of its own, if it has one', async () => {
+    homes.set(BOT, PROJECT);
+    const app = await listen('client-one');
+    const { all } = await app.next('threads') as ThreadsMessage;
+    expect(all!.map((thread) => thread.projectBot)).toEqual(['Kitchen', 'Kitchen', 'Kitchen']);
+    homes.set('701', PROJECT);
+    const { changed } = await app.next('threads', (data: ThreadsMessage) => data.changed !== undefined) as ThreadsMessage;
+    expect(changed!.map((thread) => thread.projectBot)).toEqual([undefined, undefined, undefined]);
     app.close();
   });
 

@@ -55,7 +55,7 @@ export class ProjectRail {
     if (tile.icon.style.getPropertyValue('--hue') !== String(project.hue)) tile.icon.style.setProperty('--hue', String(project.hue));
     setText(tile.name, project.name);
     setText(tile.badge, project.needsYou ? String(project.needsYou) : '');
-    const says = [project.path || 'All projects', project.needsYou && `${project.needsYou} want something from you`, project.working && 'working'];
+    const says = [project.path ? `${project.name}\n${project.path}` : 'All projects', project.needsYou && `${project.needsYou} want something from you`, project.working && 'working'];
     const title = says.filter(Boolean).join('\n');
     if (tile.element.title !== title) tile.element.title = title;
     const className = ['tile', !project.path && 'all', chosen && 'chosen', project.stopped && 'stopped', project.working && 'working'].filter(Boolean).join(' ');

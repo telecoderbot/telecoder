@@ -48,6 +48,8 @@ export interface ThreadInfo {
   name: string;
   project: string;
   projectPath: string;
+  /** The name of the bot that is for this project, if there is one such bot. */
+  projectBot?: string;
   botId: string;
   bot: string;
   state: ThreadState;

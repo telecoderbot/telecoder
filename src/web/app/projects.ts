@@ -37,7 +37,21 @@ export function nameProjects(paths: string[]): Map<string, string> {
   return names;
 }
 
-/** `sjs-ops` is SO, `telecoder` is Te. */
+/**
+ * What the projects of these threads are called: by the bot that is for it, as in
+ * Telegram, or else by directory. Also when the bot's name would fit another one too.
+ */
+export function namesOfProjects(threads: Iterable<Pick<ThreadInfo, 'projectPath' | 'projectBot'>>): Map<string, string> {
+  const bots = new Map([...threads].map((thread) => [thread.projectPath, thread.projectBot]));
+  const names = nameProjects([...bots.keys()]);
+  const result = new Map(names);
+  for (const [path, bot] of bots) {
+    if (bot && ![...bots].some(([other, its]) => other !== path && (its === bot || names.get(other) === bot))) result.set(path, bot);
+  }
+  return result;
+}
+
+/** `sjs-ops` is SO, `telecoder` is Te, and `TeleCoder` TC. */
 export function abbreviate(name: string): string {
   const words = (name.split('/').at(-1) ?? name).replace(/([a-z])([A-Z])/g, '$1 $2').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
   const [first = '?', second] = words;
@@ -67,7 +81,8 @@ export function colourProjects(paths: string[]): Map<string, number> {
 /** The projects of these threads, the one with the latest activity first. */
 export function projectsOf(threads: Iterable<ThreadInfo>): Project[] {
   const projects = new Map<string, Project>();
-  for (const thread of threads) {
+  const all = [...threads];
+  for (const thread of all) {
     let project = projects.get(thread.projectPath);
     if (!project) {
       project = { path: thread.projectPath, name: '', short: '', hue: 0, needsYou: 0, stopped: false, working: false, active: 0 };
@@ -79,7 +94,7 @@ export function projectsOf(threads: Iterable<ThreadInfo>): Project[] {
     // Looking something up in a deleted thread doesn't bring its project up.
     if (!thread.deleted) project.active = Math.max(project.active, lastActive(thread));
   }
-  const names = nameProjects([...projects.keys()]);
+  const names = namesOfProjects(all);
   const hues = colourProjects([...projects.keys()]);
   for (const project of projects.values()) {
     project.name = names.get(project.path)!;

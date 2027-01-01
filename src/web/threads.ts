@@ -169,14 +169,23 @@ export class ThreadStore {
   }
 
   /** Every thread, with what the bots say each is doing. A bot goes by its name in Telegram, or else by the one in `botNames`. */
-  list(statuses: Map<string, BotStatus>, botNames: Map<string, string>): Map<string, StoredThread> {
+  list(statuses: Map<string, BotStatus>, botNames: Map<string, string>, botHomes = new Map<string, string>()): Map<string, StoredThread> {
     const all = new Map<string, StoredThread>();
+    const nameOf = (botId: string) => this.bots.get(botId)?.name.get()?.name ?? botNames.get(botId) ?? statuses.get(botId)?.username;
+    const homes = [...botHomes.values()];
+    /** By directory. Of two bots for one project, neither is what it's called. */
+    const projectBots = new Map([...botHomes].flatMap(([botId, home]) => {
+      const name = homes.filter((other) => other === home).length === 1 && nameOf(botId);
+      return name ? [[home, name]] : [];
+    }));
     for (const [botId, files] of this.bots) {
       const status = statuses.get(botId);
-      const bot = files.name.get()?.name ?? botNames.get(botId) ?? status?.username ?? `Bot ${botId}`;
+      const bot = nameOf(botId) ?? `Bot ${botId}`;
       for (const thread of files.threads) {
         const now = thread.info.deleted ? undefined : status?.threads.get(thread.info.key.slice(botId.length + 1));
         const info: ThreadInfo = { ...thread.info, bot, state: now?.state ?? 'idle' };
+        const projectBot = projectBots.get(info.projectPath);
+        if (projectBot) info.projectBot = projectBot;
         if (now?.detail) info.detail = now.detail;
         if (now?.since) info.since = now.since;
         if (now?.questions) info.questions = now.questions.map(questionFor);
