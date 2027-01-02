@@ -31,7 +31,7 @@ export interface Page {
 
 export async function openChrome(
   url: string,
-  { width = 1400, height = 900, headers }: { width?: number; height?: number; headers?: Record<string, string> } = {},
+  { width = 1400, height = 900, headers, flags = [] }: { width?: number; height?: number; headers?: Record<string, string>; flags?: string[] } = {},
 ): Promise<Page> {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'telecoder-chrome-'));
   // Over a pipe: a debugging port would be open to every user of the machine.
@@ -40,7 +40,7 @@ export async function openChrome(
     // On a server it waits up to half a minute for a desktop's keyring otherwise.
     '--password-store=basic', '--use-mock-keychain',
     '--no-proxy-server', '--disable-background-networking', '--disable-sync', '--disable-extensions', '--disable-component-update',
-    '--remote-debugging-pipe', `--user-data-dir=${profile}`, `--window-size=${width},${height}`, 'about:blank',
+    '--remote-debugging-pipe', `--user-data-dir=${profile}`, `--window-size=${width},${height}`, ...flags, 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
   const toChrome = child.stdio[3] as Writable;

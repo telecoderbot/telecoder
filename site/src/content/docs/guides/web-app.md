@@ -199,6 +199,10 @@ sent stays there, to try again or edit. Threads in a group take messages in Tele
 
 What you sent has the time in its corner, with the day in front when that wasn't today.
 
+To scroll with the mouse alone, click the middle button in a thread or a list and move the mouse up or down. The
+further from where you clicked, the faster it goes. A click, a key or the wheel stops it. This is for browsers that don't
+do it themselves, like Chrome on Linux. If yours does, you get its own.
+
 The thread follows what comes in while you're at its end. Scroll up and it stays where you are.
 
 The buttons at the bottom right of the thread take you around in it:

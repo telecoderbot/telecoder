@@ -780,6 +780,104 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     expect(await page.evaluate('document.getElementById("to-end").hidden')).toBe(true);
   }, 20_000);
 
+  /** A middle click beside the text, where no link can be, and then the mouse this much further down. */
+  const middleClickAndMove = async (on: Page, by: number, { x = 430, y = 450 } = {}) => {
+    await mouse(on, 'mouseMoved', x, y);
+    await click(on, x, y, 'middle');
+    for (let n = 1; n <= 5; n++) await mouse(on, 'mouseMoved', x, y + (by * n) / 5);
+  };
+  const mouse = (on: Page, type: string, x: number, y: number, button = 'none') =>
+    on.send('Input.dispatchMouseEvent', { type, x, y, button, clickCount: type === 'mouseMoved' ? 0 : 1 });
+  const click = async (on: Page, x: number, y: number, button: string) => {
+    await mouse(on, 'mousePressed', x, y, button);
+    await mouse(on, 'mouseReleased', x, y, button);
+  };
+  const TOP = 'document.querySelector(".scroller:not(.away)").scrollTop';
+  const MARKER = 'document.querySelector(".autoscroll")';
+  const standsStill = async () => {
+    await page.until(`!${MARKER}`);
+    // What you see, and not scrollTop: that changes as the heights above turn out different from the guess.
+    const seen = '(() => { const item = document.elementFromPoint(800, 450).closest(".item, .content"); window.seen ??= item; return Math.round(window.seen.getBoundingClientRect().top); })()';
+    await page.evaluate('window.seen = undefined');
+    await settle(50);
+    const at = await page.evaluate<number>(seen);
+    await settle(200);
+    expect(Math.abs(await page.evaluate<number>(seen) - at)).toBeLessThan(2);
+  };
+
+  it('scrolls with the mouse after a middle click, until a click, a key or the wheel', async () => {
+    await page.press('End', ['ctrl']);
+    await page.until(`${TO_END} < 2`);
+    const end = await page.evaluate<number>(TOP);
+    const title = await page.evaluate('document.getElementById("title").textContent');
+
+    // Slow, close to where you clicked. It counts as leaving the end all the same.
+    await middleClickAndMove(page, -20);
+    await page.until(`${TO_END} > 45`);
+    await page.until('!document.getElementById("to-end").hidden');
+    await middleClickAndMove(page, 0);
+    await standsStill();
+
+    await middleClickAndMove(page, -150);
+    await page.until(`${TOP} < ${end - 800}`);
+    // On a thread in the list: this click stops the scrolling and opens nothing.
+    await click(page, 200, 300, 'left');
+    await standsStill();
+    expect(await page.evaluate('document.getElementById("title").textContent')).toBe(title);
+
+    const up = await page.evaluate<number>(TOP);
+    await middleClickAndMove(page, 150);
+    await page.until(`${TOP} > ${up + 200}`);
+    await page.press('Escape');
+    await standsStill();
+
+    await middleClickAndMove(page, 0);
+    await page.until(MARKER);
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 800, y: 450, deltaX: 0, deltaY: -50 });
+    await page.until(`!${MARKER}`);
+
+    // On a link it opens a tab, and in the message box it pastes.
+    const link = await page.evaluate<{ x: number; y: number }>(`(() => {
+      const shown = [...document.querySelectorAll('.scroller:not(.away) a[href]')].map((a) => a.getClientRects()[0]).find((r) => r && r.top > 150 && r.bottom < 700);
+      return { x: shown.x + 5, y: shown.y + 5 };
+    })()`);
+    const notStarted = `(() => { document.elementFromPoint(${link.x}, ${link.y}).dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true })); return ${MARKER}; })()`;
+    expect(await page.evaluate(notStarted)).toBeNull();
+    const box = await page.evaluate<{ x: number; y: number }>('(() => { const { x, y } = document.getElementById("message").getBoundingClientRect(); return { x: x + 20, y: y + 10 }; })()');
+    await middleClickAndMove(page, -100, box);
+    expect(await page.evaluate(MARKER)).toBeNull();
+    expect(page.errors).toEqual([]);
+    // It did, if an earlier test had something selected.
+    await page.evaluate('(() => { const box = document.getElementById("message"); box.value = ""; box.dispatchEvent(new Event("input", { bubbles: true })); })()');
+    await page.press('End', ['ctrl']);
+  }, 30_000);
+
+  it('leaves that to a browser that does it itself', async () => {
+    const other = await openChrome(`${await page.evaluate<string>('location.origin')}/#${TOKEN}`, { flags: ['--enable-features=MiddleClickAutoscroll'] });
+    try {
+      await other.until('document.querySelector(".scroller:not(.away) .item")');
+      await settle(500);
+      const end = await other.evaluate<number>(TOP);
+      await other.evaluate(`window.markers = 0; new MutationObserver(() => { if (${MARKER}) window.markers++; }).observe(document.body, { childList: true })`);
+      await middleClickAndMove(other, -150);
+      await other.until(`${TOP} < ${end - 500}`);
+      expect(await other.evaluate('window.markers')).toBe(0);
+
+      // And to one that says nothing about the click, yet scrolls.
+      await click(other, 430, 450, 'left');
+      await other.press('End', ['ctrl']);
+      await other.until(`${TO_END} < 2`);
+      await other.evaluate(`document.querySelector('.scroller:not(.away) .item').dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true, clientX: 800, clientY: 450 }))`);
+      await other.until(MARKER);
+      await other.evaluate(`window.own = setInterval(() => { document.querySelector(".scroller:not(.away)").scrollTop -= 3; }, 16)`);
+      await mouse(other, 'mouseMoved', 430, 350);
+      await other.until(`!${MARKER}`);
+      await other.evaluate('clearInterval(window.own)');
+    } finally {
+      await other.close();
+    }
+  }, 30_000);
+
   it('goes back to the very start of a long thread', async () => {
     await page.press('Home', ['ctrl']);
     await page.until('document.querySelector(".scroller:not(.away) .item").textContent.startsWith("Question 0:")');

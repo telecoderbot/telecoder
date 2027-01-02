@@ -3,6 +3,7 @@
 import type { ShortcutsMessage } from '../protocol.js';
 import { devicesPanel, setLoginPanel, signInPanel } from './access.js';
 import { ACTIONS, DEFAULT_KEYS, on, run, type ActionName } from './actions.js';
+import { setUpAutoscroll } from './autoscroll.js';
 import { byId, setText } from './dom.js';
 import { Composer } from './composer.js';
 import { Drafts, DRAFTS } from './drafts.js';
@@ -492,6 +493,8 @@ function searchKey(event: KeyboardEvent): boolean {
   } else return false;
   return true;
 }
+
+setUpAutoscroll();
 
 // Ahead of everything else in the page, so a key does one thing.
 window.addEventListener('keydown', (event) => {
