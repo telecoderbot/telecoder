@@ -10,6 +10,9 @@ const setThreadStatus = vi.fn();
 const threadsWithStatus = vi.fn((): string[] => []);
 vi.mock('../../src/telegram/thread-titles.js', () => ({ setThreadStatus, threadsWithStatus }));
 
+const isPutOff = vi.fn((_key: string) => false);
+vi.mock('../../src/claude/put-off.js', () => ({ isPutOff }));
+
 const { startWaiting, resetWaitingForTest } = await import('../../src/claude/waiting-on-user.js');
 import type { Context } from 'grammy';
 const mark = await import('../../src/telegram/waiting-mark.js');
@@ -19,6 +22,7 @@ const KEY = '42:7';
 beforeEach(() => {
   vi.useFakeTimers();
   setThreadStatus.mockClear();
+  isPutOff.mockReset().mockReturnValue(false);
   resetWaitingForTest();
   mark.resetWaitingMarkForTest();
   mark.initWaitingMark();
@@ -85,6 +89,43 @@ describe('waiting mark', () => {
     end();
     await vi.advanceTimersByTimeAsync(mark.END_GRACE_MS);
     expect(setThreadStatus).toHaveBeenLastCalledWith(KEY, '');
+  });
+
+  it('takes the mark off a question you put off, and puts it back when you bring that back', async () => {
+    startWaiting(KEY, 'question');
+    await vi.advanceTimersByTimeAsync(mark.MARK_DELAY_MS);
+    isPutOff.mockReturnValue(true);
+    mark.putOffChanged(KEY);
+    expect(setThreadStatus).toHaveBeenLastCalledWith(KEY, '');
+    isPutOff.mockReturnValue(false);
+    mark.putOffChanged(KEY);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setThreadStatus).toHaveBeenLastCalledWith(KEY, mark.WAITING_MARK);
+    expect(setThreadStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it('marks a thread with a question you put off once it has asked something else for a minute', async () => {
+    const end = startWaiting(KEY, 'question');
+    isPutOff.mockReturnValue(true);
+    mark.putOffChanged(KEY);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    end(true);
+    expect(setThreadStatus).not.toHaveBeenCalled();
+
+    isPutOff.mockReturnValue(false);
+    startWaiting(KEY, 'permission');
+    await vi.advanceTimersByTimeAsync(mark.MARK_DELAY_MS - 1);
+    expect(setThreadStatus).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(setThreadStatus.mock.calls).toEqual([[KEY, mark.WAITING_MARK]]);
+  });
+
+  it('leaves the mark off a question you put off when the bot restarts', async () => {
+    isPutOff.mockReturnValue(true);
+    startWaiting(KEY, 'question', Date.now() - 5 * 60_000);
+    mark.settleWaitingMarks();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(setThreadStatus).not.toHaveBeenCalled();
   });
 
   it('keeps the mark on a question that timed out until the user is back in the thread', async () => {

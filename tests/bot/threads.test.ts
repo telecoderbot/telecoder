@@ -25,6 +25,8 @@ vi.mock('../../src/bot/middleware/queued-messages.js', () => ({
 }));
 const hasRunningTasks = vi.fn((_key: string) => false);
 vi.mock('../../src/telegram/background-activity-card.js', () => ({ hasRunningTasks }));
+const putOff = new Set<string>();
+vi.mock('../../src/claude/put-off.js', () => ({ isPutOff: (key: string) => putOff.has(key) }));
 vi.mock('../../src/claude/scheduler.js', () => ({ scheduler: { listSchedules: () => [] } }));
 const judgeThreads = vi.fn();
 const keptVerdicts = new Map<string, string>();
@@ -125,6 +127,20 @@ describe('/threads', () => {
 
     startWaiting(keyOf(5), 'dialog', NOW - 20 * MIN)(true);
     expect(threads.threadState(keyOf(5))).toEqual({ state: 'waiting', detail: 'Claude Code dialog, timed out', since: NOW - 20 * MIN });
+  });
+
+  it('has the ones you put off in a group of their own', () => {
+    for (const id of [2, 3, 4]) {
+      thread(id, id);
+      putOff.add(keyOf(id));
+    }
+    putOff.delete(keyOf(3));
+    startWaiting(keyOf(2), 'question', NOW - 5 * MIN);
+    startWaiting(keyOf(3), 'question', NOW - 5 * MIN);
+    const rows = threads.surveyStatus(CHAT, NOW);
+    putOff.clear();
+    expect(rows.map(({ state }) => state)).toEqual(['later', 'waiting', 'unchecked']);
+    expect(threads.renderStatus(rows, {}).text.text).toContain('💤 For later (1)\n• proj · topic 2 · question · 5m');
   });
 
   it('says what goes on in a thread that waits on the user', () => {

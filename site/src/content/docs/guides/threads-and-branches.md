@@ -45,7 +45,8 @@ type yourself is never overwritten. Group topics keep the names you give them.
 
 A thread that has waited on you for a minute, on a question, a permission prompt or one of
 Claude Code's dialogs such as plan approval, gets a ❓ in front of its name, so the thread
-list shows where you're needed. It comes off once you answer. A question that times out
+list shows where you're needed. It comes off once you answer, or when you put the question off in
+[the web app](web-app.md#threads-and-their-status). A question that times out
 unanswered keeps it until you next send something or tap a button in that thread. A
 question you answer within the minute doesn't rename the thread at all, since each rename
 leaves a notice in it.
@@ -213,6 +214,7 @@ TeleCoder has noticed (see below).
   poll is open, or timed out and you haven't been back to the thread since, or a message set
   aside with `/later` asks whether to send it. Before it asks, a message set aside doesn't
   count. The longest wait comes first.
+- **💤 For later**: it waits on you too, but you put that off in the web app.
 - **⏳ Working**: a turn is running, messages wait for one, or a background task runs.
 - **🔸 Loose ends** and **✅ Done**: the thread has finished. Haiku reads the end of each, as
   for `/threadcleanup`, to tell finished work from a question you didn't answer or a next

@@ -50,7 +50,6 @@ function notify(sessionKey: string, waiting: boolean): void {
 export function startWaiting(sessionKey: string, kind: WaitKind, now = Date.now()): EndWait {
   const wait: Wait = { kind, since: now };
   let set = waits.get(sessionKey);
-  const first = (!set || set.size === 0) && !unanswered.has(sessionKey);
   // A new question takes over from one that went unanswered.
   unanswered.delete(sessionKey);
   if (!set) {
@@ -58,7 +57,7 @@ export function startWaiting(sessionKey: string, kind: WaitKind, now = Date.now(
     waits.set(sessionKey, set);
   }
   set.add(wait);
-  if (first) notify(sessionKey, true);
+  notify(sessionKey, true);
 
   let ended = false;
   return (timedOut = false) => {
@@ -110,13 +109,20 @@ export function waitingOn(sessionKey: string): { kind: WaitKind; since: number; 
   return oldest ? { kind: oldest.kind, since: oldest.since } : undefined;
 }
 
+/** When the session's last wait started, of the ones `waitingOn` looks at. */
+export function newestWait(sessionKey: string): number | undefined {
+  const set = waits.get(sessionKey);
+  if (!set || set.size === 0) return unanswered.get(sessionKey)?.since;
+  return Math.max(...[...set].map(({ since }) => since));
+}
+
 export function isWaitingOnUser(sessionKey: string): boolean {
   return (waits.get(sessionKey)?.size ?? 0) > 0 || unanswered.has(sessionKey);
 }
 
 /**
- * Be told when a session starts waiting on its user (no wait before) and when
- * it stops (no wait left). Returns the call that stops telling.
+ * Be told when a session starts waiting on its user, also on one thing more, and
+ * when it stops (no wait left). Returns the call that stops telling.
  */
 export function onWaitingChange(listener: (sessionKey: string, waiting: boolean) => void): () => void {
   listeners.add(listener);

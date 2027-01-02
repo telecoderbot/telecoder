@@ -9,14 +9,16 @@
  * mark off again, after a short grace in which another wait can follow (a
  * dialog several screens deep asks one question per screen). One that timed
  * out unanswered keeps it until the user next does something in the thread:
- * that's the thread they'd otherwise have to find again.
+ * that's the thread they'd otherwise have to find again. One that the user put
+ * off in the web app has none, until the thread waits on something else.
  *
  * The rename itself goes through thread-titles.ts, which holds it for the
  * cooldown and sends one per thread at a time.
  */
 
 import type { Bot, Context, NextFunction } from 'grammy';
-import { isWaitingOnUser, noteUserActivity, onWaitingChange, waitingOn } from '../claude/waiting-on-user.js';
+import { isPutOff } from '../claude/put-off.js';
+import { isWaitingOnUser, newestWait, noteUserActivity, onWaitingChange } from '../claude/waiting-on-user.js';
 import { getSessionKeyFromCtx } from '../utils/session-key.js';
 import { setThreadStatus, threadsWithStatus } from './thread-titles.js';
 
@@ -51,9 +53,9 @@ function waitStarted(sessionKey: string): void {
   clear(endTimers, sessionKey);
   if (marked.has(sessionKey) || markTimers.has(sessionKey)) return;
   // One from before a restart has waited a while already.
-  const waited = Date.now() - (waitingOn(sessionKey)?.since ?? Date.now());
+  const waited = Date.now() - (newestWait(sessionKey) ?? Date.now());
   later(markTimers, sessionKey, Math.max(0, MARK_DELAY_MS - waited), () => {
-    if (!isWaitingOnUser(sessionKey)) return;
+    if (!isWaitingOnUser(sessionKey) || isPutOff(sessionKey)) return;
     marked.add(sessionKey);
     setThreadStatus(sessionKey, WAITING_MARK);
   });
@@ -66,6 +68,17 @@ function waitEnded(sessionKey: string): void {
     if (!marked.delete(sessionKey)) return;
     setThreadStatus(sessionKey, '');
   });
+}
+
+/** The user put off what a thread waits on, or brought it back. */
+export function putOffChanged(sessionKey: string): void {
+  if (!isWaitingOnUser(sessionKey)) return;
+  if (!isPutOff(sessionKey)) {
+    waitStarted(sessionKey);
+    return;
+  }
+  clear(markTimers, sessionKey);
+  if (marked.delete(sessionKey)) setThreadStatus(sessionKey, '');
 }
 
 /** A message or tap from someone in a chat or thread: a question that went unanswered there has been seen. */
@@ -100,7 +113,7 @@ export function initWaitingMark(bot?: Bot): void {
  */
 export function settleWaitingMarks(): void {
   for (const sessionKey of threadsWithStatus()) {
-    if (isWaitingOnUser(sessionKey)) marked.add(sessionKey);
+    if (isWaitingOnUser(sessionKey) && !isPutOff(sessionKey)) marked.add(sessionKey);
     else if (!marked.has(sessionKey)) setThreadStatus(sessionKey, '');
   }
 }

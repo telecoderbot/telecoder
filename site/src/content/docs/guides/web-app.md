@@ -134,7 +134,8 @@ Don't want to answer now? Press **Not now** at the top of the thread, or Alt+L. 
 *For later*, and no longer counts in the number on its project, stays on top or comes up with Alt+W.
 The question stays open: you can still answer it, and if Claude stopped for it, Claude stays stopped.
 **Bring back** undoes it. When the thread asks something else, that counts again. This goes for every browser
-you use, and not for Telegram, where the ❓ in the thread's name and `/threads` stay as they are.
+you use, and for Telegram: the ❓ comes off the thread's name, and [`/threads`](threads-and-branches.md#which-threads-need-you)
+has the thread under *For later*. A question at the end of a reply never had a ❓, and stays under *Loose ends* there.
 
 Threads that wait on you are on top, the longest wait first. The rest are in the order
 Telegram has them in: the one with the latest message first, whether it's yours, Claude's or the

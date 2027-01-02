@@ -4,7 +4,7 @@ import * as http from 'http';
 import * as net from 'net';
 import * as path from 'path';
 import {
-  NotNowError, setMessageTaker, setStatusSource, setTapTaker, startWatchServer, stopWatchServer, type ThreadStatus, type WebMessage, type WebTap,
+  NotNowError, setMessageTaker, setPutOffListener, setStatusSource, setTapTaker, startWatchServer, stopWatchServer, type ThreadStatus, type WebMessage, type WebTap,
 } from '../../src/claude/pty-watch.js';
 import { createWebServer, isLocalHost, TAIL_ITEMS, type WebServer } from '../../src/web/server.js';
 import type { ItemsMessage, ThreadsMessage } from '../../src/web/protocol.js';
@@ -40,6 +40,7 @@ afterEach(async () => {
   setStatusSource(null);
   setMessageTaker(null);
   setTapTaker(null);
+  setPutOffListener(null);
   fixture.remove();
 });
 
@@ -264,7 +265,10 @@ describe('the web server', () => {
       (data.changed ?? data.all)!.some((thread) => thread.key === key(2) && thread.state === state && thread.putOff === putOff));
     const putOff = async (on: boolean) => (await request('/api/put-off', { method: 'POST', body: { key: key(2), putOff: on } })).status;
     await is('waiting');
+    const heard: string[] = [];
+    setPutOffListener((its) => heard.push(its));
     expect(await putOff(true)).toBe(200);
+    await vi.waitFor(() => expect(heard).toEqual(['5:2']));
     await is('waiting', true);
     expect(await putOff(false)).toBe(200);
     await is('waiting');

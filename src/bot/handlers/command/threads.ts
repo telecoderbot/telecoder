@@ -10,6 +10,7 @@
  *      secret request or poll is open, or timed out and you haven't been back
  *      since (waiting-on-user.ts), or a message is set aside and asks whether
  *      to send it.
+ *   💤 For later: the same, but you put it off in the web app.
  *   ⏳ Working: a turn is running, messages wait for one, or a background
  *      task runs.
  *   🔸 Loose ends / ✅ Done: finished. Haiku reads the end of each, as for
@@ -27,6 +28,7 @@ import type { Context } from 'grammy';
 import type { InlineKeyboardButton } from 'grammy/types';
 import { sessionHistory, type SessionHistoryEntry } from '../../../claude/session-history.js';
 import { judgeThreadsCached, type ThreadSummary, type ThreadVerdict } from '../../../claude/thread-judge-haiku.js';
+import { isPutOff } from '../../../claude/put-off.js';
 import { waitingOn, type WaitKind } from '../../../claude/waiting-on-user.js';
 import { hasRunningTasks } from '../../../telegram/background-activity-card.js';
 import { EntityText, type EntityMessage } from '../../../telegram/entities.js';
@@ -47,7 +49,7 @@ export const MAX_JUDGED = 40;
 export const MAX_LINES_PER_GROUP = 15;
 const MAX_NAME_CHARS = 48;
 
-export type ThreadState = 'waiting' | 'working' | 'open' | 'done' | 'unchecked';
+export type ThreadState = 'waiting' | 'later' | 'working' | 'open' | 'done' | 'unchecked';
 
 export interface StatusRow {
   sessionKey: string;
@@ -79,7 +81,7 @@ function nameOf(sessionKey: string, entry: SessionHistoryEntry): string {
 export const BACKGROUND_TASK = 'background task';
 
 export interface ThreadStanding {
-  state: ThreadState;
+  state: Exclude<ThreadState, 'later'>;
   detail?: string;
   since?: number;
   /** What goes on in a thread that waits on the user. */
@@ -119,7 +121,7 @@ export function surveyStatus(chatId: number, now = Date.now()): StatusRow[] {
       sessionKey,
       threadId: key.threadId,
       name: nameOf(sessionKey, entry),
-      state,
+      state: state === 'waiting' && isPutOff(sessionKey, entry.lastActivity) ? 'later' : state,
       ...(detail ? { detail } : {}),
       ageMs: Math.max(0, now - (since ?? lastUsed)),
       lastActivity: entry.lastActivity,
@@ -150,6 +152,7 @@ export function applyVerdicts(
 
 const GROUPS: Array<{ state: ThreadState; title: string }> = [
   { state: 'waiting', title: '❓ Waiting on you' },
+  { state: 'later', title: '💤 For later' },
   { state: 'working', title: '⏳ Working' },
   { state: 'open', title: '🔸 Loose ends' },
   { state: 'done', title: '✅ Done' },

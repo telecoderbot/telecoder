@@ -187,6 +187,7 @@ let messageTaker: WebMessageTaker | null = null;
 let tapTaker: WebTapTaker | null = null;
 let webThreads: WebThreads | null = null;
 let commandLister: CommandLister | null = null;
+let putOffListener: ((key: string) => void) | null = null;
 /** Who follows the status, what each was last told, and which threads they have open. */
 const statusFollowers = new Map<net.Socket, { told: string; open: string[] }>();
 let statusTimer: NodeJS.Timeout | null = null;
@@ -296,6 +297,11 @@ export function setWebThreads(threads: WebThreads | null): void {
 /** Who knows which slash commands there are. */
 export function setCommandLister(lister: CommandLister | null): void {
   commandLister = lister;
+}
+
+/** Who wants to know that the user put off what a thread waits on, or brought it back (put-off.ts). */
+export function setPutOffListener(listener: ((key: string) => void) | null): void {
+  putOffListener = listener;
 }
 
 async function listCommands(socket: net.Socket, id: string, key: string): Promise<void> {
@@ -444,6 +450,9 @@ function onConnection(socket: net.Socket): void {
         void putInTelegram(socket, request.id, request.key);
       } else if (request?.op === 'commands' && typeof request.id === 'string' && typeof request.key === 'string') {
         void listCommands(socket, request.id, request.key);
+      } else if (request?.op === 'put-off' && typeof request.key === 'string') {
+        putOffListener?.(request.key);
+        send(socket, { type: 'noted' });
       } else if (request?.op === 'tap' && typeof request.id === 'string' && typeof request.key === 'string'
         && typeof request.message === 'number' && typeof request.data === 'string') {
         void takeTap(socket, request.id, { key: request.key, message: request.message, data: request.data });

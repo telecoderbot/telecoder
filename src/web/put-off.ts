@@ -7,34 +7,20 @@
  */
 
 import * as path from 'path';
-import { z } from 'zod';
-import { ensureStateDir, readJsonFile, writeJsonFile } from '../utils/json-store.js';
+import { PUT_OFF_FILE_NAME, readPutOff, type PutOffMark } from '../claude/put-off-file.js';
+import { ensureStateDir, writeJsonFile } from '../utils/json-store.js';
 import type { StoredThread } from './threads.js';
 
-export const PUT_OFF_FILE_NAME = 'web-put-off.json';
-
-/** What tells a question from the next one in its thread. */
-const markSchema = z.object({
-  state: z.enum(['waiting', 'asks']),
-  /** When the wait started, or else the turn that was the last one then. */
-  when: z.union([z.number(), z.string()]),
-  questions: z.array(z.number()),
-});
-type Mark = z.infer<typeof markSchema>;
-const fileSchema = z.object({ threads: z.record(z.string(), markSchema) });
-
-function markOf({ info, lastTurn }: StoredThread): Mark | undefined {
+function markOf({ info, lastTurn }: StoredThread): Omit<PutOffMark, 'at'> | undefined {
   if (info.state !== 'waiting' && info.state !== 'asks') return undefined;
   return { state: info.state, when: info.since ?? lastTurn, questions: (info.questions ?? []).map(({ id }) => id) };
 }
 
 export class PutOff {
-  private readonly file: string;
-  private marks: Map<string, Mark>;
+  private marks: Map<string, PutOffMark>;
 
   constructor(private readonly dir: string) {
-    this.file = path.join(dir, PUT_OFF_FILE_NAME);
-    this.marks = new Map(Object.entries(readJsonFile(this.file, fileSchema, 'Web')?.threads ?? {}));
+    this.marks = new Map(Object.entries(readPutOff(dir)));
   }
 
   has(thread: StoredThread): boolean {
@@ -44,15 +30,19 @@ export class PutOff {
     return now !== undefined && now.state === mark!.state && now.when === mark!.when && now.questions.every((id) => mark!.questions.includes(id));
   }
 
-  /** Put off what a thread asks, or bring it back. False when it asks nothing. `threads` are all there are: what it has of others goes. */
+  /**
+   * Put off what a thread asks, or bring it back. False when it asks nothing.
+   * `threads` are all there are: what it has of others goes.
+   */
   set(thread: StoredThread, putOff: boolean, threads: ReadonlyMap<string, StoredThread>): boolean {
     const mark = markOf(thread);
     if (putOff && !mark) return false;
-    if (putOff) this.marks.set(thread.info.key, mark!);
-    else this.marks.delete(thread.info.key);
-    this.marks = new Map([...this.marks].filter(([key]) => threads.has(key)));
+    const marks = new Map([...this.marks].filter(([key]) => threads.has(key)));
+    if (putOff) marks.set(thread.info.key, { ...mark!, at: Date.now() });
+    else marks.delete(thread.info.key);
     ensureStateDir(this.dir, 'Web');
-    writeJsonFile(this.file, { threads: Object.fromEntries(this.marks) }, 'Web');
+    writeJsonFile(path.join(this.dir, PUT_OFF_FILE_NAME), { threads: Object.fromEntries(marks) }, 'Web', { rethrow: true });
+    this.marks = marks;
     return true;
   }
 }

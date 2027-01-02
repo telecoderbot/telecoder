@@ -47,7 +47,7 @@ import { actionLogger } from './telegram/action-logger.js';
 import { settleOpenQuestions } from './startup/open-questions.js';
 import { notifyInterruptedSessions } from './startup/notices.js';
 import { finishRestartStatus } from './restart-status.js';
-import { settleWaitingMarks } from './telegram/waiting-mark.js';
+import { putOffChanged, settleWaitingMarks } from './telegram/waiting-mark.js';
 import { beginClosing, unlessClosing } from './utils/closing.js';
 import { tickWasStalled } from './utils/host-stall.js';
 import { EXIT_TELEGRAM_UNAVAILABLE } from './utils/exit-codes.js';
@@ -57,7 +57,7 @@ import { verifyBotTokenOrExit } from './startup/verify-token.js';
 import { warnIfClaudeNotLoggedIn } from './claude/claude-auth.js';
 import { loadsUserSetup } from './claude/pty-spawn-config.js';
 import { redactSecrets, sanitizeError } from './utils/sanitize.js';
-import { setCommandLister, setMessageTaker, setStatusSource, setTapTaker, setWebThreads, startWatchServer, stopWatchServer } from './claude/pty-watch.js';
+import { setCommandLister, setMessageTaker, setPutOffListener, setStatusSource, setTapTaker, setWebThreads, startWatchServer, stopWatchServer } from './claude/pty-watch.js';
 import { takeWebTap } from './bot/web-taps.js';
 import { putInTelegram, startWebThread } from './bot/web-threads.js';
 import { judgeForWeb, threadDetails, webStatus } from './bot/web-status.js';
@@ -328,6 +328,7 @@ async function main() {
   setMessageTaker((message) => takeWebMessage(bot, message));
   setTapTaker((tap) => takeWebTap(bot, tap));
   setCommandLister(commandsForWeb);
+  setPutOffListener(putOffChanged);
   setWebThreads({ start: (message) => startWebThread(bot, message), putInTelegram: (key) => putInTelegram(bot, key) });
 
   // The recap in recently used chats after a restart that ended Claude Code

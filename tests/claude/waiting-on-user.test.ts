@@ -17,7 +17,7 @@ const KEY = '42:7';
 beforeEach(() => resetWaitingForTest());
 
 describe('waiting on the user', () => {
-  it('tells when the first wait starts and the last one ends', () => {
+  it('tells when a wait starts and the last one ends', () => {
     const changes: Array<[string, boolean]> = [];
     onWaitingChange((key, waiting) => changes.push([key, waiting]));
 
@@ -30,7 +30,7 @@ describe('waiting on the user', () => {
     endB();
 
     expect(isWaitingOnUser(KEY)).toBe(false);
-    expect(changes).toEqual([[KEY, true], [KEY, false]]);
+    expect(changes).toEqual([[KEY, true], [KEY, true], [KEY, false]]);
   });
 
   it('ends a wait however the work ends', async () => {
@@ -89,7 +89,7 @@ describe('waiting on the user', () => {
     expect(waitingOn(KEY)).toEqual({ kind: 'dialog', since: 2000 });
     end();
     expect(isWaitingOnUser(KEY)).toBe(false);
-    expect(changes).toEqual([true, false]);
+    expect(changes).toEqual([true, true, false]);
   });
 
   it('counts a form or secret request, and a poll', () => {

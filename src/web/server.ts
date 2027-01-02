@@ -44,7 +44,7 @@ import type {
   BotsMessage, CommandsAnswer, DevicesAnswer, HandledMessage, HelloMessage, IconsMessage, ItemsMessage, LoginHeader, NewLoginAnswer, SendAnswer, StartAnswer, TapAnswer,
   TelegramAnswer, ThreadInfo, ThreadsMessage,
 } from './protocol.js';
-import { BotAwayError, commandsOfBot, MessageRefusedError, putInTelegram, sendToBot, startInBot, tapInBot } from './send.js';
+import { BotAwayError, commandsOfBot, MessageRefusedError, putInTelegram, sendToBot, startInBot, tapInBot, tellPutOff } from './send.js';
 import { PutOff } from './put-off.js';
 import { readShortcuts } from './shortcuts-file.js';
 import { tokenCheck } from './token.js';
@@ -598,6 +598,8 @@ export function createWebServer(options: WebServerOptions): WebServer {
       const asked = putOffSchema.safeParse(await readBody(request));
       if (!asked.success) throw new HttpError(400, 'Not a thread');
       if (!putOff.set(threadOr404(asked.data.key), asked.data.putOff, threads)) throw new HttpError(409, 'It asks nothing any more');
+      // For the ❓ in Telegram. A bot that isn't there reads it when it starts.
+      withBot(asked.data.key, tellPutOff).catch((err: unknown) => console.debug('[Web] Could not tell the bot:', sanitizeError(err)));
       update();
       json(response, {});
     } else if (request.method === 'POST' && url.pathname === '/api/commands') {
