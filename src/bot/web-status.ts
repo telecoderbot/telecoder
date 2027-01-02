@@ -9,6 +9,7 @@
  *
  * A thread whose turn is over while a background task runs is read as well: a
  * question at the end of its last reply can be answered before the task is done.
+ * Of a thread that asks something, Haiku then quotes the words that do.
  */
 
 import { sessionHistory } from '../claude/session-history.js';
@@ -16,7 +17,7 @@ import { hasPendingForm } from '../claude/ask-user-form.js';
 import { isQuestionPending } from '../claude/ask-user.js';
 import type { ThreadDetails, ThreadStatus } from '../claude/pty-watch.js';
 import { hasPendingSecret } from '../claude/secret-request.js';
-import { judgeThreadsCached, keptVerdict, type JudgeItem } from '../claude/thread-judge-haiku.js';
+import { judgeThreadsCached, keptQuote, keptVerdict, quoteKept, type JudgeItem } from '../claude/thread-judge-haiku.js';
 import { getPtyProvider } from '../providers/claude-provider.js';
 import { getActiveProviderName, getEffort, getModel } from '../providers/provider-router.js';
 import { feedOf, type FeedEntry } from '../telegram/chat-feed.js';
@@ -41,7 +42,7 @@ export function openQuestions(sessionKey: string): FeedEntry[] {
   ];
 }
 
-function survey(): { threads: ThreadStatus[]; unjudged: JudgeItem[] } {
+function survey(): { threads: ThreadStatus[]; unjudged: JudgeItem[]; unquoted: JudgeItem[] } {
   const threads: ThreadStatus[] = [];
   const finished: JudgeItem[] = [];
   const inBackground = new Set<string>();
@@ -68,30 +69,37 @@ function survey(): { threads: ThreadStatus[]; unjudged: JudgeItem[] } {
   }
   finished.sort((a, b) => b.stamp.localeCompare(a.stamp));
   const unjudged: JudgeItem[] = [];
-  const asking = new Set<string>();
+  const unquoted: JudgeItem[] = [];
+  const asking = new Map<string, Pick<ThreadStatus, 'asked'>>();
   finished.forEach((item, i) => {
     const key = item.sessionKey;
     const verdict = keptVerdict(key, item.stamp);
-    if (verdict === 'asks') asking.add(key);
-    if (verdict && !inBackground.has(key)) threads.push({ key, state: verdict });
+    const asked = keptQuote(key, item.stamp);
+    const quote = asked ? { asked } : {};
+    if (verdict === 'asks') {
+      asking.set(key, quote);
+      if (asked === undefined && i < MAX_JUDGED) unquoted.push(item);
+    }
+    if (verdict && !inBackground.has(key)) threads.push({ key, state: verdict, ...quote });
     else if (!verdict && i < MAX_JUDGED) unjudged.push(item);
   });
   // Finished or not is for when the task is done. A question is there now.
   for (const key of inBackground) {
-    threads.push(asking.has(key) ? { key, state: 'asks', meanwhile: BACKGROUND_TASK } : { key, state: 'working', detail: BACKGROUND_TASK });
+    threads.push(asking.has(key) ? { key, state: 'asks', meanwhile: BACKGROUND_TASK, ...asking.get(key) } : { key, state: 'working', detail: BACKGROUND_TASK });
   }
-  return { threads, unjudged };
+  return { threads, unjudged, unquoted };
 }
 
 export function webStatus(): { threads: ThreadStatus[]; unjudged: number } {
-  const { threads, unjudged } = survey();
-  return { threads, unjudged: unjudged.length };
+  const { threads, unjudged, unquoted } = survey();
+  return { threads, unjudged: unjudged.length + unquoted.length };
 }
 
-/** Have Haiku read the threads that changed since it last did. False when it couldn't. */
+/** Have Haiku read the threads that changed since it last did, and quote what they ask. False when it couldn't. */
 export async function judgeForWeb(): Promise<boolean> {
   const { unjudged } = survey();
-  return unjudged.length === 0 || !(await judgeThreadsCached(unjudged)).failed;
+  if (unjudged.length > 0 && (await judgeThreadsCached(unjudged)).failed) return false;
+  return quoteKept(survey().unquoted);
 }
 
 /**

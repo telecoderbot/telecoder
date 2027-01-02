@@ -12,6 +12,7 @@
 import type { Item, ItemButton } from '../protocol.js';
 import type { Conversation } from './conversation.js';
 import { clock, el } from './dom.js';
+import { rangeOf } from './find-words.js';
 import { describePending, type PendingMessage } from './pending.js';
 
 /** Items drawn when a thread opens, and how many more each time you near the top. */
@@ -106,6 +107,15 @@ function same(a: Item | undefined, b: Item | undefined): boolean {
     && JSON.stringify(a.rows) === JSON.stringify(b.rows));
 }
 
+/** Where the last reply says `words`. */
+function findAsked(content: HTMLElement, words: string): Range | undefined {
+  for (let item = content.lastElementChild; item && !item.matches('.prompt'); item = item.previousElementSibling) {
+    const range = item.matches('.reply') ? rangeOf(item, words) : undefined;
+    if (range) return range;
+  }
+  return undefined;
+}
+
 /** Whether a prompt starts above the top of the screen. */
 function isAbove(prompt: Element, top: number): boolean {
   return prompt.getBoundingClientRect().top < top - 4;
@@ -117,6 +127,8 @@ export class ThreadView {
   private current: Pane | undefined;
   private toolsOpen = false;
   private day = new Date().toDateString();
+  /** What the highlighted question was last looked up for. */
+  private marked: { pane?: Pane; conversation?: Conversation; asked?: string } = {};
   private readonly loading = el('p', 'empty', 'Loading…');
   /** Heights change as items come into view, and with the window: the end stays in view then. */
   private readonly resized = new ResizeObserver(() => {
@@ -131,6 +143,8 @@ export class ThreadView {
       older: (key: string, limit: number) => Promise<void>;
       pending: (key: string) => PendingMessage[];
       isWorking: (key: string) => boolean;
+      /** The words of the last reply that ask you something. */
+      asked: (key: string) => string | undefined;
       /** Press a button of something the bot said. Resolves with what it says to that, if anything. */
       press: (key: string, message: number, data: string) => Promise<string | undefined>;
     },
@@ -171,6 +185,7 @@ export class ThreadView {
       this.resized.disconnect();
     }
     this.current = pane;
+    this.markAsked();
     if (!pane) {
       this.showJumps();
       this.host.append(this.loading);
@@ -260,7 +275,22 @@ export class ThreadView {
 
   /** What is below the conversation changed. */
   updateTail(key: string): void {
-    if (this.current?.key === key) this.drawTail(this.current);
+    if (this.current?.key !== key) return;
+    this.markAsked();
+    this.drawTail(this.current);
+  }
+
+  /** Highlight what the thread asks you. Drawn by app.css over the text, which itself stays as it is. */
+  private markAsked(): void {
+    const pane = this.current;
+    const asked = pane && this.source.asked(pane.key);
+    const { marked } = this;
+    // A browser without highlights shows the text without.
+    if (!('highlights' in CSS) || (marked.pane === pane && marked.conversation === pane?.conversation && marked.asked === asked)) return;
+    this.marked = { pane, conversation: pane?.conversation, asked };
+    const range = pane && asked ? findAsked(pane.content, asked) : undefined;
+    if (range) CSS.highlights.set('asked', new Highlight(range));
+    else CSS.highlights.delete('asked');
   }
 
   private drawTail({ key, tail }: Pane): void {

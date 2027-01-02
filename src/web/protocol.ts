@@ -63,6 +63,8 @@ export interface ThreadInfo {
   putOff?: true;
   /** When the wait started, for one that waits. */
   since?: number;
+  /** For `asks`: the words of the last reply that ask it. Quoted by Haiku, so they may not be there to the letter. */
+  asked?: string;
   questions?: Question[];
   details?: ThreadDetails;
   /** When it last got a message, or a turn in it started or ended. */

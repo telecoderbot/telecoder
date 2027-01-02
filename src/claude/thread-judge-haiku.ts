@@ -12,7 +12,8 @@
  * out of format) gives no guess, and /threadcleanup says so.
  *
  * /threads and the web app (bot/web-status.ts) show the same guess. The web app
- * also tells apart the loose end that is a question to the user. Verdicts are
+ * also tells apart the loose end that is a question to the user, and has the
+ * words that ask it quoted (question-quote-haiku.ts). Verdicts are
  * kept on disk: a restart of every bot would otherwise ask about every thread
  * again.
  */
@@ -21,6 +22,7 @@ import * as path from 'path';
 import { z } from 'zod';
 import { BOT_ID } from '../config.js';
 import { ensureStateDir, getStateDir, readJsonFile, writeJsonFile } from '../utils/json-store.js';
+import { quoteQuestions } from './question-quote-haiku.js';
 import { sideCallText } from './side-call-options.js';
 
 const JUDGE_TIMEOUT_MS = 45_000;
@@ -102,10 +104,18 @@ export async function judgeThreads(threads: ThreadSummary[]): Promise<Array<Exac
 /** Verdicts kept per thread, for as long as the thread hasn't moved on. */
 const MAX_CACHED_VERDICTS = 500;
 const keptSchema = z.object({
-  verdicts: z.array(z.tuple([z.string(), z.object({ stamp: z.string(), verdict: z.enum(['done', 'open', 'asks']) })])),
+  verdicts: z.array(z.tuple([z.string(), z.object({
+    stamp: z.string(), verdict: z.enum(['done', 'open', 'asks']), asked: z.string().optional(),
+  })])),
 });
+interface Kept {
+  stamp: string;
+  verdict: ExactVerdict;
+  /** For `asks`: the words of the reply that ask it. Empty when there were none to quote, not there until Haiku was asked. */
+  asked?: string;
+}
 /** Loaded on first use. */
-let kept: Map<string, { stamp: string; verdict: ExactVerdict }> | undefined;
+let kept: Map<string, Kept> | undefined;
 
 function verdictFile(): string {
   return path.join(getStateDir(), `thread-verdicts-${BOT_ID}.json`);
@@ -120,6 +130,17 @@ function verdictCache(): NonNullable<typeof kept> {
 export function keptVerdict(sessionKey: string, stamp: string): ExactVerdict | undefined {
   const hit = verdictCache().get(sessionKey);
   return hit?.stamp === stamp ? hit.verdict : undefined;
+}
+
+/** The words that ask something, in a thread whose verdict is `asks`. */
+export function keptQuote(sessionKey: string, stamp: string): string | undefined {
+  const hit = verdictCache().get(sessionKey);
+  return hit?.stamp === stamp ? hit.asked : undefined;
+}
+
+function saveVerdicts(): void {
+  ensureStateDir(getStateDir(), 'ThreadJudge');
+  writeJsonFile(verdictFile(), { verdicts: [...verdictCache()] }, 'ThreadJudge');
 }
 
 export interface JudgeItem {
@@ -158,9 +179,22 @@ export async function judgeThreadsCached(
   while (cache.size > MAX_CACHED_VERDICTS) {
     cache.delete(cache.keys().next().value!);
   }
-  ensureStateDir(getStateDir(), 'ThreadJudge');
-  writeJsonFile(verdictFile(), { verdicts: [...cache] }, 'ThreadJudge');
+  saveVerdicts();
   return { verdicts, failed: false };
+}
+
+/** Have Haiku quote what these threads ask, and keep that with their verdicts. False when it couldn't. */
+export async function quoteKept(items: JudgeItem[], quote: typeof quoteQuestions = quoteQuestions): Promise<boolean> {
+  if (items.length === 0) return true;
+  // What the verdict was based on, so the question is in it.
+  const quotes = await quote(items.map(({ summary }) => clip(summary.lastReply, MAX_REPLY_CHARS, true)));
+  if (!quotes) return false;
+  items.forEach(({ sessionKey, stamp }, i) => {
+    const hit = verdictCache().get(sessionKey);
+    if (hit?.stamp === stamp) hit.asked = quotes[i] ?? '';
+  });
+  saveVerdicts();
+  return true;
 }
 
 /** Test hook: forget every kept verdict; `reload` leaves the ones on disk to be read again. */

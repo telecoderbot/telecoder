@@ -29,10 +29,13 @@ const putOff = new Set<string>();
 vi.mock('../../src/claude/put-off.js', () => ({ isPutOff: (key: string) => putOff.has(key) }));
 vi.mock('../../src/claude/scheduler.js', () => ({ scheduler: { listSchedules: () => [] } }));
 const judgeThreads = vi.fn();
-const keptVerdicts = new Map<string, string>();
+const quoteKept = vi.fn(async (_items: Array<{ sessionKey: string }>) => true);
+const keptVerdicts = new Map<string, { verdict: string; asked?: string }>();
 vi.mock('../../src/claude/thread-judge-haiku.js', () => ({
   judgeThreads,
-  keptVerdict: (key: string) => keptVerdicts.get(key),
+  keptVerdict: (key: string) => keptVerdicts.get(key)?.verdict,
+  keptQuote: (key: string) => keptVerdicts.get(key)?.asked,
+  quoteKept,
   judgeThreadsCached: async (items: Array<{ summary: unknown }>) => {
     const verdicts = await judgeThreads(items.map((i) => i.summary));
     return verdicts ? { verdicts, failed: false } : { verdicts: items.map(() => undefined), failed: true };
@@ -198,13 +201,13 @@ describe('webStatus', () => {
     history.get(keyOf(5))!.lastAssistantPreview = undefined;
     startWaiting(keyOf(1), 'question', NOW);
     pendingWork.mockImplementation((key) => (key === keyOf(2) ? 'working' : undefined));
-    keptVerdicts.set(keyOf(3), 'asks');
+    keptVerdicts.set(keyOf(3), { verdict: 'asks', asked: 'Push it?' });
     judgeThreads.mockReset().mockResolvedValue(['done']);
     expect(webStatus()).toEqual({
       threads: [
         { key: keyOf(1), state: 'waiting', detail: 'question', since: NOW },
         { key: keyOf(2), state: 'working' },
-        { key: keyOf(3), state: 'asks' },
+        { key: keyOf(3), state: 'asks', asked: 'Push it?' },
       ],
       unjudged: 1,
     });
@@ -218,14 +221,30 @@ describe('webStatus', () => {
     resetWaitingForTest();
   });
 
+  it('has what a thread asks quoted once its verdict is there, which counts as something to read', async () => {
+    for (const id of [1, 2, 3]) thread(id, id);
+    keptVerdicts.set(keyOf(1), { verdict: 'asks' });
+    keptVerdicts.set(keyOf(2), { verdict: 'asks', asked: '' });
+    keptVerdicts.set(keyOf(3), { verdict: 'done' });
+    expect(webStatus()).toEqual({
+      threads: [{ key: keyOf(1), state: 'asks' }, { key: keyOf(2), state: 'asks' }, { key: keyOf(3), state: 'done' }], unjudged: 1,
+    });
+    judgeThreads.mockReset();
+    quoteKept.mockClear().mockResolvedValueOnce(false);
+    expect(await judgeForWeb()).toBe(false);
+    expect(quoteKept.mock.calls[0]![0].map(({ sessionKey }) => sessionKey)).toEqual([keyOf(1)]);
+    expect(judgeThreads).not.toHaveBeenCalled();
+    keptVerdicts.clear();
+  });
+
   it('has a question at the end of a turn that left a background task running', async () => {
     for (const id of [1, 2, 3]) thread(id, id);
     hasRunningTasks.mockImplementation(() => true);
-    keptVerdicts.set(keyOf(1), 'asks');
-    keptVerdicts.set(keyOf(2), 'done');
+    keptVerdicts.set(keyOf(1), { verdict: 'asks', asked: 'Which one?' });
+    keptVerdicts.set(keyOf(2), { verdict: 'done' });
     expect(webStatus()).toEqual({
       threads: [
-        { key: keyOf(1), state: 'asks', meanwhile: 'background task' },
+        { key: keyOf(1), state: 'asks', meanwhile: 'background task', asked: 'Which one?' },
         { key: keyOf(2), state: 'working', detail: 'background task' },
         { key: keyOf(3), state: 'working', detail: 'background task' },
       ],

@@ -3,6 +3,7 @@ import { ACTION_NAMES, DEFAULT_KEYS } from '../../src/web/app/actions.js';
 import { applyItems, prependItems } from '../../src/web/app/conversation.js';
 import { clock } from '../../src/web/app/dom.js';
 import { Drafts, DRAFTS } from '../../src/web/app/drafts.js';
+import { findWords } from '../../src/web/app/find-words.js';
 import { bind, isForBox, isTyping, namesOf, normalizeKeys, showKeys } from '../../src/web/app/keys.js';
 import { describeNew, newThreadIn, projectOfNew, threadLike } from '../../src/web/app/new-thread.js';
 import { describePending, Pending } from '../../src/web/app/pending.js';
@@ -16,6 +17,24 @@ describe('the time of what you sent', () => {
     const now = new Date(2026, 11, 2, 0, 5).getTime();
     expect(clock(new Date(2026, 11, 2, 0, 1).getTime(), now)).toMatch(/^\D*(?:12|0?0|24):01\D*$/);
     expect(clock(new Date(2026, 11, 1, 23, 58).getTime(), now)).toMatch(/\b1\b.*:58/);
+  });
+});
+
+describe('finding what a reply asks', () => {
+  const found = (text: string, words: string) => {
+    const at = findWords(text, words);
+    return at && text.slice(at.start, at.end);
+  };
+
+  it('finds a quote of the markdown in the text as it is drawn', () => {
+    expect(found('Done.Want me to push it to main (see the docs)? Or not.', 'Want me to **push it** to `main` (see [the docs](https://example.com/a1))?')).toBe('Want me to push it to main (see the docs)?');
+    expect(found('Your turn:\n  Is it 👍 or not?', '2. Is it 👍  or not')).toBe('Is it 👍 or not?');
+  });
+
+  it('takes the last of two, and nothing that is not there or too short to tell', () => {
+    expect(findWords('Push it? No: push it?', 'push it?')).toEqual({ start: 13, end: 21 });
+    expect(found('Want me to push?', 'Want me to commit?')).toBeUndefined();
+    expect(found('So, ok?', 'ok?')).toBeUndefined();
   });
 });
 

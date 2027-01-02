@@ -511,6 +511,21 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     await page.until(`${button}.hidden`);
   });
 
+  it('highlights the words that ask you something, for as long as they do', async () => {
+    const marked = '[...(CSS.highlights.get("asked") ?? [])].map(String).join()';
+    fixture.append(1, user('and now?'), reply('Shall I **push** it to `main`?\n\nThe tests pass.'));
+    await page.until('document.querySelector(".scroller:not(.away) .content").lastElementChild.textContent.includes("The tests pass.")');
+    status.push({ key: '5:1', state: 'asks', asked: 'Shall I **push** it to `main`?' });
+    await page.until(`${marked} === "Shall I push it to main?"`);
+    // Another thread has its own, or none.
+    await page.press('ArrowDown', ['alt']);
+    expect(await page.evaluate(marked)).toBe('');
+    await page.press('ArrowUp', ['alt']);
+    await page.until(`${marked} === "Shall I push it to main?"`);
+    status.length = 0;
+    await page.until(`${marked} === ""`);
+  });
+
   it('shows what the bot says itself, and presses its buttons', async () => {
     const entry = { kind: 'said', sessionKey: '5:1', chatId: 5, messageId: 9 };
     const model = (text: string, ...labels: string[]) => ({

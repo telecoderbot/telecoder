@@ -201,12 +201,14 @@ export class ThreadStore {
         if (now?.detail) info.detail = now.detail;
         if (now?.meanwhile) info.meanwhile = now.meanwhile;
         if (now?.since) info.since = now.since;
+        if (now?.asked) info.asked = now.asked;
         if (now?.questions) info.questions = now.questions.map(questionFor);
         // A verdict comes from a preview the bot keeps for good. Without the log there is nothing left to answer or go on with.
         if (VERDICTS.has(info.state) && !(thread.conversation && fs.existsSync(thread.conversation.file))) {
           info.state = info.meanwhile ? 'working' : 'idle';
           if (info.meanwhile) info.detail = info.meanwhile;
           delete info.meanwhile;
+          delete info.asked;
         }
         const details = thread.info.deleted ? undefined : status?.details[thread.info.key.slice(botId.length + 1)];
         if (details) info.details = details;

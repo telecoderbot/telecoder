@@ -133,6 +133,7 @@ const view = new ThreadView(byId('pane'), {
   older: (key, limit) => store.older(key, limit),
   pending: (key) => store.pending.of(key),
   isWorking: (key) => isWorking(store.threads.get(key)),
+  asked: (key) => store.threads.get(key)?.asked,
   press: (key, message, data) => store.tap(key, message, data),
 }, { start: byId('to-start'), previous: byId('to-previous'), next: byId('to-next'), end: byId('to-end') });
 const composer = new Composer(box, byId<HTMLButtonElement>('send'), useSuggestion, drafts, (key, text) => {

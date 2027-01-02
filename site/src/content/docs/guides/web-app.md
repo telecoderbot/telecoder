@@ -127,6 +127,10 @@ Next to the projects are the threads of the one you're in, each with how it's do
 | Unfinished | Its turn is over, with loose ends |
 | Finished | Its turn is over, and the work looks done |
 
+In a thread that asked you something, the words that ask it are highlighted, so you don't have to
+look for them in a long reply. Haiku picks them too, so now and then it marks another sentence than
+you would, or none.
+
 A question you can answer shows right away, also when something is still going on. The status then
 says both, like *Asked you something · background task*, and the dot gets a turning ring
 around it. *Still working* means nobody answered in time and Claude went on without the answer.

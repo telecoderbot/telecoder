@@ -103,6 +103,8 @@ export interface ThreadStatus {
   meanwhile?: 'working' | 'background task';
   /** When the wait started. */
   since?: number;
+  /** For `asks`: the words of the last reply that ask it, as Haiku quotes them. */
+  asked?: string;
   questions?: ThreadQuestion[];
 }
 
