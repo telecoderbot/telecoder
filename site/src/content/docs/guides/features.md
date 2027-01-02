@@ -261,7 +261,8 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
   message box, buttons to answer questions and permission prompts or put them off, the answers to
   TeleCoder's own commands, also while Telegram refuses the bot's messages, new threads that
   stay out of Telegram until you open them there, drafts of several at once, a status bar with the model
-  and context use, search that finds deleted threads too, and keyboard shortcuts you can change.
+  and context use, search that finds deleted threads too, buttons to jump between your
+  messages in a thread, and keyboard shortcuts you can change.
   It opens through an SSH tunnel, or at an address of your own with a password and a
   code from an authenticator app. See [The web app](web-app.md)
 - [Install and run](../start/install.md) and [the CLI reference](../reference/cli.md)

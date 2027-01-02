@@ -677,6 +677,40 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     expect(JSON.parse(await topItem())[0]).toMatch(/^Question 0:/);
   }, 20_000);
 
+  it('jumps between your prompts with the buttons beside the thread', async () => {
+    const shown = async () => JSON.parse(await page.evaluate<string>(
+      'JSON.stringify([...document.querySelectorAll("#jumps button")].filter((b) => getComputedStyle(b).visibility === "visible").map((b) => b.id))'));
+    const click = async (id: string) => {
+      await page.evaluate(`document.getElementById("${id}").click()`);
+      await settle(200);
+    };
+    // At the very start, where the test before this one left it.
+    expect(await shown()).toEqual(['to-next', 'to-end']);
+    await click('to-next');
+    expect(JSON.parse(await topItem())[0]).toMatch(/^Question 1:/);
+    expect(await shown()).toEqual(['to-previous', 'to-next', 'to-end']);
+    await click('to-end');
+    expect(await page.evaluate(TO_END)).toBeLessThan(2);
+    expect(await shown()).toEqual(['to-previous']);
+    const above = await page.evaluate<string>(`(() => {
+      const pane = document.querySelector('.scroller:not(.away)');
+      const top = pane.getBoundingClientRect().top;
+      return [...pane.querySelectorAll('.content .item.prompt')].filter((p) => p.getBoundingClientRect().top < top - 4).at(-1).textContent.slice(0, 40);
+    })()`);
+    await click('to-previous');
+    expect(JSON.parse(await topItem())[0]).toBe(above);
+    expect(await shown()).toEqual(['to-previous', 'to-next', 'to-end']);
+    expect(await page.evaluate('document.getElementById("to-previous").title')).toBe('Previous prompt of yours (Alt P)');
+    // A tap leaves the keyboard of a phone down, a click gets you back to typing.
+    const focused = (pointerType: string) => page.evaluate(`(() => {
+      document.activeElement.blur();
+      document.getElementById("to-end").dispatchEvent(new PointerEvent("click", { bubbles: true, pointerType: "${pointerType}" }));
+      return document.activeElement.id;
+    })()`);
+    expect(await focused('touch')).toBe('');
+    expect(await focused('mouse')).toBe('message');
+  }, 20_000);
+
   it('finds a thread as you type, a deleted one too', async () => {
     await page.press('k', ['ctrl']);
     await page.type('lost found');

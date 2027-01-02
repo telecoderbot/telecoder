@@ -2,7 +2,7 @@
 
 import type { ShortcutsMessage } from '../protocol.js';
 import { devicesPanel, setLoginPanel, signInPanel } from './access.js';
-import { DEFAULT_KEYS, on, run, type ActionName } from './actions.js';
+import { ACTIONS, DEFAULT_KEYS, on, run, type ActionName } from './actions.js';
 import { byId, setText } from './dom.js';
 import { Composer } from './composer.js';
 import { Drafts, DRAFTS } from './drafts.js';
@@ -53,6 +53,21 @@ function readSetting<T>(name: string, otherwise: T): T {
   }
 }
 
+function keysFor(name: ActionName): string | undefined {
+  const keys = [...bindings.commands].find(([, command]) => command === name)?.[0];
+  return keys && showKeys(keys);
+}
+
+/** What the buttons beside the thread do, and the keys for it. */
+function nameJumps(): void {
+  for (const button of document.querySelectorAll<HTMLElement>('#jumps button')) {
+    const name = button.dataset.action as ActionName;
+    const keys = keysFor(name);
+    button.title = keys ? `${ACTIONS[name].title} (${keys})` : ACTIONS[name].title;
+  }
+}
+nameJumps();
+
 const store = new Store({
   threads: () => {
     list.render();
@@ -71,6 +86,7 @@ const store = new Store({
     shortcuts = message;
     bindings = bind(DEFAULT_KEYS, message.shortcuts);
     questions.redraw();
+    nameJumps();
     renderAround();
     const problem = message.error ?? bindings.problems[0];
     notice('shortcuts-problem', problem && `Shortcuts file: ${problem}`);
@@ -107,7 +123,7 @@ const view = new ThreadView(byId('pane'), {
   pending: (key) => store.pending.of(key),
   isWorking: (key) => isWorking(store.threads.get(key)),
   press: (key, message, data) => store.tap(key, message, data),
-}, byId('to-end'));
+}, { previous: byId('to-previous'), next: byId('to-next'), end: byId('to-end') });
 const composer = new Composer(box, byId<HTMLButtonElement>('send'), drafts, (key, text) => {
   if (projectOfNew(key) === undefined) store.send(key, text);
   else {
@@ -127,10 +143,7 @@ const slashCommands = new SlashCommands(byId('slash-commands'), box, () => {
   const thread = store.threads.get(key) ?? threadLike(store.threads.values(), key);
   return thread && { place: `${thread.botId} ${thread.projectPath}`, get: () => store.commands(thread.key) };
 });
-const questions = new Questions(byId('questions'), (key, question, data) => store.tap(key, question, data), (n) => {
-  const keys = [...bindings.commands].find(([, command]) => command === `answer_${n}`)?.[0];
-  return keys && showKeys(keys);
-});
+const questions = new Questions(byId('questions'), (key, question, data) => store.tap(key, question, data), (n) => keysFor(`answer_${n}` as ActionName));
 const statusBar = new StatusBar(byId('status'));
 const rail = new ProjectRail(byId('projects'), showProject);
 const overlay = new Overlay(() => composer.focus());
@@ -503,6 +516,8 @@ document.addEventListener('click', (event) => {
   if (action) run(action as ActionName);
   const pending = (event.target as Element).closest<HTMLElement>('[data-pending]')?.dataset;
   if (pending?.id) actOnPending(pending.pending!, pending.id);
+  // You are reading, and on a touch screen the keyboard would come up over it.
+  if ((event as PointerEvent).pointerType === 'touch' && (event.target as Element).closest('#jumps')) return;
   // Back to typing, unless you clicked to select something, or in a field.
   if (!overlay.isOpen && document.getSelection()?.isCollapsed !== false) composer.focus();
 });

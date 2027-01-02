@@ -106,6 +106,11 @@ function same(a: Item | undefined, b: Item | undefined): boolean {
     && JSON.stringify(a.rows) === JSON.stringify(b.rows));
 }
 
+/** Whether a prompt starts above the top of the screen. */
+function isAbove(prompt: Element, top: number): boolean {
+  return prompt.getBoundingClientRect().top < top - 4;
+}
+
 export class ThreadView {
   /** The one used longest ago first. */
   private readonly panes = new Map<string, Pane>();
@@ -114,7 +119,10 @@ export class ThreadView {
   private day = new Date().toDateString();
   private readonly loading = el('p', 'empty', 'Loading…');
   /** Heights change as items come into view, and with the window: the end stays in view then. */
-  private readonly resized = new ResizeObserver(() => this.follow());
+  private readonly resized = new ResizeObserver(() => {
+    this.follow();
+    this.showJumps();
+  });
 
   constructor(
     private readonly host: HTMLElement,
@@ -126,8 +134,8 @@ export class ThreadView {
       /** Press a button of something the bot said. Resolves with what it says to that, if anything. */
       press: (key: string, message: number, data: string) => Promise<string | undefined>;
     },
-    /** Shown while you are further up: goes to the end. */
-    private readonly jump: HTMLElement,
+    /** The last two show while you are further up, the first whenever there is a prompt above. */
+    private readonly jumps: { previous: HTMLElement; next: HTMLElement; end: HTMLElement },
   ) {
     host.addEventListener('click', (event) => {
       const button = (event.target as Element).closest<HTMLButtonElement>('button[data-press]');
@@ -163,8 +171,8 @@ export class ThreadView {
       this.resized.disconnect();
     }
     this.current = pane;
-    this.showJump();
     if (!pane) {
+      this.showJumps();
       this.host.append(this.loading);
       return;
     }
@@ -173,6 +181,7 @@ export class ThreadView {
     pane.scroller.classList.remove('away');
     if (pane.atEnd) this.follow();
     else if (pane.scroller.scrollTop !== pane.scrollTop) pane.scroller.scrollTop = pane.scrollTop;
+    this.showJumps();
     this.resized.observe(pane.content);
     this.resized.observe(pane.tail);
     this.resized.observe(pane.scroller);
@@ -215,7 +224,7 @@ export class ThreadView {
       if (scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < AT_END_PX) pane.atEnd = true;
       // Being away from the end without having gone up is the thread growing, which follow() sees to.
       else if (up) pane.atEnd = false;
-      this.showJump();
+      this.showJumps();
       if (scroller.scrollTop < NEAR_TOP_PX) void this.more(pane, MORE_ITEMS);
     }, { passive: true });
     return pane;
@@ -225,11 +234,20 @@ export class ThreadView {
     return conversation.items.slice(from - conversation.from, to - conversation.from).map((item) => itemElement(item, this.toolsOpen));
   }
 
-  private showJump(): void {
+  private showJumps(): void {
     const pane = this.current;
     if (pane?.atEnd) pane.unseen = false;
-    this.jump.hidden = !pane || pane.atEnd;
-    this.jump.classList.toggle('unseen', pane?.unseen === true);
+    const { previous, next, end } = this.jumps;
+    previous.hidden = !pane || !this.hasPromptAbove(pane);
+    next.hidden = end.hidden = !pane || pane.atEnd;
+    end.classList.toggle('unseen', pane?.unseen === true);
+  }
+
+  private hasPromptAbove({ first, content, scroller }: Pane): boolean {
+    // What isn't drawn yet has one, as a conversation starts with a prompt.
+    if (first > 0) return true;
+    const prompt = content.querySelector('.item.prompt');
+    return !!prompt && isAbove(prompt, scroller.getBoundingClientRect().top);
   }
 
   /** After midnight, what you sent today is from yesterday. */
@@ -325,7 +343,7 @@ export class ThreadView {
     if (!this.current) return;
     this.current.atEnd = true;
     this.follow();
-    this.showJump();
+    this.showJumps();
   }
 
   async toStart(): Promise<void> {
@@ -346,7 +364,7 @@ export class ThreadView {
       const prompts = [...pane.content.querySelectorAll('.item.prompt')];
       return direction === 1
         ? prompts.find((prompt) => prompt.getBoundingClientRect().top > top + PROMPT_AT_TOP_PX)
-        : prompts.reverse().find((prompt) => prompt.getBoundingClientRect().top < top - 4);
+        : prompts.reverse().find((prompt) => isAbove(prompt, top));
     };
     let found = find();
     while (!found && direction === -1 && pane.first > 0 && this.current === pane) {
@@ -357,6 +375,7 @@ export class ThreadView {
     }
     if (found) found.scrollIntoView({ block: 'start' });
     else if (direction === 1) this.toEnd();
+    this.showJumps();
   }
 
   toggleTools(): void {

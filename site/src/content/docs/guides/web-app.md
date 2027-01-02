@@ -186,7 +186,12 @@ sent stays there, to try again or edit. Threads in a group take messages in Tele
 What you sent has the time in its corner, with the day in front when that wasn't today.
 
 The thread follows what comes in while you're at its end. Scroll up and it stays where you are.
-The ↓ button takes you back, and is filled in when something new arrived.
+
+The buttons at the bottom right of the thread take you around in it:
+
+- **↑** goes to the previous message of yours. After a long answer, it takes you to where the answer starts.
+- **↓** goes to the next message of yours. It's there when you've scrolled up.
+- **⤓** goes to the end. It's there when you've scrolled up, and is filled in when something new arrived.
 
 ## Starting a thread
 

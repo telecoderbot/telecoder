@@ -59,7 +59,11 @@
     <a id="telegram" role="button" tabindex="0" target="_blank" rel="noopener noreferrer" hidden>Open in Telegram</a>
   </header>
   <div id="pane">
-    <button type="button" id="to-end" data-action="scroll_bottom" aria-label="Go to the end of the thread" hidden>↓</button>
+    <div id="jumps">
+      <button type="button" id="to-previous" data-action="previous_prompt" aria-label="Previous prompt of yours" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
+      <button type="button" id="to-next" data-action="next_prompt" aria-label="Next prompt of yours" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3.5 8.5 8 13l4.5-4.5"/></svg></button>
+      <button type="button" id="to-end" data-action="scroll_bottom" aria-label="Go to the end of the thread" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8.5M3.5 6 8 10.5 12.5 6M3 14h10"/></svg></button>
+    </div>
   </div>
   <div id="questions" role="region" aria-label="Claude asks" hidden></div>
   <p id="problem" class="notice" role="alert" hidden></p>
