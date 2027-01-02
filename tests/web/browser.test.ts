@@ -294,6 +294,14 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     await page.press('ArrowDown');
     expect(await marked()).toBe('/mode');
     await page.press('ArrowUp');
+    // While the list is open these are for it, and Ctrl+N starts no thread.
+    await page.press('n', ['ctrl'], 'KeyN');
+    expect(await marked()).toBe('/mode');
+    await page.press('n', ['ctrl'], 'KeyN');
+    expect(await marked()).toBe('/model');
+    await page.press('p', ['ctrl'], 'KeyP');
+    expect([await marked(), await value()]).toEqual(['/mode', '/mo']);
+    await page.press('p', ['ctrl'], 'KeyP');
     await page.press('Tab');
     expect([await value(), await listed()]).toEqual(['/model ', []]);
     await page.type('opus');

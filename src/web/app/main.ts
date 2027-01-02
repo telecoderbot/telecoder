@@ -485,7 +485,7 @@ window.addEventListener('keydown', (event) => {
     return;
   }
   if (overlay.isOpen) return;
-  if (inBox && plain && slashCommands.key(event)) {
+  if (inBox && slashCommands.key(event)) {
     event.preventDefault();
     return;
   }

@@ -4,15 +4,19 @@
  * Enter and Tab fill in the one that is marked, and the next Enter sends it. That
  * isn't how Claude Code and Telegram have it, where Enter sends right away. With
  * the whole name typed there is nothing to fill in, and Enter sends. One is marked
- * when its name starts with what you typed, or when the arrow keys went to it, so a
+ * when its name starts with what you typed, or when you went to it with the keys, so a
  * command that isn't in the list goes as you typed it.
  */
 
 import type { CommandInfo, CommandsAnswer } from '../protocol.js';
 import { el } from './dom.js';
+import { namesOf } from './keys.js';
 
 /** From how many letters on the descriptions are searched too. */
 const SEARCH_FROM = 3;
+
+/** The keys that go through the list, and which way. While it's open they come before the shortcuts. */
+const STEPS: Record<string, 1 | -1> = { down: 1, 'ctrl+n': 1, up: -1, 'ctrl+p': -1 };
 
 export interface Typed {
   /** What is there of the name before the cursor, without the slash. */
@@ -77,7 +81,7 @@ export class SlashCommands {
   private found: Found[] = [];
   /** The one that is marked, or -1. */
   private at = -1;
-  /** The arrow keys chose it. */
+  /** You went to it with the keys. */
   private chosen = false;
   /** Closed with Escape, until you start on another command. */
   private dismissed = false;
@@ -128,15 +132,19 @@ export class SlashCommands {
 
   /** True when the key was for the list. */
   key(event: KeyboardEvent): boolean {
-    if (this.host.hidden || event.shiftKey) return false;
+    if (this.host.hidden) return false;
+    const step = namesOf(event).map((name) => STEPS[name]).find(Boolean);
+    if (step) {
+      const { length } = this.found;
+      this.at = step === 1 ? (this.at + 1) % length : (this.at <= 0 ? length : this.at) - 1;
+      this.chosen = true;
+      this.mark();
+      return true;
+    }
+    if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
     if (event.key === 'Escape') {
       this.dismissed = true;
       this.close();
-    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      const { length } = this.found;
-      this.at = event.key === 'ArrowDown' ? (this.at + 1) % length : (this.at <= 0 ? length : this.at) - 1;
-      this.chosen = true;
-      this.mark();
     } else if (event.key === 'Tab') this.fill(Math.max(0, this.at));
     else if (event.key === 'Enter' && this.at !== -1 && !this.isWhole(this.at)) this.fill(this.at);
     else return false;

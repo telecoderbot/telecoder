@@ -171,9 +171,10 @@ Claude Code's own, and the skills, plugins and [project commands](../reference/c
 
 - **Enter**, **Tab** or a click fills in the marked one, so you can type what goes after it. Enter again sends it.
   If you typed the whole name yourself, Enter sends it right away.
-- **↑** and **↓** go through the list, and **Esc** closes it.
+- **↑** and **↓** go through the list, and so do **Ctrl+P** and **Ctrl+N**. **Esc** closes it.
+  In a normal Chrome tab, Ctrl+N opens a new window instead, as Chrome keeps that key for itself.
 - From three letters on it also looks at what commands do: `/kill` finds `/shells`. Such a command isn't
-  marked until you go to it with the arrow keys, so Enter sends what you typed.
+  marked until you go to it with those keys, so Enter sends what you typed.
 
 The first time in a project, Claude Code's commands can take a second to show.
 
