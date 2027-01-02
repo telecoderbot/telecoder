@@ -43,7 +43,7 @@ sidebar:
 TeleCoder has no server of its own. Its state stays on your machine, in `~/.telecoder`
 (owner-only permissions), and includes session metadata, preferences, the messages still
 waiting for Claude or set aside, the questions Claude waits on an answer to, the last few hundred
-things the bot said itself and the commands they answer, for the web app, which
+things the bot said itself and the commands they answer, for the web app, with copies of the files it sent (500 MB per bot at most), which
 threads started there and what they are called in Telegram, when each thread last got a message, the bot's name and profile picture, and for a while what a 💡 or ↩️ button would send.
 If you gave the web app an address on the internet, it also has a hash of the password for it, the key that your authenticator app
 makes its codes from, and the names of the browsers that are signed in. On a shared bot it also includes the Telegram ids and names of

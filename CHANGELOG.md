@@ -76,6 +76,9 @@ reasoning — the commit bodies are the long form, this is the index.
   else on your computer reads along through the tunnel. With `WEB_URL` it can have an
   address on the internet too, where you sign in with a password and a code from an
   authenticator app.
+- **The web app shows the files you are sent**: pictures in the thread, and PDFs, web
+  pages, Markdown, video and text in a tab of their own, each with a download. It used to
+  have their names only.
 
 ### Changed
 

@@ -9,9 +9,9 @@
  * what you read in place when a guess turns out wrong.
  */
 
-import type { Item, ItemButton } from '../protocol.js';
+import type { Item, ItemButton, ItemFile } from '../protocol.js';
 import { promptsIn, type Conversation } from './conversation.js';
-import { clock, el, setText } from './dom.js';
+import { clock, el, fileSize, setText } from './dom.js';
 import { rangeOf } from './find-words.js';
 import { describePending, type PendingMessage } from './pending.js';
 
@@ -69,11 +69,36 @@ function buttonElement({ text, data, url }: ItemButton, message: number | undefi
   return made;
 }
 
+function fileElement({ name, size, url, picture }: ItemFile): HTMLElement {
+  if (!url) return el('div', 'sent-file', el('span', 'name', name), el('span', 'about', 'There is no copy of this file here'));
+  const link = (to: string, ...content: Array<Node | string>) => {
+    const made = el('a', '', ...content) as HTMLAnchorElement;
+    made.href = to;
+    return made;
+  };
+  const opens = (made: HTMLAnchorElement) => Object.assign(made, { target: '_blank', rel: 'noopener noreferrer' });
+  const open = opens(link(url, name));
+  open.className = 'name';
+  const download = link(`${url}?download`, 'Download');
+  download.download = name;
+  const made = el('div', 'sent-file', open, ...(size === undefined ? [] : [el('span', 'about', fileSize(size))]), download);
+  if (picture) {
+    const image = Object.assign(el('img') as HTMLImageElement, { src: url, alt: name, loading: 'lazy' });
+    const shown = opens(link(url, image));
+    shown.className = 'picture';
+    // Not one after all, or its copy is gone by now.
+    image.addEventListener('error', () => shown.remove());
+    made.prepend(shown);
+  }
+  return made;
+}
+
 function itemElement(item: Item, toolsOpen: boolean): HTMLElement {
   const element = el('article', `item ${item.kind}`);
   if (item.kind === 'tools') element.append(toolsElement(item, toolsOpen));
   // Escaped by the server (markdown-html.ts), and the page's policy runs no script in it.
   else element.innerHTML = item.html ?? '';
+  if (item.file) element.prepend(fileElement(item.file));
   if (item.rows) element.append(...item.rows.map((row) => el('div', 'answers', ...row.map((button) => buttonElement(button, item.message)))));
   if (item.at && (item.kind === 'prompt' || item.kind === 'command')) {
     element.dataset.at = String(item.at);
@@ -104,7 +129,7 @@ function pendingElement(message: PendingMessage): HTMLElement {
 /** Whether two versions of an item are drawn the same. */
 function same(a: Item | undefined, b: Item | undefined): boolean {
   return a === b || (!!a && !!b && a.id === b.id && a.html === b.html && a.tools?.length === b.tools?.length
-    && JSON.stringify(a.rows) === JSON.stringify(b.rows));
+    && JSON.stringify([a.rows, a.file]) === JSON.stringify([b.rows, b.file]));
 }
 
 /** Where the last reply says `words`. */

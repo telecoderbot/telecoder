@@ -18,6 +18,9 @@
  * which only the link `telecoder web` prints and the browser that opened it
  * have.
  *
+ * A file that a bot sent opens in a tab of its own, which can't send that key. Its address
+ * can't be guessed either, and only whoever has the data knows it (files.ts).
+ *
  * It can have an address on the internet as well (public-address.ts), through a web
  * server such as Caddy, which gets a socket of its own. What comes in there never gets
  * in with the key, whatever its headers say: only with the password and a code from
@@ -45,6 +48,8 @@ import type {
   TelegramAnswer, ThreadInfo, ThreadsMessage,
 } from './protocol.js';
 import { BotAwayError, commandsOfBot, MessageRefusedError, putInTelegram, restoreInBot, sendToBot, startInBot, tapInBot, tellPutOff } from './send.js';
+import { FILE_PATH, serveFile } from './files.js';
+import { HEADERS } from './headers.js';
 import { PutOff } from './put-off.js';
 import { readShortcuts } from './shortcuts-file.js';
 import { tokenCheck } from './token.js';
@@ -71,17 +76,6 @@ const MAX_SIGN_IN_BYTES = 16 * 1024;
 const MAX_MESSAGE_CHARS = 50_000;
 /** A browser this far behind is let go; it connects again by itself. */
 const MAX_BACKLOG_BYTES = 32 * 1024 * 1024;
-
-const HEADERS = {
-  'Content-Security-Policy': [
-    "default-src 'none'", "script-src 'self'", "style-src 'self'", "connect-src 'self'", "img-src 'self' data:",
-    "manifest-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
-  ].join('; '),
-  'X-Content-Type-Options': 'nosniff',
-  'Referrer-Policy': 'no-referrer',
-  'Cross-Origin-Resource-Policy': 'same-origin',
-  'Cache-Control': 'no-cache',
-};
 
 /** On top of those, at the address on the internet. */
 const LOGIN_HEADER: LoginHeader = 'X-Login';
@@ -547,12 +541,22 @@ export function createWebServer(options: WebServerOptions): WebServer {
       if (request.headers.host?.toLowerCase() !== at.host) throw new HttpError(403, `This is ${at.origin}`);
     } else if (!isLocalHost(request.headers.host)) throw new HttpError(403, 'Open this on localhost');
     const url = new URL(request.url ?? '/', 'http://localhost');
+    const site = request.headers['sec-fetch-site'];
     if (!url.pathname.startsWith('/api/')) {
       if (request.method !== 'GET') throw new HttpError(405, 'GET only');
+      const id = FILE_PATH.exec(url.pathname)?.[1];
+      if (id) {
+        // `none` is for an address that was typed in, or kept.
+        if (site === undefined ? at !== undefined : !['same-origin', 'none'].includes(site)) throw new HttpError(403, 'Only for the app itself');
+        if (at) authorize(request, url, at);
+        store.refresh();
+        const file = store.sentFile(id);
+        if (!file || !await serveFile(request, response, file, url.searchParams.has('download'))) throw new HttpError(404, 'This file is no longer kept here');
+        return;
+      }
       await page(response, url.pathname);
       return;
     }
-    const site = request.headers['sec-fetch-site'];
     // Every browser of these years says it. A cookie goes along with what other sites ask, so there it has to.
     if (site === undefined ? at !== undefined : site !== 'same-origin') throw new HttpError(403, 'Only for the app itself');
     if (at && await signIn(at, request, response, `${request.method} ${url.pathname}`)) return;

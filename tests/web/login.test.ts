@@ -253,7 +253,7 @@ describe('the web server at its address', () => {
     const all: Array<[string, unknown?]> = [
       ['/api/check'], ['/api/events?client=abcdefgh'], [`/api/events?client=abcdefgh&token=${TOKEN}`], ['/api/devices'], ['/api/open', open.body],
       ['/api/send', {}], ['/api/start', {}], ['/api/tap', {}], ['/api/older', {}], ['/api/telegram', {}], ['/api/devices/remove', {}],
-      ['/api/sign-out', {}], ['/api/nothing', {}],
+      ['/api/sign-out', {}], ['/api/nothing', {}], [`/file/${'a'.repeat(32)}/notes.md`],
     ];
     for (const [url, body] of all) {
       const answer = await ask(url, { body, headers: { authorization: `Bearer ${TOKEN}`, cookie: '__Host-telecoder=nope' } });
@@ -277,6 +277,10 @@ describe('the web server at its address', () => {
     for (const site of ['same-site', 'cross-site', 'none', undefined]) {
       expect((await ask('/api/open', { ...open, headers: { cookie, 'sec-fetch-site': site } })).status).toBe(403);
       expect((await ask('/api/login', { body: login, headers: { 'sec-fetch-site': site } })).status).toBe(403);
+    }
+    // A file opens in a tab of its own. This one isn't there.
+    for (const [site, status] of [['same-origin', 404], ['none', 404], ['cross-site', 403], [undefined, 403]] as const) {
+      expect((await ask(`/file/${'a'.repeat(32)}/notes.md`, { headers: { cookie, 'sec-fetch-site': site } })).status).toBe(status);
     }
     // The link is used up, and the cookie is no way in through the tunnel.
     expect((await ask('/api/login/new', { body: { code } })).status).toBe(403);

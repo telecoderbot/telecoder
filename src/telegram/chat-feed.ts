@@ -7,27 +7,37 @@
  * before Telegram has taken it, so the app has it at once, and also when Telegram
  * takes nothing for a while. Entries have ids of their own for the same reason.
  *
+ * Of a file the bot sends, a copy is kept for as long as its entry is: the file itself
+ * may be changed or gone by the time somebody opens it.
+ *
  * On disk, where the web server reads it (web/threads.ts), and because a
  * question outlives a restart of the bot, and who asked doesn't send it again.
  */
 
 import { AsyncLocalStorage } from 'async_hooks';
+import { randomBytes } from 'crypto';
+import * as fs from 'fs';
 import * as path from 'path';
 import { BOT_ID } from '../config.js';
 import { getStateDir, readJsonFile, writeJsonFile } from '../utils/json-store.js';
-import { feedFileName, feedSchema, type FeedEntry } from './chat-feed-file.js';
+import { sanitizeError } from '../utils/sanitize.js';
+import { feedFileName, feedFilePath, feedSchema, type FeedEntry, type FeedFile } from './chat-feed-file.js';
 
 export type { FeedEntry } from './chat-feed-file.js';
 
 /** Past this the oldest go. */
 const MAX_KEPT = 600;
 const MAX_KEPT_PER_SESSION = 150;
+/** Of files. Past this the copies of the oldest go, and only their names stay. */
+const MAX_FILE_BYTES = 500 * 1024 * 1024;
 /** Above all of Telegram's ids for messages in a chat, and those web-messages.ts makes up. */
 const OWN_IDS_FROM = 3_000_000_000;
 
 let entries: Map<number, FeedEntry> | undefined;
 /** By session: the plan of the question that comes next. */
 const plans = new Map<string, string>();
+/** Whether copies that no entry has were cleared out: a crash can leave one. */
+let tidied = false;
 const visibility = new AsyncLocalStorage<'shown' | 'hidden' | 'noted'>();
 
 const file = () => path.join(getStateDir(), feedFileName(BOT_ID));
@@ -38,6 +48,56 @@ function kept(): Map<number, FeedEntry> {
 
 function save(): void {
   writeJsonFile(file(), { entries: [...kept().values()] }, 'Feed');
+}
+
+const copyOf = (id: string) => path.join(getStateDir(), feedFilePath(BOT_ID, id));
+
+function dropCopy({ file: sent }: FeedEntry): void {
+  if (!sent?.id) return;
+  try {
+    fs.rmSync(copyOf(sent.id), { force: true });
+  } catch (err) {
+    console.warn('[Feed] Could not remove a file:', sanitizeError(err));
+  }
+}
+
+function drop(entry: FeedEntry): void {
+  kept().delete(entry.id);
+  dropCopy(entry);
+}
+
+function tidyFiles(): void {
+  const known = new Set([...kept().values()].map((entry) => entry.file?.id));
+  for (const name of fs.readdirSync(copyOf(''))) if (!known.has(name)) fs.rmSync(copyOf(name), { force: true });
+}
+
+/** Keep a copy of a file, for the entry that is made with what this answers. */
+export async function keepFile(name: string, data: Uint8Array): Promise<FeedFile> {
+  fs.mkdirSync(copyOf(''), { recursive: true, mode: 0o700 });
+  if (!tidied) {
+    tidied = true;
+    tidyFiles();
+  }
+  const id = randomBytes(16).toString('hex');
+  try {
+    await fs.promises.writeFile(copyOf(id), data, { mode: 0o600, flag: 'wx' });
+  } catch (err) {
+    fs.rmSync(copyOf(id), { force: true });
+    throw err;
+  }
+  return { name, id, size: data.byteLength };
+}
+
+/** Make room, the oldest first. */
+function limitFiles(): void {
+  let bytes = 0;
+  for (const entry of [...kept().values()].reverse()) {
+    if (!entry.file?.id) continue;
+    bytes += entry.file.size ?? 0;
+    if (bytes <= MAX_FILE_BYTES) continue;
+    dropCopy(entry);
+    kept().set(entry.id, { ...entry, file: { name: entry.file.name } });
+  }
 }
 
 /** Whether this is an id from here, and not one of Telegram's. */
@@ -72,11 +132,12 @@ export function addToFeed(entry: Omit<FeedEntry, 'id' | 'at' | 'plan'>): FeedEnt
   const added: FeedEntry = { ...entry, id: nextId(), at: Date.now(), ...(plan ? { plan } : {}) };
   kept().set(added.id, added);
   const ofSession = feedOf(entry.sessionKey);
-  for (const old of ofSession.slice(0, Math.max(0, ofSession.length - MAX_KEPT_PER_SESSION))) kept().delete(old.id);
-  for (const id of kept().keys()) {
+  for (const old of ofSession.slice(0, Math.max(0, ofSession.length - MAX_KEPT_PER_SESSION))) drop(old);
+  for (const old of kept().values()) {
     if (kept().size <= MAX_KEPT) break;
-    kept().delete(id);
+    drop(old);
   }
+  if (added.file) limitFiles();
   save();
   return added;
 }
@@ -91,7 +152,10 @@ export function changeInFeed(id: number, change: Partial<FeedEntry>): FeedEntry 
 }
 
 export function removeFromFeed(id: number): void {
-  if (kept().delete(id)) save();
+  const entry = kept().get(id);
+  if (!entry) return;
+  drop(entry);
+  save();
 }
 
 /** An entry by its own id or by Telegram's. */

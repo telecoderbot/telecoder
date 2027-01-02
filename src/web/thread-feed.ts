@@ -7,6 +7,7 @@
  */
 
 import type { FeedEntry } from '../telegram/chat-feed-file.js';
+import { itemFile } from './files.js';
 import { entitiesToHtml, plainToHtml } from './markdown-html.js';
 import type { Item, ItemsMessage } from './protocol.js';
 import type { Transcript } from './transcript.js';
@@ -25,12 +26,14 @@ const drawn = new WeakMap<FeedEntry, Item>();
 function itemOf(entry: FeedEntry): Item {
   let item = drawn.get(entry);
   if (!item) {
-    const { id, kind, at, text, entities, chatId } = entry;
+    const { id, kind, at, text, entities, chatId, file } = entry;
     // In a group, everybody should see who pressed it, so that is done in Telegram.
     const rows = entry.rows.map((row) => row.filter(({ url }) => url !== undefined || chatId > 0)).filter((row) => row.length > 0);
     item = {
       id: `said-${id}`, kind: kind === 'command' ? 'command' : 'said', at,
-      html: kind === 'command' ? plainToHtml(text) : entitiesToHtml(text, entities),
+      ...(file ? { file: itemFile(file) } : {}),
+      // A file can come without a word.
+      ...(file && !text ? {} : { html: kind === 'command' ? plainToHtml(text) : entitiesToHtml(text, entities) }),
       ...(rows.length > 0 ? { rows, message: id } : {}),
     };
     drawn.set(entry, item);

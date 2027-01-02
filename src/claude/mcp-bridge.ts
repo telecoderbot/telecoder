@@ -334,14 +334,6 @@ registerIpcHandler('/mcp/send_file', async (turn, body, _signal, journal) => {
   }
 
   const sizeMB = (stat.size / (1024 * 1024)).toFixed(2);
-  const { chatId, threadId } = parseSessionKey(turn.sessionKey);
-  if (isOnlyInApp(chatId, threadId)) {
-    return {
-      success: true,
-      message: 'The user has this conversation open in TeleCoder\'s web app, which shows the name of a file and not the file itself. '
-        + `Tell them where it is: ${resolvedPath}`,
-    };
-  }
   return {
     success: true,
     message: `File sent to user: ${fileName} (${sizeMB}MB)`,

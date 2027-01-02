@@ -17,7 +17,7 @@ import { sessionHistoryDataSchema, type SessionHistoryEntry } from '../claude/se
 import { sessionJsonlPath } from '../claude/session-jsonl.js';
 import type { ThreadQuestion } from '../claude/pty-watch.js';
 import { botPhotoFileName, botPhotoSchema } from '../telegram/bot-photo-file.js';
-import { feedFileName, feedSchema, type FeedEntry } from '../telegram/chat-feed-file.js';
+import { feedFileName, feedFilePath, feedSchema, type FeedEntry } from '../telegram/chat-feed-file.js';
 import { shownNameFileName, shownNameSchema } from '../telegram/shown-name-file.js';
 import { threadActivityFileName, threadActivitySchema } from '../telegram/thread-activity-file.js';
 import { isOwnThread, ownThreadsFileName, ownThreadsSchema } from '../telegram/own-threads-file.js';
@@ -174,6 +174,16 @@ export class ThreadStore {
     const feed = this.bots.get(botId)?.feed;
     feed?.refresh();
     return (feed?.get()?.entries ?? []).filter((entry) => entry.sessionKey === sessionKey && entry.kind !== 'question');
+  }
+
+  /** A file a bot sent, by the id of the copy. */
+  sentFile(id: string): { name: string; path: string } | undefined {
+    for (const [botId, { feed }] of this.bots) {
+      feed.refresh();
+      const file = feed.get()?.entries.find((entry) => entry.file?.id === id)?.file;
+      if (file) return { name: file.name, path: path.join(this.dir, feedFilePath(botId, id)) };
+    }
+    return undefined;
   }
 
   /** The pictures of the bots that are for a project, by its directory. */

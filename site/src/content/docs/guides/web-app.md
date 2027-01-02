@@ -7,7 +7,7 @@ description: The threads of all your projects in a browser, fast and keyboard-dr
 the threads in each with their live status, search, and the conversations themselves. You type
 and send there as you do in Telegram, and answer what Claude asks. It's made for the keyboard, and threads open at once.
 
-It's a prototype. Sending files is still for Telegram. It's also separate from
+It's a prototype. Sending Claude a file is still for Telegram. It's also separate from
 your bots. Nothing runs until you start it, and stopping it changes nothing for them.
 
 ## Open it
@@ -242,8 +242,8 @@ that's open. From then on it's in both, and you can go on in either one, also wh
 What was said before that stays in the app. If you then delete the thread in Telegram, it's
 deleted in the app as well.
 
-Two things don't work in a thread that isn't in Telegram: Claude can't send you a poll, so it asks an ordinary question
-instead, and of a file it sends you see the name. Claude tells you where on the server the file is.
+One thing doesn't work in a thread that isn't in Telegram: Claude can't send you a poll, so it asks an ordinary question
+instead.
 
 ## Deleting a thread
 
@@ -283,8 +283,20 @@ Telegram takes nothing from the bot for a while, you can go on in the app: answe
 give commands and read the replies. What Telegram missed follows there once it takes messages again,
 except for questions you have answered by then and most answers to commands.
 
-A file the bot sends shows by its name only. The file itself is in Telegram. How a turn is going (the live
+How a turn is going (the live
 message, the action log, the footer) has its own place in the app, and isn't repeated.
+
+## Files you get
+
+A file Claude or the bot sends you is in the thread, a picture as itself. Click it to open it in a tab of its
+own: pictures, PDFs, web pages, video, sound, Markdown and anything else that is text. **Download** saves it, and so
+does a click on a file the browser can't show.
+
+A web page can run its scripts there, but can't get at the app or your conversations.
+
+The app shows the file as it was when it was sent, from a copy on the server. Each bot keeps up to 500 MB of
+them, for as long as the message they came with is in the app. Past that the oldest go, and only their names stay. Of files
+from before TeleCoder kept copies there is only the name too.
 
 ## Answering questions
 

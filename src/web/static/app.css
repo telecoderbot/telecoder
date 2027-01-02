@@ -342,6 +342,13 @@ h1 { font-size: 16px; font-weight: 600; line-height: 1.35; }
 /* What the bot said itself. */
 .item.said { margin: 10px 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; font-size: 14px; }
 .item.said .answers button, .item.said .answers .button { padding: 5px 10px; font-size: 13px; text-decoration: none; }
+/* A file it sent. */
+.sent-file { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.sent-file .name { font-weight: 550; }
+.sent-file .about { color: var(--soft); font-size: 13px; }
+.sent-file .picture { flex: 0 0 100%; margin-bottom: 6px; }
+.sent-file img { display: block; max-width: 100%; max-height: 420px; border-radius: 8px; }
+.sent-file + .plain { margin-top: 8px; }
 .item.command { font-family: var(--mono); font-size: 13.5px; }
 .item.note { color: var(--soft); font-size: 13px; text-align: center; }
 .item.error { color: var(--bad); }
@@ -373,6 +380,11 @@ th { font-weight: 600; }
 
 .empty { padding: 24px; color: var(--soft); }
 #list .empty { padding: 12px 10px; font-size: 13px; }
+
+/* A Markdown file, in a tab of its own (files.ts) */
+
+body.document { display: block; height: auto; overflow: auto; }
+body.document .item { content-visibility: visible; max-width: 860px; margin: 0 auto; padding: 32px 24px 64px; }
 
 /* Over the page */
 

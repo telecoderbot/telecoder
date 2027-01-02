@@ -258,7 +258,7 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
 - `telecoder watch` shows the live Claude Code screen behind a chat in your terminal,
   read-only
 - `telecoder web` shows the threads of all your bots in a browser: live status, a
-  message box, buttons to answer questions and permission prompts or put them off, the answers to
+  message box, the files you are sent, buttons to answer questions and permission prompts or put them off, the answers to
   TeleCoder's own commands, also while Telegram refuses the bot's messages, new threads that
   stay out of Telegram until you open them there, drafts of several at once, a status bar with the model
   and context use, search that finds deleted threads too, a list of the

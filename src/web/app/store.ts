@@ -16,7 +16,7 @@ import { projectOfNew } from './new-thread.js';
 import { isWorking } from './search.js';
 
 /** Raise when Item or its HTML changes: what browsers kept is dropped then. */
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 const KEPT_ITEMS = 120;
 const FETCH_AHEAD = 40;
 const FETCHES_AT_ONCE = 3;

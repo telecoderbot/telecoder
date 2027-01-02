@@ -97,6 +97,17 @@ export interface ToolCall {
   detail: string;
 }
 
+/** A file the bot sent. */
+export interface ItemFile {
+  name: string;
+  /** In bytes. */
+  size?: number;
+  /** Where it opens. Without it the server has no copy, or no longer. */
+  url?: string;
+  /** A browser can draw it. */
+  picture?: true;
+}
+
 /** One thing in a thread, as it is drawn. */
 export interface Item {
   /** Stays the same while the item grows (a run of tool calls). */
@@ -105,6 +116,7 @@ export interface Item {
   at?: number;
   /** Safe to put in the page as it is: made by markdown-html.ts. */
   html?: string;
+  file?: ItemFile;
   tools?: ToolCall[];
   rows?: ItemButton[][];
   /** What to call it when a button of it is pressed. */

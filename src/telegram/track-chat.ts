@@ -12,12 +12,12 @@
  * that is turned into Telegram's once there is one.
  */
 
-import type { Api, Bot } from 'grammy';
+import { InputFile, type Api, type Bot } from 'grammy';
 import type { InlineKeyboardButton, MessageEntity } from 'grammy/types';
 import { sanitizeError } from '../utils/sanitize.js';
 import { buildSessionKey } from '../utils/session-key.js';
 import {
-  addToFeed, changeInFeed, feedOf, inFeedAs, isHidden, isInFeedAlready, isOwnId, noteQuestionPlan, removeFromFeed, type FeedEntry,
+  addToFeed, changeInFeed, feedOf, inFeedAs, isHidden, isInFeedAlready, isOwnId, keepFile, noteQuestionPlan, removeFromFeed, type FeedEntry,
 } from './chat-feed.js';
 import { isOnlyInApp } from './own-threads.js';
 import { changeHeld, dropHeld, hold, takesNothingYet } from './outbox.js';
@@ -51,11 +51,20 @@ const asks = (rows: FeedEntry['rows']) => rows.flat().some(({ data }) => data !=
 /** Of a question, the buttons that answer it. */
 const answering = (rows: FeedEntry['rows']) => rows.map((row) => row.filter(({ data }) => data && ANSWERS.test(data))).filter((row) => row.length > 0);
 
-/** What a file says for itself in the app, which can't show it. */
-function fileText(method: string, payload: Payload, where: string): string {
-  const kind = FILES.exec(method)![1]!.toLowerCase();
-  const name = (payload as Record<string, { filename?: unknown } | undefined>)[kind]?.filename;
-  return [`📎 ${typeof name === 'string' ? name : kind} (${where})`, payload.caption].filter(Boolean).join('\n');
+/** A file that is sent, with a copy of it for the app. Where there is no Telegram to have it, it isn't sent without one. */
+async function fileFor(kind: string, payload: Payload, onlyInApp: boolean): Promise<NonNullable<FeedEntry['file']>> {
+  const given = (payload as Record<string, unknown>)[kind];
+  const name = (given instanceof InputFile && given.filename) || kind;
+  // Everything the bot sends is in memory. Anything else can be read only once, which is for Telegram.
+  const data = given instanceof InputFile ? given['fileData'] : undefined;
+  if (!(data instanceof Uint8Array)) return { name };
+  try {
+    return await keepFile(name, data);
+  } catch (err) {
+    if (onlyInApp) throw err;
+    console.warn('[Feed] Could not keep a file for the web app:', sanitizeError(err));
+    return { name };
+  }
 }
 
 /** By id: changed while it was on its way to Telegram, which has the message as it was. */
@@ -126,16 +135,18 @@ export function trackChat(bot: Bot): void {
       return prev(method, { ...payload, message_id: entry.messageId }, signal);
     }
 
-    const file = FILES.test(method);
-    if (method !== 'sendMessage' && !file) return prev(method, payload, signal);
+    const fileKind = FILES.exec(method)?.[1]!.toLowerCase();
+    if (method !== 'sendMessage' && !fileKind) return prev(method, payload, signal);
     const buttons = buttonsOf(given.reply_markup);
     const question = asks(buttons);
     if (!question && isHidden()) return prev(method, payload, signal);
+    const file = fileKind && await fileFor(fileKind, given, isOnlyInApp(chatId, threadId));
     const entry = addToFeed({
       kind: question ? 'question' : 'said',
       sessionKey: buildSessionKey(chatId, threadId),
       chatId,
-      text: file ? fileText(method, given, isOnlyInApp(chatId, threadId) ? 'can\'t be shown here yet' : 'in Telegram') : given.text ?? '',
+      text: (file ? given.caption : given.text) ?? '',
+      ...(file ? { file } : {}),
       rows: question ? answering(buttons) : buttons,
       ...(given.entities?.length ? { entities: given.entities } : {}),
       ...((given.reply_markup as { force_reply?: boolean } | undefined)?.force_reply ? { takesReply: true } : {}),
