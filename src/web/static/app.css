@@ -9,9 +9,9 @@
   --soft: #8d99a8;
   --teal: #3ec9b8;
   --teal-wash: #12302f;
-  /* Behind the project you are in, and the one of a list that the arrow keys are at. */
+  /* Behind the one of a list that the arrow keys are at. */
   --chosen: #12302f;
-  /* Behind the thread that is open. */
+  /* Behind the thread that is open, and the project you are in. */
   --open: #1b665e;
   --wait: #f2b45c;
   --bad: #f08a80;
@@ -35,7 +35,7 @@
     --bad: #b3362b;
   }
   /* That one is darker than what these are made for. */
-  .tile.chosen, .command.cursor, .suggestion.cursor { --soft: #43525a; --teal: #075f57; --wait: #7a4700; }
+  .command.cursor, .suggestion.cursor { --soft: #43525a; --teal: #075f57; --wait: #7a4700; }
 }
 
 * { box-sizing: border-box; }
@@ -76,7 +76,6 @@ a { color: var(--teal); }
 
 .tile { position: relative; margin-bottom: 4px; padding: 8px 2px 7px; border-radius: 10px; cursor: pointer; text-align: center; }
 .tile:hover { background: color-mix(in srgb, var(--raised) 60%, transparent); }
-.tile.chosen { background: var(--chosen); }
 
 .icon {
   display: grid;
@@ -95,7 +94,7 @@ a { color: var(--teal); }
 .icon.picture { background-size: cover; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 18%, transparent); }
 .tile.working .icon { outline: 2px solid var(--teal); outline-offset: 2px; }
 .label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: 11px; line-height: 1.25; color: var(--soft); }
-.tile.chosen .label { color: var(--text); }
+.tile.chosen .label { color: var(--text); font-weight: 600; }
 
 .badge {
   position: absolute;
@@ -113,6 +112,8 @@ a { color: var(--teal); }
 }
 
 .badge:empty { display: none; }
+/* Dark in light mode too: its amber is a pale one here. */
+.tile.chosen { --rail: #0a2420; }
 .tile.stopped .badge { background: var(--wait); color: var(--rail); }
 
 /* The list */
@@ -153,8 +154,8 @@ a { color: var(--teal); }
 }
 
 .row:hover { background: color-mix(in srgb, var(--raised) 55%, transparent); }
-/* The one solid block in the list, with the colours that can be read on it. */
-.row.open { --text: #fff; --soft: #d2e9e5; --teal: #a5f2e7; --wait: #ffe0ab; --raised: rgb(0 0 0 / 22%); background: var(--open); color: var(--text); }
+/* The one solid block in the list, and among the projects, with the colours that can be read on it. */
+.row.open, .tile.chosen { --text: #fff; --soft: #d2e9e5; --teal: #a5f2e7; --wait: #ffe0ab; --raised: rgb(0 0 0 / 22%); background: var(--open); color: var(--text); }
 .row.cursor { box-shadow: inset 0 0 0 2px var(--teal); }
 .row .name, .row .about { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .name { font-weight: 400; }

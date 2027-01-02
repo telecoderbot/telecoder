@@ -82,8 +82,8 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Changed
 
-- **The open thread stands out in the web app's list**: it is the only solid block and
-  the only bold name there, and the list has more room around each thread.
+- **The open thread and its project stand out in the web app**: each is the only solid
+  block and the only bold name in its list, and the lists have more room.
 - **`/botrebuild` always restarts every bot, without a menu.** It does what
   `/botrebuild idle` did: each bot restarts as soon as that cuts nothing off, which
   is within seconds now that Claude Code keeps running. A bot left out would have
