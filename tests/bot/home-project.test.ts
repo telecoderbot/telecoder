@@ -6,6 +6,7 @@ import * as path from 'path';
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'telecoder-home-'));
 fs.mkdirSync(path.join(workspace, 'sjs'));
 fs.mkdirSync(path.join(workspace, 'site'));
+fs.mkdirSync(path.join(workspace, 'elsewhere'));
 
 vi.mock('../../src/config.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/config.js')>();
@@ -20,6 +21,9 @@ vi.mock('../../src/claude/session-manager.js', () => ({
     createSession,
   },
 }));
+
+let live = false;
+vi.mock('../../src/providers/claude-provider.js', () => ({ getPtyProvider: () => ({ hasLiveSession: () => live }) }));
 
 // Where each chat said new threads start (`/dir <path> new`).
 const newThreadProjects = new Map<number, string>();
@@ -62,6 +66,32 @@ describe('home project', () => {
 
     expect(createSession).not.toHaveBeenCalled();
     expect(session?.workingDirectory).toBe(path.join(workspace, 'elsewhere'));
+  });
+});
+
+describe('a conversation whose folder is gone', () => {
+  const gone = path.join(workspace, 'old-name');
+
+  it('says so instead of going on somewhere else', async () => {
+    createSession.mockClear();
+    restorable = { workingDirectory: gone };
+    const reply = vi.fn().mockResolvedValue({});
+
+    expect(await requireSession({ reply } as never, '1:2')).toBeNull();
+
+    expect(reply).toHaveBeenCalledTimes(1);
+    expect(reply.mock.calls[0]![0]).toContain(gone);
+    expect(createSession).not.toHaveBeenCalled();
+  });
+
+  it('goes on while its claude still runs', async () => {
+    restorable = { workingDirectory: gone };
+    live = true;
+    try {
+      expect((await requireSession({ reply: vi.fn().mockResolvedValue({}) } as never, '1:2'))?.workingDirectory).toBe(gone);
+    } finally {
+      live = false;
+    }
   });
 });
 

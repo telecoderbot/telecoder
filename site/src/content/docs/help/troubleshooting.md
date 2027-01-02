@@ -115,6 +115,14 @@ Linux the service doesn't restart in a loop. Fix the `.env`, then:
 telecoder service restart
 ```
 
+## "The folder of this conversation is gone"
+
+The project folder was renamed, moved or deleted since the thread last used it. Claude Code files
+a conversation under its folder, so TeleCoder doesn't go on in another one: it would start
+empty. Put the folder back under the name in the message and send yours again, or start a new
+conversation in another folder with [`/dir`](../reference/commands.md). A Claude that was still
+running when the folder went keeps going until it is stopped or restarted.
+
 ## Chats act oddly after a Claude Code update
 
 TeleCoder reads Claude Code's screen, so a new release that redraws a dialog or a footer

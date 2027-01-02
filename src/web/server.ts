@@ -162,6 +162,8 @@ export interface WebServerOptions {
   watchDir?: string;
   /** The bots' names, by bot id. */
   botNames?: () => Map<string, string>;
+  /** The bots whose threads to show, by bot id. Undefined for all there are. */
+  shownBots?: () => Set<string> | undefined;
   /** The directories of the projects that bots are for, by bot id. */
   botHomes?: () => Map<string, string>;
   /** How long a bot's threads hold still before Haiku looks at them, for tests. */
@@ -258,7 +260,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
   /** Look at everything again and tell the apps what is different. */
   function update(): void {
     store.refresh();
-    threads = store.list(status.statuses, options.botNames?.() ?? new Map(), options.botHomes?.());
+    threads = store.list(status.statuses, options.botNames?.() ?? new Map(), options.botHomes?.(), options.shownBots?.());
     for (const thread of threads.values()) if (putOff.has(thread)) thread.info.putOff = true;
     const now = new Map([...threads].map(([key, thread]) => [key, JSON.stringify(thread.info)]));
     const changed: ThreadInfo[] = [];

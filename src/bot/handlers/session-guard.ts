@@ -10,11 +10,13 @@
 
 import { Context } from 'grammy';
 import * as path from 'path';
+import { folderGoneMessage, folderIsGone } from '../../claude/folder-gone.js';
 import { sessionManager, type Session } from '../../claude/session-manager.js';
 import { sessionHistory } from '../../claude/session-history.js';
 import { EntityText, type EntityMessage } from '../../telegram/entities.js';
 import { replyFormatted } from '../../telegram/send.js';
 import { taskListDisplay } from '../../telegram/task-list.js';
+import { getPtyProvider } from '../../providers/claude-provider.js';
 import { startProject } from '../../utils/home-project.js';
 
 /** Shown when a handler needs a working directory and no session supplies one. */
@@ -74,8 +76,8 @@ export async function requireActiveSession(ctx: Context, sessionKey: string): Pr
  * a voice note — and a restart shouldn't be their problem. Announces the
  * restore so the recovered context isn't invisible. With nothing to restore, a
  * chat or bot with a start project (see startProject) begins a fresh
- * conversation there. Returns null
- * after replying, so callers just early-return.
+ * conversation there. A conversation whose folder is gone can't go on. Returns
+ * null after replying, so callers just early-return.
  */
 export async function requireSession(ctx: Context, sessionKey: string): Promise<Session | null> {
   const { session: restoredSession, restored } = sessionManager.getOrRestoreSession(sessionKey);
@@ -85,6 +87,11 @@ export async function requireSession(ctx: Context, sessionKey: string): Promise<
   const session = restoredSession ?? (home ? sessionManager.createSession(sessionKey, home) : undefined);
   if (!session) {
     await replyFormatted(ctx, NO_PROJECT_MESSAGE);
+    return null;
+  }
+  // Before anything is saved in it: an upload would make the folder again, empty.
+  if (folderIsGone(session.workingDirectory) && !getPtyProvider().hasLiveSession(sessionKey)) {
+    await replyFormatted(ctx, folderGoneMessage(session.workingDirectory));
     return null;
   }
   if (restored) {

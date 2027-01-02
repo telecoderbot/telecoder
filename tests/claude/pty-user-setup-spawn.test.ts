@@ -25,6 +25,7 @@ const fake = vi.hoisted(() => {
     FakeTerm,
     spawns: [] as Array<{ args: string[]; term: InstanceType<typeof FakeTerm> }>,
     guests: false,
+    folder: process.cwd(),
   };
 });
 
@@ -43,7 +44,7 @@ vi.mock('../../src/utils/admins.js', async (importOriginal) => {
 
 vi.mock('../../src/claude/session-manager.js', () => ({
   sessionManager: {
-    getSession: () => ({ workingDirectory: process.cwd(), claudeSessionId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }),
+    getSession: () => ({ workingDirectory: fake.folder, claudeSessionId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }),
     setClaudeSessionId: () => {},
     startNewConversation: () => {},
   },
@@ -73,6 +74,7 @@ describe('the user setup at spawn', () => {
   beforeEach(() => {
     fake.spawns.length = 0;
     fake.guests = false;
+    fake.folder = process.cwd();
   });
 
   it('starts claude as a terminal would on a bot with no guests', () => {
@@ -132,5 +134,35 @@ describe('the user setup at spawn', () => {
 
     expect(fake.spawns).toHaveLength(2);
     expect(fake.spawns[1].args).not.toContain('--strict-mcp-config');
+  });
+});
+
+describe('a folder that is gone', () => {
+  const gone = '/nowhere/old-name';
+
+  beforeEach(() => {
+    fake.spawns.length = 0;
+    fake.guests = false;
+    fake.folder = gone;
+  });
+
+  it('starts no claude somewhere else', () => {
+    expect(() => (new PtyProvider() as unknown as Internals)._getOrCreateSession(KEY)).toThrow(gone);
+    expect(fake.spawns).toHaveLength(0);
+  });
+
+  it('leaves the claude that runs there alone, also when it would be replaced', () => {
+    const provider = new PtyProvider() as unknown as Internals;
+    fake.folder = process.cwd();
+    const first = provider._getOrCreateSession(KEY) as { cwd: string };
+    // As if it had been started in the folder before that went.
+    first.cwd = gone;
+    fake.folder = gone;
+    expect(provider._getOrCreateSession(KEY)).toBe(first);
+
+    fake.guests = true;
+    expect(() => provider._getOrCreateSession(KEY)).toThrow(gone);
+    expect(fake.spawns).toHaveLength(1);
+    expect(fake.spawns[0]!.term.killed).toBe(false);
   });
 });

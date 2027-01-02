@@ -67,6 +67,20 @@ describe('going back to an older conversation', () => {
   });
 });
 
+describe('a conversation whose folder is gone', () => {
+  it('stays where it was, rather than move to the home directory', () => {
+    const key = 'chat-gone';
+    const folder = path.join(home, 'work', 'old-name');
+    fs.mkdirSync(folder, { recursive: true });
+    const { conversationId } = sessionManager.createSession(key, folder);
+    sessionManager.setClaudeSessionId(key, 'kept');
+    fs.rmSync(folder, { recursive: true });
+
+    expect(sessionManager.resumeSession(key, conversationId, { touch: false })?.workingDirectory).toBe(folder);
+    expect(sessionHistory.getLastSession(key)).toMatchObject({ projectPath: folder, projectName: 'old-name', claudeSessionId: 'kept' });
+  });
+});
+
 describe('the history cap', () => {
   it('drops the conversation used longest ago, not the one started first', () => {
     const key = 'chat-cap';

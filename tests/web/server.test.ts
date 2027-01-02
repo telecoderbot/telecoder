@@ -24,13 +24,15 @@ const threads = [
 ];
 
 const homes = new Map<string, string>();
+let shown: Set<string> | undefined;
 
 beforeEach(async () => {
   homes.clear();
+  shown = undefined;
   fixture = makeFixture(threads);
   socketPath = path.join(fixture.dir, 'web.sock');
   web = createWebServer({
-    appDir: path.join(fixture.dir, 'app'), token: TOKEN, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch'), botNames: () => new Map([[BOT, 'Kitchen']]), botHomes: () => homes, settleMs: 0, build: 'build-1',
+    appDir: path.join(fixture.dir, 'app'), token: TOKEN, stateDir: fixture.dir, watchDir: path.join(fixture.dir, 'watch'), botNames: () => new Map([[BOT, 'Kitchen']]), shownBots: () => shown, botHomes: () => homes, settleMs: 0, build: 'build-1',
   });
   await new Promise<void>((resolve) => web.server.listen(socketPath, resolve));
 });
@@ -102,6 +104,20 @@ describe('the web server', () => {
       expect((await request('/api/open', { ...open, headers: { 'sec-fetch-site': site } })).status).toBe(403);
     }
     expect((await request('/api/open', { ...open, headers: { 'content-type': 'text/plain' } })).status).toBe(415);
+  });
+
+  it('leaves out the threads of a bot that isn\'t one of those to show', async () => {
+    shown = new Set(['another']);
+    const app = await listen('abcdefgh');
+    await app.next('bots');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(JSON.stringify(app.messages)).not.toContain(key(2));
+    expect((await request('/api/open', { method: 'POST', body: { key: key(2) } })).status).toBe(404);
+    app.close();
+    shown = new Set([BOT]);
+    const again = await listen('abcdefgi');
+    await again.next('threads', (data) => JSON.stringify(data).includes(key(2)));
+    again.close();
   });
 
   it('gives data only to who has the key', async () => {

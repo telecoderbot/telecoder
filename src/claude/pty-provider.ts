@@ -6,6 +6,7 @@ import * as fs from 'fs';
 import { randomUUID } from 'crypto';
 import { config } from '../config.js';
 import { sessionManager } from './session-manager.js';
+import { FolderGoneError, folderIsGone } from './folder-gone.js';
 import { claudeSessionFileExists, commandReplyIn, describeLogTail, hasForeignThinkingSignatures, lastApiErrorIn, lastAssistantTurnText, lastUserPromptIn, sessionJsonlPath, readCommandReplySince, readLastAssistantTurnText, readLastCompactionFromJsonl, readLastUsageFromJsonl, readLastUserPromptMarker, readTurnEnded, readTurnInLog, readTurnInterrupted, sessionJsonlMtimeMs, sessionJsonlSize, turnInterruptedIn, type CompactionInfo } from './session-jsonl.js';
 import { deliveredProse, splitDelivered } from './turn-prose.js';
 import { dialogHooks } from './turn-prose-flush.js';
@@ -423,11 +424,7 @@ function resolveCwd(sessionKey: string): string {
   if (!session) {
     throw new Error('No active session. Use /dir to set working directory.');
   }
-  const cwd = session.workingDirectory;
-  if (cwd && fs.existsSync(cwd)) return cwd;
-  const fallback = process.env.HOME || process.cwd();
-  console.warn(`[PtyProvider] Working directory does not exist: ${cwd}, falling back to ${fallback}`);
-  return fallback;
+  return session.workingDirectory;
 }
 
 
@@ -1419,6 +1416,10 @@ export class PtyProvider implements Provider {
         }
         return existing;
       }
+    }
+    // Only a new claude needs the folder: one that runs goes on without it, as in a terminal.
+    if (folderIsGone(requiredCwd)) throw new FolderGoneError(requiredCwd);
+    if (existing) {
       // Workspace or backend changed under us, the bot gained its first guest
       // (or lost its last), the chat moved into bypass or out of it, or an
       // update changed what claude is launched with since this pty started —

@@ -10,8 +10,9 @@ import { sessionHistory, SessionHistoryEntry } from './session-history.js';
 export const RESTORE_MAX_IDLE_MS = 7 * 24 * 60 * 60 * 1000; // 7d
 
 /**
- * Resolve a stored working directory to a valid path on this system.
+ * Where a stored working directory is on this system.
  * Handles cross-OS portability (e.g. /Users/x saved on macOS, running on Linux).
+ * One that is nowhere stays as it was stored: see folder-gone.ts.
  */
 function resolveWorkingDirectory(storedPath: string): string {
   // If it exists, use as-is
@@ -31,8 +32,7 @@ function resolveWorkingDirectory(storedPath: string): string {
     }
   }
 
-  // Last resort: fall back to $HOME
-  return home;
+  return storedPath;
 }
 
 export interface Session {

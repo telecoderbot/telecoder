@@ -104,6 +104,9 @@ that bot's name in Telegram instead, with its profile picture as the icon. A new
 within ten minutes. Going to a project opens the thread you last had
 open there.
 
+With [several bots](multiple-bots.md), you see the threads of the ones in your `instances.json` and of the one in
+your `.env`. A bot you take out of both disappears from the app. Its threads come back when you add it again.
+
 - A number on a project says how many of its threads want something from you. It's filled in
   when Claude is stopped until you answer.
 - A ring around the icon means Claude is working there.

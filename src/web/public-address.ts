@@ -38,7 +38,7 @@ export function parseAddress(given: string): PublicAddress {
   return { origin: url.origin, host: url.host };
 }
 
-function settingsFile(): Record<string, string> {
+export function settingsFile(): Record<string, string> {
   try {
     return parse(fs.readFileSync(legacyEnv('ENV_PATH') || configFile('.env')));
   } catch {

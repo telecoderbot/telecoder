@@ -1,5 +1,7 @@
 import type { Bot } from 'grammy';
 import { startTurn } from '../bot/turns.js';
+import { FolderGoneError, folderGoneMessage, folderIsGone } from './folder-gone.js';
+import { getPtyProvider } from '../providers/claude-provider.js';
 import { sessionManager } from './session-manager.js';
 import { sessionHistory } from './session-history.js';
 import { messageSender } from '../telegram/message-sender.js';
@@ -53,6 +55,17 @@ async function fireSchedule(bot: Bot, schedule: Schedule): Promise<void> {
       console.error('[ScheduledRunner] failed to notify missing session:', err);
     }
     throw new Error('no session');
+  }
+
+  const folder = session.workingDirectory;
+  if (folderIsGone(folder) && !getPtyProvider().hasLiveSession(sessionKey)) {
+    const { text, entities } = folderGoneMessage(folder);
+    try {
+      await bot.api.sendMessage(chatId, text, { ...threadOpts, entities });
+    } catch (err) {
+      console.error('[ScheduledRunner] failed to notify missing folder:', err);
+    }
+    throw new FolderGoneError(folder);
   }
 
   const ctx = buildSyntheticCtx({ api: bot.api, sessionKey, syntheticText: prompt });

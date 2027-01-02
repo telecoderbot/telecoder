@@ -184,12 +184,16 @@ export class ThreadStore {
     }));
   }
 
-  /** Every thread, with what the bots say each is doing. A bot goes by its name in Telegram, or else by the one in `botNames`. */
-  list(statuses: Map<string, BotStatus>, botNames: Map<string, string>, botHomes = new Map<string, string>()): Map<string, StoredThread> {
+  /**
+   * Every thread, with what the bots say each is doing. A bot goes by its name in Telegram, or else by the one in `botNames`.
+   * With `only`, just the threads of those bots: a bot that was taken out, or ran once for a test, leaves its files behind.
+   */
+  list(statuses: Map<string, BotStatus>, botNames: Map<string, string>, botHomes = new Map<string, string>(), only?: Set<string>): Map<string, StoredThread> {
     const all = new Map<string, StoredThread>();
     const nameOf = (botId: string) => this.bots.get(botId)?.name.get()?.name ?? botNames.get(botId) ?? statuses.get(botId)?.username;
     const projectBots = botsOfProjects(botHomes);
     for (const [botId, files] of this.bots) {
+      if (only && !only.has(botId)) continue;
       const status = statuses.get(botId);
       const bot = nameOf(botId) ?? `Bot ${botId}`;
       for (const thread of files.threads) {

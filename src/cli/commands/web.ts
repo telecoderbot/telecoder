@@ -18,7 +18,7 @@ import { PACKAGE_ROOT } from '../../utils/install-mode.js';
 import { ensureStateDir, getStateDir } from '../../utils/json-store.js';
 import { becomeNewBuild, canBecomeNewBuild, programStarts, watchForBuild } from '../../web/restart.js';
 import { LINK_MINUTES, Login } from '../../web/login.js';
-import { publicSettings, type PublicSettings } from '../../web/public-address.js';
+import { publicSettings, settingsFile, type PublicSettings } from '../../web/public-address.js';
 import { createWebServer, setLoginLink } from '../../web/server.js';
 import { writeStarterShortcuts } from '../../web/shortcuts-file.js';
 import { webToken } from '../../web/token.js';
@@ -66,6 +66,17 @@ export function tunnelCommand(socket = path.join(getStateDir(), WEB_SOCKET_NAME)
 /** The app's address with the key to it, which the app takes out of the address bar and keeps. */
 export function appLink(token: string): string {
   return `http://localhost:${TUNNEL_PORT}/#${token}`;
+}
+
+/**
+ * The bots in instances.json, and the one in the .env, which `telecoder start
+ * --single` runs. Undefined without an instances.json: the one bot there is
+ * may have its token from anywhere.
+ */
+export function configuredBots(listed: string[], token: string | undefined): Set<string> | undefined {
+  if (listed.length === 0) return undefined;
+  const own = token?.split(':')[0];
+  return new Set(own ? [...listed, own] : listed);
 }
 
 function answers(socket: string): Promise<boolean> {
@@ -116,6 +127,7 @@ export async function run(args: string[], io: CliIo): Promise<CommandResult> {
     address: settings?.address,
     build: getRunningBuild()?.builtAt,
     botNames: () => new Map(listAllBots().map((bot) => [bot.botId, bot.name])),
+    shownBots: () => configuredBots(listAllBots().map((bot) => bot.botId), process.env.TELEGRAM_BOT_TOKEN ?? settingsFile().TELEGRAM_BOT_TOKEN),
     // Where a relative one starts is a setting of the bots'.
     botHomes: () => new Map(listAllBots().flatMap(({ botId, home }) => (home && path.isAbsolute(home) ? [[botId, path.resolve(home)]] : []))),
   });

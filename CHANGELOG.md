@@ -106,6 +106,12 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Fixed
 
+- **A conversation stays in its folder when that folder is gone.** Once a project
+  folder was renamed or deleted, the next restart moved its threads to the home
+  directory, where their history couldn't be found and the next message started an
+  empty conversation. They now keep their place and say that the folder is gone.
+- **The web app shows only the bots you have set up**, and no longer one that was
+  taken out or that ran for a test.
 - **Tokens in your `EXTRA_MCP_CONFIG` file stay out of the process list.** Its
   contents were in the arguments of each `claude`, which every user of the machine
   can read. Now only the file's path is. On a machine with other users,
