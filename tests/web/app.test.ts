@@ -225,6 +225,15 @@ describe('threads in the list', () => {
     expect(describeState({ state: 'idle' })).toBe('');
   });
 
+  it('counts a question you put off no longer, and keeps it in its place by time', () => {
+    const later = [thread('stuck', { state: 'waiting', detail: 'question', since: 3, lastActivity: 1, putOff: true }), thread('asked', { state: 'asks', lastActivity: 2, putOff: true })];
+    const all = [...later, thread('new', { lastActivity: 9 }), thread('waits', { state: 'waiting', since: 5 })];
+    expect(wantYou(all).map(({ name }) => name)).toEqual(['waits']);
+    expect(orderThreads(all).map(({ name }) => name)).toEqual(['waits', 'new', 'asked', 'stuck']);
+    expect(later.map(describeState)).toEqual(['For later: question', 'For later']);
+    expect(projectsOf(later)[0]).toMatchObject({ needsYou: 0, stopped: false });
+  });
+
   it('says that there is a question and that something still runs', () => {
     const asks = thread('a', { state: 'asks', meanwhile: 'background task' });
     const missed = thread('b', { state: 'waiting', detail: 'question, timed out', meanwhile: 'working' });

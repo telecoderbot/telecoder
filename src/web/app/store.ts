@@ -7,7 +7,7 @@
  */
 
 import type {
-  BotsMessage, CommandsAnswer, CommandsRequest, DevicesAnswer, HandledMessage, HelloMessage, IconsMessage, ItemsMessage, LoginHeader, OlderRequest, OpenRequest, SendAnswer, SendRequest, ShortcutsMessage, StartAnswer, TapAnswer,
+  BotsMessage, CommandsAnswer, CommandsRequest, DevicesAnswer, HandledMessage, HelloMessage, IconsMessage, ItemsMessage, LoginHeader, OlderRequest, OpenRequest, PutOffRequest, SendAnswer, SendRequest, ShortcutsMessage, StartAnswer, TapAnswer,
   TapRequest, TelegramAnswer, TelegramRequest, ThreadInfo, ThreadsMessage,
 } from '../protocol.js';
 import { Pending } from './pending.js';
@@ -138,7 +138,7 @@ export class Store {
       if (this.threads.size === 0 && list) {
         this.icons = icons ?? {};
         // Nobody knows any more what they were doing.
-        this.threads = new Map(list.map((thread) => [thread.key, { ...thread, state: 'idle', detail: undefined, meanwhile: undefined, questions: undefined, details: undefined }]));
+        this.threads = new Map(list.map((thread) => [thread.key, { ...thread, state: 'idle', detail: undefined, meanwhile: undefined, putOff: undefined, questions: undefined, details: undefined }]));
         this.tell.threads();
       }
     } catch (err) {
@@ -298,6 +298,24 @@ export class Store {
       this.tell.started(newKey, key);
     }
     this.starting.delete(newKey);
+  }
+
+  /** Put off what a thread asks, or bring it back. It shows at once, and is undone when the server can't be told. */
+  async putOff(key: string, putOff: boolean): Promise<void> {
+    const before = this.threads.get(key);
+    if (!before) return;
+    const now = { ...before, putOff: putOff || undefined } as ThreadInfo;
+    this.threads.set(key, now);
+    this.tell.threads();
+    try {
+      await post('/api/put-off', { key, putOff } satisfies PutOffRequest);
+    } catch (err) {
+      if (this.threads.get(key) === now) {
+        this.threads.set(key, before);
+        this.tell.threads();
+      }
+      throw err;
+    }
   }
 
   /** Give a thread a place in Telegram. Resolves to the link to it. */

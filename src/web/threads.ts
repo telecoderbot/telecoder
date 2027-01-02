@@ -53,6 +53,8 @@ export interface StoredThread {
   threadId?: number;
   chatId: number;
   conversation?: { id: string; file: string };
+  /** When its last turn started or ended, as the history has it. */
+  lastTurn: string;
 }
 
 const preview = (text: string | undefined) => (text ?? '').slice(0, PREVIEW_CHARS).replace(/\s+/g, ' ').trim();
@@ -241,6 +243,7 @@ function threadsOf(botId: string, files: BotFiles): StoredThread[] {
     const threadId = isOwnThread(ours) ? files.own.get()?.threads[sessionKey]?.telegram : ours;
     threads.push({
       chatId,
+      lastTurn: entry.lastActivity,
       ...(threadId === undefined ? {} : { threadId }),
       ...(file ? { conversation: { id: started.claudeSessionId!, file } } : {}),
       info: {

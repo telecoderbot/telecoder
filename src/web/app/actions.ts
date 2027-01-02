@@ -14,6 +14,7 @@ export const ACTIONS = {
   new_thread: { title: 'New thread in this project', keys: ['ctrl+alt+n', 'ctrl+n'] },
   leave_new_thread: { title: 'Close the new thread, and keep what you typed as a draft', keys: ['escape'] },
   next_waiting: { title: 'Next thread that wants something from you, in any project', keys: ['alt+w'] },
+  put_off: { title: 'Put off what this thread asks you, or bring it back', keys: ['alt+l'] },
   last_thread: { title: 'Back to the thread before this one', keys: ['alt+q'] },
   all_projects: { title: 'Threads of all projects', keys: ['alt+0', 'ctrl+0'] },
   project_1: { title: 'Go to project 1', keys: ['ctrl+1'] },

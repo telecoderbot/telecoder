@@ -399,6 +399,21 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     await page.evaluate('(() => { const box = document.getElementById("message"); box.select(); document.execCommand("delete"); })()');
   }, 30_000);
 
+  it('puts a question off and brings it back, with a click or a key', async () => {
+    const badge = 'document.querySelector(".tile.chosen .badge").textContent';
+    const button = 'document.getElementById("put-off")';
+    expect(await page.evaluate(`${button}.hidden`)).toBe(true);
+    status.push({ key: '5:1', state: 'asks' });
+    await page.until(`${badge} === "1" && ${button}.textContent === "Not now"`);
+    await page.evaluate(`${button}.click()`);
+    await page.until(`${badge} === "" && document.querySelector(".row.open.put-off") && document.getElementById("state").textContent === "For later"`);
+    expect(await page.evaluate('document.activeElement.id')).toBe('message');
+    await page.press('l', ['alt'], 'KeyL');
+    await page.until(`${badge} === "1" && document.querySelector(".row.open.asks")`);
+    status.length = 0;
+    await page.until(`${button}.hidden`);
+  });
+
   it('shows what the bot says itself, and presses its buttons', async () => {
     const entry = { kind: 'said', sessionKey: '5:1', chatId: 5, messageId: 9 };
     const model = (text: string, ...labels: string[]) => ({

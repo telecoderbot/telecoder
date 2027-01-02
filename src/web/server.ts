@@ -45,6 +45,7 @@ import type {
   TelegramAnswer, ThreadInfo, ThreadsMessage,
 } from './protocol.js';
 import { BotAwayError, commandsOfBot, MessageRefusedError, putInTelegram, sendToBot, startInBot, tapInBot } from './send.js';
+import { PutOff } from './put-off.js';
 import { readShortcuts } from './shortcuts-file.js';
 import { tokenCheck } from './token.js';
 import { SECRET, newTotpSecret, totpUri } from './totp.js';
@@ -122,6 +123,7 @@ const sendSchema = z.object({
 });
 const tapSchema = z.object({ key: z.string(), question: z.number().int(), data: z.string().max(64) });
 const threadSchema = z.object({ key: z.string() });
+const putOffSchema = z.object({ key: z.string(), putOff: z.boolean() });
 const loginSchema = z.object({
   password: z.string().max(MAX_PASSWORD),
   // As the apps show it, with a space in the middle.
@@ -216,6 +218,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
   const { address } = options;
   const stateDir = options.stateDir ?? getStateDir();
   const store = new ThreadStore(stateDir);
+  const putOff = new PutOff(stateDir);
   const rightToken = tokenCheck(options.token);
   const login = new Login(stateDir);
   const wrong = new Attempts(MAX_WRONG, WRONG_FOR_MS);
@@ -256,6 +259,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
   function update(): void {
     store.refresh();
     threads = store.list(status.statuses, options.botNames?.() ?? new Map(), options.botHomes?.());
+    for (const thread of threads.values()) if (putOff.has(thread)) thread.info.putOff = true;
     const now = new Map([...threads].map(([key, thread]) => [key, JSON.stringify(thread.info)]));
     const changed: ThreadInfo[] = [];
     for (const [key, json] of now) if (told.get(key) !== json) changed.push(threads.get(key)!.info);
@@ -590,6 +594,12 @@ export function createWebServer(options: WebServerOptions): WebServer {
       const link = await withBot(asked.data.key, putInTelegram);
       update();
       json(response, { link } satisfies TelegramAnswer);
+    } else if (request.method === 'POST' && url.pathname === '/api/put-off') {
+      const asked = putOffSchema.safeParse(await readBody(request));
+      if (!asked.success) throw new HttpError(400, 'Not a thread');
+      if (!putOff.set(threadOr404(asked.data.key), asked.data.putOff, threads)) throw new HttpError(409, 'It asks nothing any more');
+      update();
+      json(response, {});
     } else if (request.method === 'POST' && url.pathname === '/api/commands') {
       const asked = threadSchema.safeParse(await readBody(request));
       if (!asked.success) throw new HttpError(400, 'Not a thread');

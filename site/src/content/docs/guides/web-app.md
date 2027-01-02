@@ -130,6 +130,12 @@ A question you can answer shows right away, also when something is still going o
 says both, like *Asked you something · background task*, and the dot gets a turning ring
 around it. *Still working* means nobody answered in time and Claude went on without the answer.
 
+Don't want to answer now? Press **Not now** at the top of the thread, or Alt+L. The thread then says
+*For later*, and no longer counts in the number on its project, stays on top or comes up with Alt+W.
+The question stays open: you can still answer it, and if Claude stopped for it, Claude stays stopped.
+**Bring back** undoes it. When the thread asks something else, that counts again. This goes for every browser
+you use, and not for Telegram, where the ❓ in the thread's name and `/threads` stay as they are.
+
 Threads that wait on you are on top, the longest wait first. The rest are in the order
 Telegram has them in: the one with the latest message first, whether it's yours, Claude's or the
 bot's. So a thread where Claude is working moves up each time it says something.
@@ -269,6 +275,7 @@ Press Ctrl+/ for every command and its keys. These are the ones to start with:
 | Ctrl+1 to Ctrl+9 | That project. Alt+0 is all of them |
 | Alt+1 to Alt+9 | That thread in the list |
 | Alt+W | Next thread that wants something from you, in any project |
+| Alt+L | Put off what the thread asks you, or bring it back |
 | Alt+Q | Back to the thread before this one |
 | Ctrl+Alt+1 to Ctrl+Alt+9 | That button of the question Claude asks |
 | Enter, Shift+Enter | Send, and a new line |

@@ -8,6 +8,8 @@ import {
 } from '../../src/claude/pty-watch.js';
 import { createWebServer, isLocalHost, TAIL_ITEMS, type WebServer } from '../../src/web/server.js';
 import type { ItemsMessage, ThreadsMessage } from '../../src/web/protocol.js';
+import { PutOff } from '../../src/web/put-off.js';
+import type { StoredThread } from '../../src/web/threads.js';
 import { TOKEN_FILE_NAME, webToken } from '../../src/web/token.js';
 import { BOT, PROJECT, makeFixture, reply, user, type Fixture } from './fixture.js';
 
@@ -249,6 +251,46 @@ describe('the web server', () => {
     await app.next('threads', has('working'));
     stopWatchServer();
     await app.next('threads', has('idle'));
+    app.close();
+  });
+
+  it('puts off what a thread asks, until it asks something else', async () => {
+    const question = (id: number) => ({ id, text: 'Which one?', rows: [[{ text: 'A', data: 'q:a:0' }]] });
+    let now: ThreadStatus[] = [{ key: '5:2', state: 'waiting', detail: 'question', since: 7, questions: [question(1)] }];
+    setStatusSource({ botId: BOT, read: () => ({ threads: now, unjudged: 0 }), judge: async () => true });
+    await startWatchServer('kitchen_bot', path.join(fixture.dir, 'watch'));
+    const app = await listen('client-one');
+    const is = (state: string, putOff?: true) => app.next('threads', (data: ThreadsMessage) =>
+      (data.changed ?? data.all)!.some((thread) => thread.key === key(2) && thread.state === state && thread.putOff === putOff));
+    const putOff = async (on: boolean) => (await request('/api/put-off', { method: 'POST', body: { key: key(2), putOff: on } })).status;
+    await is('waiting');
+    expect(await putOff(true)).toBe(200);
+    await is('waiting', true);
+    expect(await putOff(false)).toBe(200);
+    await is('waiting');
+    await putOff(true);
+    await is('waiting', true);
+
+    // Nobody answered in time: its buttons go, and it is still the same one.
+    now = [{ key: '5:2', state: 'waiting', detail: 'question, timed out', since: 7 }];
+    await is('waiting', true);
+    // Another question next to it.
+    now = [{ key: '5:2', state: 'waiting', detail: 'question', since: 7, questions: [question(1), question(2)] }];
+    await is('waiting');
+
+    now = [{ key: '5:2', state: 'asks' }];
+    await is('asks');
+    await putOff(true);
+    await is('asks', true);
+    // Also for a server that starts anew.
+    const kept = new PutOff(fixture.dir);
+    const asks = { info: { key: key(2), state: 'asks' }, lastTurn: '' } as StoredThread;
+    const { lastTurn } = JSON.parse(fs.readFileSync(path.join(fixture.dir, `sessions-${BOT}.json`), 'utf8')).sessions['5:2'].map((entry: { lastActivity: string }) => ({ lastTurn: entry.lastActivity }))[0];
+    expect([kept.has({ ...asks, lastTurn }), kept.has({ ...asks, lastTurn: 'a later one' })]).toEqual([true, false]);
+
+    now = [{ key: '5:2', state: 'working' }];
+    await is('working');
+    expect(await putOff(true)).toBe(409);
     app.close();
   });
 

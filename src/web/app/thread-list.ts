@@ -4,7 +4,7 @@ import type { ThreadInfo } from '../protocol.js';
 import { ago, el, setText } from './dom.js';
 import { isNewThread, type NewThread } from './new-thread.js';
 import { namesOfProjects } from './projects.js';
-import { describeState, orderThreads, searchThreads } from './search.js';
+import { describeState, isStopped, orderThreads, searchThreads } from './search.js';
 
 /** More than this nobody scrolls through; another word in the search does more. */
 const MAX_ROWS = 150;
@@ -27,7 +27,7 @@ interface Source {
 
 /** Above the other threads, and below the ones that wait on you. */
 function placeNew(ordered: ThreadInfo[], fresh: NewThread[]): ThreadInfo[] {
-  const at = ordered.findIndex((thread) => thread.state !== 'waiting');
+  const at = ordered.findIndex((thread) => !isStopped(thread));
   return at === -1 ? [...ordered, ...fresh] : [...ordered.slice(0, at), ...fresh, ...ordered.slice(at)];
 }
 
@@ -111,8 +111,8 @@ export class ThreadList {
     setText(row.name, thread.name);
     setText(row.draft, draft ? 'Draft' : '');
     setText(row.about, draft && about ? ` · ${about}` : about);
-    setText(row.when, ago(thread.state === 'waiting' ? thread.since ?? thread.lastActivity : thread.lastActivity));
-    const className = ['row', fresh && 'new', fresh?.onItsWay && 'on-its-way', thread.state === 'open' ? 'open-ends' : thread.state, thread.meanwhile && 'meanwhile', open && 'open', atCursor && 'cursor', thread.deleted && 'deleted'].filter(Boolean).join(' ');
+    setText(row.when, ago(isStopped(thread) ? thread.since ?? thread.lastActivity : thread.lastActivity));
+    const className = ['row', fresh && 'new', fresh?.onItsWay && 'on-its-way', thread.putOff ? 'put-off' : thread.state === 'open' ? 'open-ends' : thread.state, thread.meanwhile && 'meanwhile', open && 'open', atCursor && 'cursor', thread.deleted && 'deleted'].filter(Boolean).join(' ');
     if (row.element.className !== className) row.element.className = className;
     row.element.setAttribute('aria-selected', String(open));
     return row.element;

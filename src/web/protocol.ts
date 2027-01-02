@@ -57,6 +57,8 @@ export interface ThreadInfo {
   detail?: string;
   /** What still goes on while it is your turn, for `waiting` and `asks`. */
   meanwhile?: 'working' | 'background task';
+  /** You put off what it waits for or asks: it no longer counts as something for you to do. */
+  putOff?: true;
   /** When the wait started, for one that waits. */
   since?: number;
   questions?: Question[];
@@ -192,6 +194,12 @@ export interface SendAnswer {
 /** The answer to the first message of a thread that starts with it. In the request `key` is a thread to start one like. */
 export interface StartAnswer extends SendAnswer {
   thread: ThreadInfo;
+}
+
+/** Put off what a thread asks you, or bring it back. */
+export interface PutOffRequest {
+  key: string;
+  putOff: boolean;
 }
 
 export interface TelegramRequest {

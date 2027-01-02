@@ -4,7 +4,7 @@
  */
 
 import type { ThreadInfo } from '../protocol.js';
-import { lastActive } from './search.js';
+import { isStopped, lastActive, wantsYou } from './search.js';
 
 export interface Project {
   /** Its directory, which is what tells it from another. */
@@ -88,8 +88,8 @@ export function projectsOf(threads: Iterable<ThreadInfo>): Project[] {
       project = { path: thread.projectPath, name: '', short: '', hue: 0, needsYou: 0, stopped: false, working: false, active: 0 };
       projects.set(thread.projectPath, project);
     }
-    if (thread.state === 'waiting' || thread.state === 'asks') project.needsYou++;
-    if (thread.state === 'waiting') project.stopped = true;
+    if (wantsYou(thread)) project.needsYou++;
+    if (isStopped(thread)) project.stopped = true;
     if (thread.state === 'working' || thread.meanwhile) project.working = true;
     // Looking something up in a deleted thread doesn't bring its project up.
     if (!thread.deleted) project.active = Math.max(project.active, lastActive(thread));

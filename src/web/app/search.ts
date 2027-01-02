@@ -22,6 +22,16 @@ export function searchThreads(threads: ThreadInfo[], query: string): ThreadInfo[
     .map(({ thread }) => thread);
 }
 
+/** Whether Claude is stopped until you do something, which you didn't put off. */
+export function isStopped({ state, putOff }: Pick<ThreadInfo, 'state' | 'putOff'>): boolean {
+  return state === 'waiting' && !putOff;
+}
+
+/** Whether a thread has something for you to do, which you didn't put off. */
+export function wantsYou(thread: Pick<ThreadInfo, 'state' | 'putOff'>): boolean {
+  return isStopped(thread) || (thread.state === 'asks' && !thread.putOff);
+}
+
 /** When something last happened in a thread. Claude stopping for you counts. */
 export function lastActive({ state, since, lastActivity }: Pick<ThreadInfo, 'state' | 'since' | 'lastActivity'>): number {
   return state === 'waiting' ? Math.max(since ?? 0, lastActivity) : lastActivity;
@@ -30,17 +40,17 @@ export function lastActive({ state, since, lastActivity }: Pick<ThreadInfo, 'sta
 /** The list as it stands: threads that wait on you first, the longest wait on top, then the latest activity. */
 export function orderThreads(threads: ThreadInfo[]): ThreadInfo[] {
   return [...threads].sort((a, b) => {
-    const waiting = Number(b.state === 'waiting') - Number(a.state === 'waiting');
-    if (waiting) return waiting;
-    if (a.state === 'waiting') return (a.since ?? a.lastActivity) - (b.since ?? b.lastActivity);
+    const stopped = Number(isStopped(b)) - Number(isStopped(a));
+    if (stopped) return stopped;
+    if (isStopped(a)) return (a.since ?? a.lastActivity) - (b.since ?? b.lastActivity);
     return b.lastActivity - a.lastActivity;
   });
 }
 
 /** The threads that want something from you: the ones that can't go on without it, then the ones that asked. */
 export function wantYou(threads: Iterable<ThreadInfo>): ThreadInfo[] {
-  const all = orderThreads([...threads].filter((thread) => !thread.deleted));
-  return [...all.filter((thread) => thread.state === 'waiting'), ...all.filter((thread) => thread.state === 'asks')];
+  // The ones that are stopped come first in that order.
+  return orderThreads([...threads].filter((thread) => !thread.deleted && wantsYou(thread)));
 }
 
 const STATE_NAMES: Record<ThreadInfo['state'], string> = {
@@ -50,8 +60,8 @@ const STATE_NAMES: Record<ThreadInfo['state'], string> = {
 const MEANWHILE = { working: 'still working', 'background task': 'background task' };
 
 /** How a thread is doing, in words: `Waits on you: question`, `Asked you something · background task`. */
-export function describeState({ state, detail, meanwhile }: Pick<ThreadInfo, 'state' | 'detail' | 'meanwhile'>): string {
-  return [[STATE_NAMES[state], detail].filter(Boolean).join(': '), meanwhile && MEANWHILE[meanwhile]].filter(Boolean).join(' · ');
+export function describeState({ state, detail, meanwhile, putOff }: Pick<ThreadInfo, 'state' | 'detail' | 'meanwhile' | 'putOff'>): string {
+  return [[putOff ? 'For later' : STATE_NAMES[state], detail].filter(Boolean).join(': '), meanwhile && MEANWHILE[meanwhile]].filter(Boolean).join(' · ');
 }
 
 /** Whether Claude is at it, also when there is a question for you. A background task next to a question isn't Claude. */

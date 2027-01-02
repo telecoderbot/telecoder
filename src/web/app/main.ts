@@ -15,7 +15,7 @@ import { SlashCommands } from './slash-commands.js';
 import { StatusBar, statusLine } from './status-bar.js';
 import { ProjectRail } from './project-rail.js';
 import { projectsOf, type Project } from './projects.js';
-import { describeState, isWorking, wantYou } from './search.js';
+import { describeState, isStopped, isWorking, wantYou } from './search.js';
 import { ThreadList } from './thread-list.js';
 import { ThreadView } from './thread-view.js';
 
@@ -266,13 +266,16 @@ function renderAround(): void {
     : [newIn, like?.bot].filter(Boolean).join(' · '));
   const state = byId('state');
   setText(state, thread ? describeState(thread) : '');
-  state.className = thread?.state ?? '';
+  state.className = (thread?.putOff ? '' : thread?.state) ?? '';
+  const putOff = byId('put-off');
+  putOff.hidden = thread?.state !== 'waiting' && thread?.state !== 'asks';
+  setText(putOff, thread?.putOff ? 'Bring back' : 'Not now');
   telegram.hidden = !thread?.link && !(thread?.onlyHere && !thread.deleted);
   if (thread?.link) telegram.href = thread.link;
   // It is put there first.
   else telegram.removeAttribute('href');
 
-  const waiting = [...store.threads.values()].filter((other) => other.state === 'waiting').length;
+  const waiting = [...store.threads.values()].filter(isStopped).length;
   const title = `${waiting > 0 ? `(${waiting}) ` : ''}${thread ? `${thread.name} · ` : ''}TeleCoder`;
   if (document.title !== title) document.title = title;
 }
@@ -366,6 +369,18 @@ function nextWaiting(): void {
   if (next) open(next.key);
 }
 
+/** Stop counting what the open thread asks as something to do, or count it again. */
+async function putOff(): Promise<void> {
+  const thread = list.openKey ? store.threads.get(list.openKey) : undefined;
+  if (thread?.state !== 'waiting' && thread?.state !== 'asks') return;
+  try {
+    await store.putOff(thread.key, !thread.putOff);
+  } catch (err) {
+    notice('problem', `That didn't work: ${err instanceof Error && err.message ? err.message : 'no connection'}`);
+    setTimeout(() => notice('problem', undefined), PROBLEM_MS);
+  }
+}
+
 function endSearch(): void {
   search.value = '';
   list.query = '';
@@ -377,6 +392,7 @@ function endSearch(): void {
 on('next_thread', () => step(1));
 on('previous_thread', () => step(-1));
 on('next_waiting', nextWaiting);
+on('put_off', () => void putOff());
 on('new_thread', newThread);
 on('leave_new_thread', leaveNew);
 on('last_thread', () => { if (previousKey && isThere(previousKey)) open(previousKey); });
