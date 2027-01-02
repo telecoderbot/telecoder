@@ -106,6 +106,10 @@ reasoning — the commit bodies are the long form, this is the index.
 
 ### Fixed
 
+- **Tokens in your `EXTRA_MCP_CONFIG` file stay out of the process list.** Its
+  contents were in the arguments of each `claude`, which every user of the machine
+  can read. Now only the file's path is. On a machine with other users,
+  replace the tokens that were in it.
 - **A rebuild says when a bot doesn't come back.** A bot counted as restarted from
   the moment it was asked to restart. It now counts once it's up, and one that takes
   over a minute, or that the launcher gives up on, is named.

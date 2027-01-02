@@ -30,6 +30,7 @@ import {
 import { IPC_STARTED_AS_ENV, IPC_STARTED_AS_HEADER, IPC_TOKEN_ENV, IPC_TOKEN_HEADER } from './ipc-server.js';
 import { enabledPluginsSetting } from './enabled-plugins.js';
 import { hasGuestUsers } from '../utils/admins.js';
+import { sanitizeError } from '../utils/sanitize.js';
 
 /**
  * When SessionEnd and SessionStart run their hook: the reasons a claude leaves
@@ -354,7 +355,7 @@ export function buildMcpEnv(required: Record<string, string>): Record<string, st
 
 /**
  * Extra MCP servers to spawn beside our own, from the file EXTRA_MCP_CONFIG
- * names. `{}` when the var is unset, which is the default.
+ * names. Undefined when the var is unset, which is the default.
  *
  * The account's own servers come with the user setup (loadsUserSetup). This
  * file is for a server only the bot should have, and it is the one way to add
@@ -366,38 +367,60 @@ export function buildMcpEnv(required: Record<string, string>): Record<string, st
  * stderr and no extra servers is the failure that leaves everything else
  * working. Same reasoning as the missing-token read in the pm2 config.
  */
-function readExtraMcpServers(): Record<string, unknown> {
-  const file = config.EXTRA_MCP_CONFIG;
-  if (!file) return {};
+function readExtraMcpConfig(): { file: string; servers: object } | undefined {
+  if (!config.EXTRA_MCP_CONFIG) return undefined;
+  // claude runs in the project's directory, not in the bot's.
+  const file = path.resolve(config.EXTRA_MCP_CONFIG);
 
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
     const servers = (parsed as { mcpServers?: unknown } | null)?.mcpServers;
     if (!servers || typeof servers !== 'object' || Array.isArray(servers)) {
       console.warn(`[mcp] ${file} has no "mcpServers" object; no extra servers loaded`);
-      return {};
+      return undefined;
     }
-    return servers as Record<string, unknown>;
+    return { file, servers };
   } catch (err) {
-    console.warn(`[mcp] could not read EXTRA_MCP_CONFIG ${file}:`, err);
-    return {};
+    console.warn(`[mcp] could not read EXTRA_MCP_CONFIG ${file}:`, sanitizeError(err));
+    return undefined;
   }
 }
 
 /**
- * Build the `--mcp-config` JSON we inject at spawn time. claude will spawn the
- * referenced node script as a stdio MCP subprocess. The env we pass through is
- * what the subprocess uses to reach back to our loopback IPC server.
+ * The servers EXTRA_MCP_CONFIG adds now, for the launch fingerprint: the
+ * arguments only name the file, and a token changed in it has to count.
+ */
+export function extraMcpServersJson(): string {
+  return JSON.stringify(readExtraMcpConfig()?.servers ?? {});
+}
+
+/**
+ * The `--mcp-config` arguments for a spawn: the file with the extra servers,
+ * then our own.
  *
- * Ours is written last on purpose: an extra config that happens to define
+ * The extra servers go by the name of their file. They tend to carry a token
+ * in a header, and every user of the machine can read a process's arguments.
+ *
+ * Ours comes last on purpose, as claude takes the last definition of a name
+ * (measured on 2.1.358): an extra config that happens to define
  * `telecoder-tools` cannot shadow the tools this bot needs to talk to Telegram
  * at all, which is the one server whose absence has no visible failure mode —
  * it just stops answering.
  */
-export function buildMcpConfigJson(env: Record<string, string>): string {
+export function mcpConfigArgs(env: Record<string, string>): string[] {
+  const extra = readExtraMcpConfig();
+  return ['--mcp-config', ...(extra ? [extra.file] : []), buildMcpConfigJson(env)];
+}
+
+/**
+ * Our own server as `--mcp-config` JSON. claude will spawn the referenced node
+ * script as a stdio MCP subprocess. The env we pass through is what the
+ * subprocess uses to reach back to our loopback IPC server. It shows in the
+ * arguments, so nothing secret goes in it.
+ */
+function buildMcpConfigJson(env: Record<string, string>): string {
   return JSON.stringify({
     mcpServers: {
-      ...readExtraMcpServers(),
       'telecoder-tools': {
         command: 'node',
         args: [MCP_SERVER_JS],

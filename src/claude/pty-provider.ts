@@ -50,9 +50,10 @@ import { setSessionTopic } from '../bot/handlers/command/topic-store.js';
 import { midTurnHookAnswer } from './mid-turn-messages.js';
 import {
   buildSettingsJson,
-  buildMcpConfigJson,
   buildMcpEnv,
   buildPtySystemPromptNote,
+  extraMcpServersJson,
+  mcpConfigArgs,
   MCP_SERVER_JS,
   loadsUserSetup,
   NATIVE_SCHEDULING_BLOCKED,
@@ -1553,7 +1554,7 @@ export class PtyProvider implements Provider {
   private _launchArgs(sessionKey: string, claudeSessionId: string, userSetup: boolean): string[] {
     const ipcPort = getIpcPort();
     const settingsJson = buildSettingsJson(ipcPort);
-    const mcpConfigJson = buildMcpConfigJson(buildMcpEnv({
+    const mcpConfig = mcpConfigArgs(buildMcpEnv({
       TELECODER_IPC_PORT: String(ipcPort),
       [IPC_STARTED_AS_ENV]: claudeSessionId,
       // Workspace root for the MCP subprocess (used by list_projects). This is
@@ -1582,7 +1583,7 @@ export class PtyProvider implements Provider {
       '--settings', settingsJson,
       // Spawn our standalone MCP server as a stdio subprocess, beside
       // whatever EXTRA_MCP_CONFIG names.
-      '--mcp-config', mcpConfigJson,
+      ...mcpConfig,
       // Make our MCP tools discoverable to claude. Without this the tool
       // names appear in claude's deferred-tools list but claude often picks
       // WebFetch/Bash for the same task because the deferred listing has
@@ -1668,7 +1669,8 @@ export class PtyProvider implements Provider {
 
   /** What a claude of this chat would be launched with now. See launchFingerprint. */
   private _launchNow(sessionKey: string, executable: string, userSetup: boolean): string {
-    return launchFingerprint(executable, this._launchArgs(sessionKey, '', userSetup), this._launchEnv(sessionKey, ''), MCP_SERVER_JS);
+    const args = [...this._launchArgs(sessionKey, '', userSetup), extraMcpServersJson()];
+    return launchFingerprint(executable, args, this._launchEnv(sessionKey, ''), MCP_SERVER_JS);
   }
 
   private _onData(session: PtySession, chunk: string) {

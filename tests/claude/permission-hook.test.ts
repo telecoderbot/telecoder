@@ -43,7 +43,7 @@ const {
   IPC_TOKEN_ENV,
 } = await import('../../src/claude/ipc-server.js');
 await import('../../src/claude/pty-provider.js');
-const { buildSettingsJson, buildMcpEnv, buildMcpConfigJson, GATE_UNREACHABLE_REASON } =
+const { buildSettingsJson, buildMcpEnv, mcpConfigArgs, GATE_UNREACHABLE_REASON } =
   await import('../../src/claude/pty-spawn-config.js');
 const { ALLOW_MARKER, DENY_MARKER_START, hookCurlTimeoutSeconds, hookTimeoutSeconds } =
   await import('../../src/claude/permission-gate.js');
@@ -199,9 +199,9 @@ describe('the IPC token', () => {
   it('stays out of the MCP config, which is a process argument', () => {
     vi.stubEnv(IPC_TOKEN_ENV, 'inherited-from-a-parent-bot');
     vi.stubEnv('CLAUDEGRAM_IPC_TOKEN', 'inherited-the-old-way');
-    const json = buildMcpConfigJson(buildMcpEnv({ TELECODER_IPC_PORT: '1' }));
-    expect(json).not.toContain('inherited');
-    expect(json).not.toContain(getIpcToken());
+    const args = mcpConfigArgs(buildMcpEnv({ TELECODER_IPC_PORT: '1' })).join(' ');
+    expect(args).not.toContain('inherited');
+    expect(args).not.toContain(getIpcToken());
   });
 });
 

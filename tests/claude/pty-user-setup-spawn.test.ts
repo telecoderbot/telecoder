@@ -95,7 +95,7 @@ describe('the user setup at spawn', () => {
     (new PtyProvider() as unknown as Internals)._getOrCreateSession(KEY);
     const { args } = fake.spawns[0];
     expect(JSON.parse(valueOf(args, '--settings'))).toMatchObject({ editorMode: 'normal' });
-    expect(Object.keys(JSON.parse(valueOf(args, '--mcp-config')).mcpServers)).toContain('telecoder-tools');
+    expect(Object.keys(JSON.parse(args.slice(args.indexOf('--mcp-config')).find((arg) => arg.startsWith('{'))!).mcpServers)).toContain('telecoder-tools');
   });
 
   it('leaves claude the tools of its /schedule and its self-paced /loop', () => {
