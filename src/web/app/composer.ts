@@ -6,28 +6,21 @@
  * stays with its thread until you send it, over a reload too.
  */
 
-const DRAFTS = 'telecoder:drafts';
-const SAVE_MS = 400;
+import type { Drafts } from './drafts.js';
 
 export class Composer {
-  private readonly drafts: Record<string, string>;
   private key: string | undefined;
-  private saving: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly box: HTMLTextAreaElement,
     private readonly button: HTMLButtonElement,
+    private readonly drafts: Drafts,
     private readonly send: (key: string, text: string) => void,
     /** There is other text in the box. */
     private readonly changedText: () => void,
   ) {
-    let kept: Record<string, string> = {};
-    try {
-      kept = JSON.parse(localStorage.getItem(DRAFTS) ?? '{}') as Record<string, string>;
-    } catch { /* none */ }
-    this.drafts = kept;
     box.addEventListener('input', () => this.changed());
-    window.addEventListener('pagehide', () => this.save());
+    window.addEventListener('pagehide', () => drafts.save());
     button.addEventListener('click', () => this.submit());
   }
 
@@ -40,18 +33,26 @@ export class Composer {
     this.box.disabled = closed !== undefined;
     this.box.placeholder = closed ?? 'Message Claude';
     if (key !== this.key) {
+      // Just spaces aren't worth keeping.
+      if (this.key && !this.drafts.has(this.key)) this.drafts.set(this.key, '');
       this.key = key;
-      this.put(this.drafts[key] ?? '');
+      this.put(this.drafts.get(key));
     }
+    this.button.disabled = this.box.disabled || this.box.value.trim() === '';
+  }
+
+  /** The text for this thread was changed from outside the box, as in another tab. */
+  refresh(): void {
+    if (this.key && this.drafts.get(this.key) !== this.box.value) this.put(this.drafts.get(this.key));
     this.button.disabled = this.box.disabled || this.box.value.trim() === '';
   }
 
   /** What was being typed for one thread is for another: the new one it was for is there now. */
   move(from: string, to: string): void {
-    if (this.drafts[from] !== undefined) this.drafts[to] = this.drafts[from]!;
-    delete this.drafts[from];
+    this.drafts.set(to, this.drafts.get(from));
+    this.drafts.set(from, '');
     if (this.key === from) this.key = to;
-    this.save();
+    this.drafts.save();
   }
 
   /** Take the focus. Not from a field that has it. */
@@ -62,9 +63,8 @@ export class Composer {
 
   /** Forget all that was being typed. */
   forget(): void {
-    for (const key of Object.keys(this.drafts)) delete this.drafts[key];
+    this.drafts.forget();
     this.put('');
-    this.save();
   }
 
   submit(): void {
@@ -72,7 +72,7 @@ export class Composer {
     if (!text || !this.key || this.box.disabled) return;
     this.put('');
     this.changed();
-    this.save();
+    this.drafts.save();
     this.send(this.key, text);
     this.focus();
   }
@@ -98,18 +98,10 @@ export class Composer {
 
   private changed(): void {
     if (!this.key) return;
-    if (this.box.value) this.drafts[this.key] = this.box.value;
-    else delete this.drafts[this.key];
+    this.drafts.set(this.key, this.box.value);
     this.button.disabled = this.box.value.trim() === '';
     this.grow();
     this.changedText();
-    clearTimeout(this.saving);
-    this.saving = setTimeout(() => this.save(), SAVE_MS);
-  }
-
-  private save(): void {
-    clearTimeout(this.saving);
-    localStorage.setItem(DRAFTS, JSON.stringify(this.drafts));
   }
 
   /** Where the stylesheet's `field-sizing` isn't known. */

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { ACTION_NAMES, DEFAULT_KEYS } from '../../src/web/app/actions.js';
 import { applyItems, prependItems } from '../../src/web/app/conversation.js';
 import { clock } from '../../src/web/app/dom.js';
+import { Drafts, DRAFTS } from '../../src/web/app/drafts.js';
 import { bind, isForBox, isTyping, namesOf, normalizeKeys, showKeys } from '../../src/web/app/keys.js';
+import { describeNew, newThreadIn, projectOfNew, threadLike } from '../../src/web/app/new-thread.js';
 import { describePending, Pending } from '../../src/web/app/pending.js';
 import { abbreviate, colourProjects, nameProjects, projectsOf } from '../../src/web/app/projects.js';
 import { describeState, orderThreads, searchThreads, wantYou } from '../../src/web/app/search.js';
@@ -100,6 +102,52 @@ describe('conversation', () => {
 
 const thread = (name: string, extra: Partial<ThreadInfo> = {}): ThreadInfo => ({
   key: name, name, project: 'mealplan', projectPath: '/w', botId: '1', bot: 'TeleCoder', state: 'idle', lastActivity: 0, prompt: '', reply: '', ...extra,
+});
+
+describe('a new thread', () => {
+  const there = (key: string, extra: Partial<ThreadInfo> = {}) => thread(key, { projectPath: '/w:x', ...extra });
+  const threads = [there('1/5:10', { lastActivity: 9 }), there('2/5:10', { lastActivity: 5 }), there('2/5:11', { lastActivity: 20, deleted: true }), there('3/-7:1', { lastActivity: 30 }), thread('4/5:1', { projectPath: '/other', lastActivity: 40 })];
+
+  it('is with the bot of the thread you were in, or else of the one used last there', () => {
+    const like = (open?: string) => {
+      const key = newThreadIn('/w:x', threads, open, 7);
+      expect(projectOfNew(key)).toBe('/w:x');
+      return threadLike(threads, key)?.key;
+    };
+    expect([like('2/5:10'), like('2/5:11'), like(newThreadIn('/w:x', threads, '2/5:10', 6)), like(), like('3/-7:1'), like('4/5:1')])
+      .toEqual(['2/5:10', '2/5:10', '2/5:10', '1/5:10', '1/5:10', '1/5:10']);
+    expect(threadLike(threads, 'new:/w:x')?.key).toBe('1/5:10');
+    expect([projectOfNew('new:/w:x'), projectOfNew('1/5:10'), threadLike(threads, newThreadIn('/gone', threads, undefined))]).toEqual(['/w:x', undefined, undefined]);
+  });
+
+  it('goes by what you wrote in it', () => {
+    const key = newThreadIn('/w:x', threads, undefined, 7);
+    expect(describeNew(key, threads, '', [])).toMatchObject({ name: 'New thread', lastActivity: 7, onItsWay: false });
+    expect(describeNew(key, threads, '\n fix it \nplease', [])).toMatchObject({ name: 'fix it', progress: undefined });
+    const sent = { id: 'a', key, text: 'first', state: 'sending', waits: false, after: 0 } as const;
+    expect(describeNew(key, threads, 'next', [sent])).toMatchObject({ name: 'first', progress: 'Sending…', onItsWay: true });
+    expect(describeNew(key, threads, '', [{ ...sent, state: 'failed', problem: 'No.' }])).toMatchObject({ progress: 'Not sent. No.', onItsWay: false });
+  });
+});
+
+describe('drafts', () => {
+  it('of several tabs don\'t undo each other', () => {
+    const kept = new Map<string, string>([[DRAFTS, '{"a":"one","b":"two"}']]);
+    const storage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value) };
+    const [here, there] = [new Drafts(storage), new Drafts(storage)];
+    here.set('a', 'one more');
+    there.set('b', '');
+    there.set('c', ' ');
+    there.save();
+    here.refresh();
+    expect([here.get('a'), here.keys()]).toEqual(['one more', ['a']]);
+    here.save();
+    expect(JSON.parse(kept.get(DRAFTS)!)).toEqual({ a: 'one more', c: ' ' });
+    // One that has nothing to add writes nothing, also when it goes after the rest was forgotten.
+    here.forget();
+    there.save();
+    expect(kept.get(DRAFTS)).toBe('{}');
+  });
 });
 
 describe('projects', () => {

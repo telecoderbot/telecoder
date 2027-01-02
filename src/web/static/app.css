@@ -167,6 +167,13 @@ a { color: var(--teal); }
 .row.done .state { width: 6px; height: 10px; margin-left: 1px; border: solid var(--soft); border-width: 0 2px 2px 0; border-radius: 0; transform: translateY(-1px) rotate(40deg); }
 @keyframes turn { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) { .row.working .state { animation: none; } }
+/* Not there yet. */
+.row.new .state { border: 1.5px dashed var(--soft); }
+/* As tall before you type as after. */
+.row.new .about { min-height: 1.4em; }
+.row .draft { color: var(--teal); font-weight: 550; }
+.row .discard { padding: 0 6px; font-size: 16px; line-height: 1.2; }
+.row.on-its-way .discard { visibility: hidden; }
 .row.deleted .name { color: var(--soft); font-weight: 450; }
 
 .notice { margin: 0; padding: 8px 14px; font-size: 13px; line-height: 1.4; border-top: 1px solid var(--line); color: var(--wait); }

@@ -5,8 +5,9 @@ import { devicesPanel, setLoginPanel, signInPanel } from './access.js';
 import { DEFAULT_KEYS, on, run, type ActionName } from './actions.js';
 import { byId, setText } from './dom.js';
 import { Composer } from './composer.js';
+import { Drafts, DRAFTS } from './drafts.js';
 import { bind, isForBox, isTyping, namesOf, showKeys } from './keys.js';
-import { newThreadIn, projectOfNew, threadLike } from './new-thread.js';
+import { describeNew, newThreadIn, projectOfNew, threadLike, type NewThread } from './new-thread.js';
 import { Overlay } from './overlay.js';
 import { Store, TOKEN_KEY } from './store.js';
 import { Questions } from './questions.js';
@@ -60,7 +61,10 @@ const store = new Store({
     view.update(key);
     renderStatus();
   },
-  pending: (key) => view.updateTail(key),
+  pending: (key) => {
+    view.updateTail(key);
+    if (projectOfNew(key) !== undefined) list.render();
+  },
   shortcuts: (message) => {
     shortcuts = message;
     bindings = bind(DEFAULT_KEYS, message.shortcuts);
@@ -81,14 +85,20 @@ const store = new Store({
   },
   started: (from, key) => {
     composer.move(from, key);
-    // The list may not have it yet.
+    if (previousKey === from) previousKey = key;
+    for (const [path, last] of Object.entries(lastThreads)) if (last === from) rememberLast(path, key);
+    // The server's list may not have it yet.
     if (list.openKey === from) open(key);
+    else list.render();
   },
   rebuilt: reloadWhenQuiet,
   bots: ({ silent }) => notice('silent', silent.length === 0 ? undefined
     : `No live status from ${silent.length === 1 ? `@${silent[0]}` : `${silent.length} bots`}: they run an older build. /botrebuild updates them.`),
 });
-const list = new ThreadList(byId('list'), () => store.threads.values(), open);
+const drafts = new Drafts();
+const list = new ThreadList(byId('list'), {
+  threads: () => store.threads.values(), newThreads, hasDraft: (key) => drafts.has(key),
+}, open, discard);
 const view = new ThreadView(byId('pane'), {
   conversation: (key) => store.conversation(key),
   older: (key, limit) => store.older(key, limit),
@@ -96,20 +106,23 @@ const view = new ThreadView(byId('pane'), {
   isWorking: (key) => store.threads.get(key)?.state === 'working',
   press: (key, message, data) => store.tap(key, message, data),
 }, byId('to-end'));
-const composer = new Composer(box, byId<HTMLButtonElement>('send'), (key, text) => {
-  const path = projectOfNew(key);
-  if (path === undefined) store.send(key, text);
+const composer = new Composer(box, byId<HTMLButtonElement>('send'), drafts, (key, text) => {
+  if (projectOfNew(key) === undefined) store.send(key, text);
   else {
-    const like = threadLike(store.threads.values(), path, previousKey);
+    const like = threadLike(store.threads.values(), key);
     if (like) store.start(key, like.key, text);
     else composer.giveBack(text);
   }
   // You want to see it, wherever you were reading.
   view.toEnd();
-}, () => slashCommands.update());
+}, () => {
+  slashCommands.update();
+  // It goes by what you type.
+  if (projectOfNew(list.openKey) !== undefined) list.render();
+});
 const slashCommands = new SlashCommands(byId('slash-commands'), box, () => {
-  const path = projectOfNew(list.openKey);
-  const thread = path === undefined ? store.threads.get(list.openKey ?? '') : threadLike(store.threads.values(), path, previousKey);
+  const key = list.openKey ?? '';
+  const thread = store.threads.get(key) ?? threadLike(store.threads.values(), key);
   return thread && { place: `${thread.botId} ${thread.projectPath}`, get: () => store.commands(thread.key) };
 });
 const questions = new Questions(byId('questions'), (key, question, data) => store.tap(key, question, data), (n) => {
@@ -166,23 +179,43 @@ function renderStatus(): void {
   statusBar.show(statusLine(key ? store.threads.get(key) : undefined, key ? store.conversation(key)?.usage : undefined));
 }
 
+/** The project of a thread, also of one that is new. */
+const projectOf = (key: string | undefined) => projectOfNew(key) ?? store.threads.get(key ?? '')?.projectPath;
+
+/** Whether a new thread has something in it. One without goes when you leave it. */
+const hasContent = (key: string) => drafts.has(key) || store.pending.of(key).length > 0;
+
+const isThere = (key: string) => store.threads.has(key) || (projectOfNew(key) !== undefined && hasContent(key));
+
+/** The threads you are about to start, the one you made last on top. */
+function newThreads(): NewThread[] {
+  const keys = new Set([...drafts.keys(), ...store.pending.keys(), list.openKey ?? ''].filter((key) => projectOfNew(key) !== undefined));
+  return [...keys].map((key) => describeNew(key, store.threads.values(), drafts.get(key), store.pending.of(key)))
+    .sort((a, b) => b.lastActivity - a.lastActivity);
+}
+
+function rememberLast(path: string, key: string): void {
+  lastThreads[path] = key;
+  localStorage.setItem(LAST_THREADS, JSON.stringify(lastThreads));
+}
+
 function open(key: string): void {
   if (key !== list.openKey) {
     performance.mark('switch');
-    previousKey = list.openKey;
+    const left = list.openKey;
+    if (left && isThere(left)) previousKey = left;
+    const leftNew = projectOfNew(left);
+    if (left && leftNew !== undefined && hasContent(left)) rememberLast(leftNew, left);
     list.openKey = key;
     view.show(key);
     const fresh = projectOfNew(key);
-    const path = fresh ?? store.threads.get(key)?.projectPath;
+    const path = projectOf(key);
     // With all projects in the list, it stays that way.
     if (path && list.project) list.project = path;
     list.render();
     renderAround();
-    if (fresh === undefined) localStorage.setItem(OPEN_THREAD, key);
-    if (path && fresh === undefined) {
-      lastThreads[path] = key;
-      localStorage.setItem(LAST_THREADS, JSON.stringify(lastThreads));
-    }
+    localStorage.setItem(OPEN_THREAD, key);
+    if (path && fresh === undefined) rememberLast(path, key);
     rememberProject();
     if (fresh === undefined) void store.open(key);
     else store.leave();
@@ -196,19 +229,19 @@ function open(key: string): void {
 
 /** The thread that was open the last time, or else the top one. */
 function openFirst(): void {
-  const last = localStorage.getItem(OPEN_THREAD);
-  const thread = store.threads.get(last ?? '') ?? list.shown[0];
-  if (!thread) return;
+  const last = localStorage.getItem(OPEN_THREAD) ?? '';
+  const key = store.threads.has(last) || threadLike(store.threads.values(), last) ? last : list.shown[0]?.key;
+  if (!key) return;
   // The first time there is no choice yet: start in a project.
-  list.project = localStorage.getItem(PROJECT) === '' ? undefined : thread.projectPath;
-  open(thread.key);
+  list.project = localStorage.getItem(PROJECT) === '' ? undefined : projectOf(key);
+  open(key);
 }
 
 /** Everything that says something about the open thread or the list as a whole. */
 function renderAround(): void {
   const thread = list.openKey ? store.threads.get(list.openKey) : undefined;
   const newIn = projectOfNew(list.openKey);
-  const like = newIn === undefined ? undefined : threadLike(store.threads.values(), newIn, previousKey);
+  const like = newIn === undefined ? undefined : threadLike(store.threads.values(), list.openKey!);
   setText(byId('title'), thread?.name ?? (newIn === undefined ? '' : 'New thread'));
   if (thread) {
     composer.show(thread.key, thread.deleted ? 'This thread was deleted' : undefined);
@@ -241,8 +274,27 @@ function renderAround(): void {
 
 /** Start on a new thread, in the project that is chosen or else the one of the open thread. */
 function newThread(): void {
-  const path = list.project ?? projectOfNew(list.openKey) ?? store.threads.get(list.openKey ?? '')?.projectPath;
-  if (path) open(newThreadIn(path));
+  const key = list.openKey;
+  const path = list.project ?? projectOf(key);
+  if (!path) return;
+  // One with nothing in it is as good as another.
+  if (key && projectOfNew(key) === path && !hasContent(key)) composer.focus();
+  else open(newThreadIn(path, store.threads.values(), key));
+}
+
+/** Drop a new thread, with what you typed in it. */
+function discard(key: string): void {
+  const messages = store.pending.of(key);
+  if (messages.some(({ state }) => state !== 'failed')) return;
+  for (const { id } of messages) store.pending.drop(id);
+  drafts.set(key, '');
+  drafts.save();
+  if (key === list.openKey) {
+    composer.refresh();
+    const next = previousKey && isThere(previousKey) ? previousKey : list.shown.find((thread) => thread.key !== key)?.key;
+    if (next) open(next);
+  }
+  list.render();
 }
 
 let placing = false;
@@ -275,7 +327,7 @@ function showProject(path: string | undefined): void {
   list.project = path;
   list.query = search.value = '';
   list.render();
-  if (path && store.threads.get(list.openKey ?? '')?.projectPath !== path) {
+  if (path && projectOf(list.openKey) !== path) {
     const last = list.shown.find((thread) => thread.key === lastThreads[path]) ?? list.shown[0];
     if (last) open(last.key);
   }
@@ -313,7 +365,7 @@ on('next_thread', () => step(1));
 on('previous_thread', () => step(-1));
 on('next_waiting', nextWaiting);
 on('new_thread', newThread);
-on('last_thread', () => { if (previousKey && store.threads.has(previousKey)) open(previousKey); });
+on('last_thread', () => { if (previousKey && isThere(previousKey)) open(previousKey); });
 on('next_project', () => stepProject(1));
 on('previous_project', () => stepProject(-1));
 on('all_projects', () => showProject(undefined));
@@ -429,8 +481,7 @@ window.addEventListener('focus', () => { if (!overlay.isOpen) composer.focus(); 
 
 function actOnPending(action: string, id: string): void {
   if (action === 'again') {
-    const path = projectOfNew(list.openKey);
-    store.sendAgain(id, path === undefined ? undefined : threadLike(store.threads.values(), path, previousKey)?.key);
+    store.sendAgain(id, threadLike(store.threads.values(), list.openKey ?? '')?.key);
     return;
   }
   const message = store.pending.drop(id);
@@ -446,7 +497,13 @@ setInterval(() => {
 document.body.classList.toggle('no-sidebar', localStorage.getItem(SIDEBAR) === 'hidden');
 // The link with the key was opened here, or in another tab: start again with it.
 window.addEventListener('hashchange', () => { if (location.hash.length > 1) location.reload(); });
-window.addEventListener('storage', (event) => { if (event.key === TOKEN_KEY) location.reload(); });
+window.addEventListener('storage', (event) => {
+  if (event.key === TOKEN_KEY) location.reload();
+  if (event.key !== DRAFTS) return;
+  drafts.refresh();
+  composer.refresh();
+  list.render();
+});
 
 const setLoginCode = takeSetLogin();
 if (setLoginCode) overlay.panel(setLoginPanel(setLoginCode, () => location.reload()), { stays: true });

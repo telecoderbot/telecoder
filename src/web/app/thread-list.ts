@@ -2,6 +2,7 @@
 
 import type { ThreadInfo } from '../protocol.js';
 import { ago, el, setText } from './dom.js';
+import { isNewThread, type NewThread } from './new-thread.js';
 import { namesOfProjects } from './projects.js';
 import { describeState, orderThreads, searchThreads } from './search.js';
 
@@ -11,8 +12,32 @@ const MAX_ROWS = 150;
 interface Row {
   element: HTMLElement;
   name: HTMLElement;
+  draft: HTMLElement;
   about: HTMLElement;
   when: HTMLElement;
+}
+
+interface Source {
+  threads: () => Iterable<ThreadInfo>;
+  /** The ones you are about to start, the latest first. */
+  newThreads: () => NewThread[];
+  /** Whether you typed something in this thread and didn't send it. */
+  hasDraft: (key: string) => boolean;
+}
+
+/** Above the other threads, and below the ones that wait on you. */
+function placeNew(ordered: ThreadInfo[], fresh: NewThread[]): ThreadInfo[] {
+  const at = ordered.findIndex((thread) => thread.state !== 'waiting');
+  return at === -1 ? [...ordered, ...fresh] : [...ordered.slice(0, at), ...fresh, ...ordered.slice(at)];
+}
+
+function discardButton(): HTMLElement {
+  const button = el('button', 'discard', '×') as HTMLButtonElement;
+  button.type = 'button';
+  button.title = 'Discard';
+  button.tabIndex = -1;
+  button.setAttribute('aria-label', 'Discard this new thread');
+  return button;
 }
 
 export class ThreadList {
@@ -26,29 +51,36 @@ export class ThreadList {
   cursor = 0;
   private readonly rows = new Map<string, Row>();
 
-  constructor(private readonly host: HTMLElement, private readonly threads: () => Iterable<ThreadInfo>, open: (key: string) => void) {
+  constructor(private readonly host: HTMLElement, private readonly source: Source, open: (key: string) => void, discard: (key: string) => void) {
+    const keyAt = (event: Event) => (event.target as Element).closest<HTMLElement>('.row')?.dataset.key;
+    const onDiscard = (event: Event) => (event.target as Element).closest('.discard') !== null;
     // On the way down: a click that waits for the button to come up feels slower.
     host.addEventListener('mousedown', (event) => {
-      const key = (event.target as Element).closest<HTMLElement>('.row')?.dataset.key;
+      const key = keyAt(event);
       if (event.button !== 0 || !key) return;
       event.preventDefault();
-      open(key);
+      if (!onDiscard(event)) open(key);
+    });
+    host.addEventListener('click', (event) => {
+      const key = keyAt(event);
+      if (key && onDiscard(event)) discard(key);
     });
   }
 
   /** The threads that have a place in the list when nothing is searched for. */
   listed(): ThreadInfo[] {
-    return [...this.threads()].filter((thread) => this.showDeleted || !thread.deleted || thread.key === this.openKey);
+    return [...this.source.threads()].filter((thread) => this.showDeleted || !thread.deleted || thread.key === this.openKey);
   }
 
   render(): void {
     const searching = this.query.trim() !== '';
     // A search looks everywhere, in deleted threads too: finding one back is half the point of it.
-    const candidates = searching ? [...this.threads()] : this.listed().filter((thread) => !this.project || thread.projectPath === this.project);
+    const fresh = this.source.newThreads().filter((thread) => searching || !this.project || thread.projectPath === this.project);
+    const candidates = searching ? [...this.source.threads(), ...fresh] : this.listed().filter((thread) => !this.project || thread.projectPath === this.project);
     const withProject = searching || !this.project;
-    const names = withProject ? namesOfProjects(this.threads()) : undefined;
+    const names = withProject ? namesOfProjects(this.source.threads()) : undefined;
     const withBot = !withProject && new Set(candidates.map((thread) => thread.botId)).size > 1;
-    const found = searching ? searchThreads(candidates, this.query) : orderThreads(candidates);
+    const found = searching ? searchThreads(candidates, this.query) : placeNew(orderThreads(candidates), fresh);
     this.shown = found.slice(0, MAX_ROWS);
     this.cursor = Math.max(0, Math.min(this.cursor, this.shown.length - 1));
 
@@ -64,17 +96,23 @@ export class ThreadList {
   private row(thread: ThreadInfo, atCursor: boolean, where: string): HTMLElement {
     let row = this.rows.get(thread.key);
     if (!row) {
-      const [name, about, when] = [el('span', 'name'), el('span', 'about'), el('span', 'when')];
-      row = { name, about, when, element: el('div', 'row', el('i', 'state'), name, when, about) };
+      const [name, draft, about, when] = [el('span', 'name'), el('span', 'draft'), el('span'), el('span', 'when')];
+      row = { name, draft, about, when, element: el('div', 'row', el('i', 'state'), name, when, el('span', 'about', draft, about)) };
+      if (isNewThread(thread)) when.replaceWith(discardButton());
       row.element.dataset.key = thread.key;
       row.element.setAttribute('role', 'option');
       this.rows.set(thread.key, row);
     }
-    setText(row.name, thread.name);
-    setText(row.about, [thread.deleted ? 'Deleted' : describeState(thread), where].filter(Boolean).join(' · '));
-    setText(row.when, ago(thread.state === 'waiting' ? thread.since ?? thread.lastActivity : thread.lastActivity));
     const open = thread.key === this.openKey;
-    const className = ['row', thread.state === 'open' ? 'open-ends' : thread.state, open && 'open', atCursor && 'cursor', thread.deleted && 'deleted'].filter(Boolean).join(' ');
+    const fresh = isNewThread(thread) ? thread : undefined;
+    // In the open one you see it in the box. A new one has nothing else to say, until you sent it.
+    const draft = this.source.hasDraft(thread.key) && (!open || (fresh !== undefined && !fresh.progress));
+    const about = [fresh?.progress ?? (thread.deleted ? 'Deleted' : describeState(thread)), where].filter(Boolean).join(' · ');
+    setText(row.name, thread.name);
+    setText(row.draft, draft ? 'Draft' : '');
+    setText(row.about, draft && about ? ` · ${about}` : about);
+    setText(row.when, ago(thread.state === 'waiting' ? thread.since ?? thread.lastActivity : thread.lastActivity));
+    const className = ['row', fresh && 'new', fresh?.onItsWay && 'on-its-way', thread.state === 'open' ? 'open-ends' : thread.state, open && 'open', atCursor && 'cursor', thread.deleted && 'deleted'].filter(Boolean).join(' ');
     if (row.element.className !== className) row.element.className = className;
     row.element.setAttribute('aria-selected', String(open));
     return row.element;

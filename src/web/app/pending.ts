@@ -49,6 +49,11 @@ export class Pending {
     return this.messages.filter((message) => message.key === key);
   }
 
+  /** The threads that have any. */
+  keys(): string[] {
+    return [...new Set(this.messages.map((message) => message.key))];
+  }
+
   add(key: string, text: string, conversation: Conversation | undefined, waits: boolean): string {
     const id = crypto.randomUUID();
     // The bot is done with these, and you have moved on.

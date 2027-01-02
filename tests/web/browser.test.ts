@@ -467,7 +467,8 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     await page.type('hello there');
     await page.press('q', ['alt']);
     expect(await title()).toBe('Thread 17');
-    await page.press('n', ['ctrl', 'alt']);
+    await page.press('q', ['alt']);
+    expect(await title()).toBe('New thread');
     expect(await page.evaluate(`${box}.value`)).toBe('hello there');
     await page.press('Enter');
     await page.type('and more');
@@ -477,7 +478,8 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     sent.length = 0;
     arrive();
     await page.until('document.getElementById("title").textContent === "Fresh start"');
-    expect(started).toEqual([expect.objectContaining({ key: '5:17', text: 'hello there' })]);
+    // Any thread there with the same bot and person will do, so the one used last.
+    expect(started).toEqual([expect.objectContaining({ key: '5:16', text: 'hello there' })]);
     await page.until(`document.querySelectorAll(".scroller:not(.away) .pending").length === 2`);
     await vi.waitFor(() => expect(sent).toEqual([expect.objectContaining({ key: `5:${OWN}`, text: 'and more' })]));
     expect(await page.evaluate(`${box}.value`)).toBe('half a sent');
@@ -503,10 +505,101 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     fs.rmSync(fixture.file(OWN));
     fixture.write([...threads, lost]);
     await page.press('0', ['alt'], 'Digit0');
-    await page.until('document.querySelector(".row").textContent.startsWith("Thread 1")');
-    await page.press('1', ['alt'], 'Digit1');
+    await page.until('document.querySelector(".row:not(.new)").textContent.startsWith("Thread 1")');
+    await page.press('2', ['alt'], 'Digit2');
     expect(await title()).toBe('Thread 1');
   }, 15_000);
+
+  it('has the threads you are about to start in the list, for as long as there is something in them', async () => {
+    const fresh = () => page.evaluate<string[]>('[...document.querySelectorAll(".row.new")].map((row) => [...row.querySelectorAll(".name, .draft")].map((e) => e.textContent).filter(Boolean).join("|"))');
+    const box = () => page.evaluate<string>('document.getElementById("message").value');
+    const at = (row: string, event: string) => page.evaluate(`${row}.dispatchEvent(new MouseEvent('${event}', { bubbles: true }))`);
+    const named = (name: string) => `[...document.querySelectorAll('.row')].find((row) => row.querySelector('.name').textContent === '${name}')`;
+    const another = () => page.press('n', ['ctrl', 'alt']);
+    await page.press('1', ['ctrl'], 'Digit1');
+    await at(named('Thread 1'), 'mousedown');
+    status.push({ key: '5:3', state: 'waiting', since: Date.now() });
+    await page.until('document.querySelector(".row").matches(".waiting")');
+
+    await another();
+    expect(await fresh()).toEqual(['New thread']);
+    // Below what waits on you, and above the rest.
+    expect(await page.evaluate('document.querySelectorAll(".row")[1].matches(".new.open")')).toBe(true);
+    status.length = 0;
+    await page.until('!document.querySelector(".row.waiting")');
+    await another();
+    expect(await fresh()).toEqual(['New thread']);
+    await page.press('q', ['alt']);
+    expect([await title(), await fresh()]).toEqual(['Thread 1', []]);
+
+    await another();
+    await page.type('fix the oven\nit is cold');
+    expect(await fresh()).toEqual(['fix the oven|Draft']);
+    await another();
+    await page.type('   ');
+    await page.press('q', ['alt']);
+    expect([await box(), await fresh()]).toEqual(['fix the oven\nit is cold', ['fix the oven|Draft']]);
+    await another();
+    await page.type('buy flour');
+    expect(await fresh()).toEqual(['buy flour|Draft', 'fix the oven|Draft']);
+    await page.press('ArrowDown', ['alt']);
+    expect(await box()).toBe('fix the oven\nit is cold');
+
+    // A project opens where you left it, and a page too.
+    await page.press('Tab', ['ctrl']);
+    expect(await title()).not.toBe('New thread');
+    expect(await fresh()).toEqual([]);
+    await page.press('Tab', ['ctrl', 'shift']);
+    expect(await box()).toBe('fix the oven\nit is cold');
+    await page.send('Page.reload');
+    await page.until('document.querySelectorAll(".row.new").length === 2');
+    expect(await box()).toBe('fix the oven\nit is cold');
+
+    // What you left in a thread that is there shows as well.
+    await at(named('Thread 2'), 'mousedown');
+    await page.type('wait, also');
+    expect(await page.evaluate(`${named('Thread 2')}.querySelector('.draft').textContent`)).toBe('');
+    await at(named('buy flour'), 'mousedown');
+    expect(await page.evaluate(`${named('Thread 2')}.querySelector('.draft').textContent`)).toBe('Draft');
+
+    // Another tab has its own say, and leaves the rest as it is.
+    await settle(500);
+    await page.evaluate(`(async () => {
+      const tab = document.body.appendChild(document.createElement('iframe'));
+      const drafts = JSON.parse(localStorage.getItem('telecoder:drafts'));
+      const key = Object.keys(drafts).find((key) => drafts[key] === 'buy flour');
+      tab.contentWindow.localStorage.setItem('telecoder:drafts', JSON.stringify({ ...drafts, [key]: 'buy sugar', '700/5:4': 'from there' }));
+      tab.remove();
+    })()`);
+    await page.until('document.getElementById("message").value === "buy sugar"');
+    expect(await fresh()).toEqual(['buy sugar|Draft', 'fix the oven|Draft']);
+    await page.type(' too');
+    await settle(500);
+    expect(Object.values(JSON.parse(await page.evaluate('localStorage.getItem("telecoder:drafts")'))))
+      .toEqual(expect.arrayContaining(['buy sugar too', 'fix the oven\nit is cold', 'from there', 'wait, also']));
+
+    // One that doesn't start stays, with what you sent.
+    setWebThreads({ start: async () => { throw new Error('The oven is off.'); }, putInTelegram: async () => '' });
+    await page.press('Enter');
+    await page.until('document.querySelector(".row.new .about").textContent.includes("The oven is off.")');
+    await at(named('Thread 1'), 'mousedown');
+    expect(await fresh()).toEqual(['buy sugar too', 'fix the oven|Draft']);
+
+    await at(`${named('fix the oven')}.querySelector('.discard')`, 'mousedown');
+    await at(`${named('fix the oven')}.querySelector('.discard')`, 'click');
+    expect([await title(), await fresh()]).toEqual(['Thread 1', ['buy sugar too']]);
+    await at(named('buy sugar too'), 'mousedown');
+    await at(`${named('buy sugar too')}.querySelector('.discard')`, 'click');
+    expect([await title(), await box(), await fresh()]).toEqual(['Thread 1', '', []]);
+    for (const name of ['Thread 2', 'Thread 4', 'Thread 1']) {
+      await at(named(name), 'mousedown');
+      await page.evaluate('(() => { document.getElementById("message").select(); document.execCommand("delete"); })()');
+    }
+    expect(await page.evaluate('[...document.querySelectorAll(".draft")].some((mark) => mark.textContent)')).toBe(false);
+    await page.press('0', ['alt'], 'Digit0');
+    // The refused start is one the browser logs.
+    page.errors.length = 0;
+  }, 30_000);
 
   it('says what the thread runs on and how full it is, as it goes', async () => {
     const bar = () => page.evaluate<string[]>('[...document.querySelectorAll("#status > :not([hidden])")].map((e) => e.textContent)');

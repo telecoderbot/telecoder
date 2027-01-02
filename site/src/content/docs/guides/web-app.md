@@ -147,7 +147,7 @@ The status comes from the bots, so it needs `PTY_WATCH` on (the
 The message box is ready whenever a thread is open, so you can switch threads and type. Enter
 sends and Shift+Enter starts a new line. Nothing that comes in takes the focus away, and typing
 goes to the box wherever you clicked last. Each thread keeps what you were typing in it, over a
-reload too.
+reload too, and says *Draft* in the list once you're in another one. Drafts stay in the browser you typed them in.
 
 A message goes to the bot, which treats it like one from Telegram:
 
@@ -183,6 +183,11 @@ The ↓ button takes you back, and is filled in when something new arrived.
 Press Ctrl+Alt+N, or the **+** above the threads, and type. The thread starts with your first message,
 in the project you're in and with the bot of the thread you were in, or else the bot you used last there.
 For another project, send [`/dir`](../reference/commands.md) in it.
+
+Until you send that message, the new thread is in the list as a draft, named after what you typed. It's above the other
+threads, but below the ones that wait on you. You can leave it, and start several next to each other. One with
+nothing in it goes away when you leave it, and the **×** drops one with what you typed. If a thread can't
+start, it stays in the list with your message, to try again or edit.
 
 Such a thread is only in the app, and Telegram gets nothing of it. The rest works as in any
 thread: questions, commands, the queue, tasks in the background. It also works for a bot that has threads
