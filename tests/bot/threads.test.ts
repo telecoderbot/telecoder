@@ -127,6 +127,17 @@ describe('/threads', () => {
     expect(threads.threadState(keyOf(5))).toEqual({ state: 'waiting', detail: 'Claude Code dialog, timed out', since: NOW - 20 * MIN });
   });
 
+  it('says what goes on in a thread that waits on the user', () => {
+    pendingWork.mockImplementation(() => 'working');
+    for (const [id, kind] of [[2, 'question'], [3, 'dialog']] as const) startWaiting(keyOf(id), kind, NOW)(true);
+    startWaiting(keyOf(4), 'question', NOW);
+    startWaiting(keyOf(5), 'question', NOW);
+    hasRunningTasks.mockImplementation((key) => key === keyOf(5));
+
+    // Claude went on without the answer. Its own dialog holds it up, and so does an open question.
+    expect([2, 3, 4, 5].map((id) => threads.threadState(keyOf(id)).meanwhile)).toEqual(['working', undefined, undefined, 'background task']);
+  });
+
   it('says so when Haiku could not check, and offers a refresh', async () => {
     thread(2, 30);
     judgeThreads.mockImplementation(async () => undefined);
@@ -189,5 +200,21 @@ describe('webStatus', () => {
     pendingWork.mockReset();
     keptVerdicts.clear();
     resetWaitingForTest();
+  });
+
+  it('has a question at the end of a turn that left a background task running', async () => {
+    for (const id of [1, 2, 3]) thread(id, id);
+    hasRunningTasks.mockImplementation(() => true);
+    keptVerdicts.set(keyOf(1), 'asks');
+    keptVerdicts.set(keyOf(2), 'done');
+    expect(webStatus()).toEqual({
+      threads: [
+        { key: keyOf(1), state: 'asks', meanwhile: 'background task' },
+        { key: keyOf(2), state: 'working', detail: 'background task' },
+        { key: keyOf(3), state: 'working', detail: 'background task' },
+      ],
+      unjudged: 1,
+    });
+    keptVerdicts.clear();
   });
 });

@@ -90,7 +90,7 @@ export function projectsOf(threads: Iterable<ThreadInfo>): Project[] {
     }
     if (thread.state === 'waiting' || thread.state === 'asks') project.needsYou++;
     if (thread.state === 'waiting') project.stopped = true;
-    if (thread.state === 'working') project.working = true;
+    if (thread.state === 'working' || thread.meanwhile) project.working = true;
     // Looking something up in a deleted thread doesn't bring its project up.
     if (!thread.deleted) project.active = Math.max(project.active, lastActive(thread));
   }

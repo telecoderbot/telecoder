@@ -161,12 +161,14 @@ a { color: var(--teal); }
 .row:is(.waiting, .asks) .about { color: var(--wait); }
 .row.working .state { border: 2px solid var(--teal); border-right-color: transparent; animation: turn 1.1s linear infinite; }
 .row.working .about { color: var(--teal); }
+/* Your turn, and something still runs: the turning ring around the dot. */
+.row.meanwhile .state { width: 13px; height: 13px; margin: 0 -1px; border: 2px solid var(--teal); border-right-color: transparent; background: radial-gradient(circle, var(--wait) 2.6px, transparent 3.2px); animation: turn 1.1s linear infinite; }
 /* Half full: unfinished. */
 .row.open-ends .state { border: 1.5px solid var(--soft); background: linear-gradient(90deg, var(--soft) 50%, transparent 50%); }
 /* A tick: finished. */
 .row.done .state { width: 6px; height: 10px; margin-left: 1px; border: solid var(--soft); border-width: 0 2px 2px 0; border-radius: 0; transform: translateY(-1px) rotate(40deg); }
 @keyframes turn { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: reduce) { .row.working .state { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .row:is(.working, .meanwhile) .state { animation: none; } }
 /* Not there yet. */
 .row.new .state { border: 1.5px dashed var(--soft); }
 /* As tall before you type as after. */

@@ -13,6 +13,7 @@ import type {
 import { Pending } from './pending.js';
 import { applyItems, prependItems, type Conversation } from './conversation.js';
 import { projectOfNew } from './new-thread.js';
+import { isWorking } from './search.js';
 
 /** Raise when Item or its HTML changes: what browsers kept is dropped then. */
 const CACHE_VERSION = 3;
@@ -137,7 +138,7 @@ export class Store {
       if (this.threads.size === 0 && list) {
         this.icons = icons ?? {};
         // Nobody knows any more what they were doing.
-        this.threads = new Map(list.map((thread) => [thread.key, { ...thread, state: 'idle', detail: undefined, questions: undefined, details: undefined }]));
+        this.threads = new Map(list.map((thread) => [thread.key, { ...thread, state: 'idle', detail: undefined, meanwhile: undefined, questions: undefined, details: undefined }]));
         this.tell.threads();
       }
     } catch (err) {
@@ -265,7 +266,7 @@ export class Store {
 
   /** Send what the user typed. It shows in the thread at once, and stays there until the conversation has it. */
   send(key: string, text: string): void {
-    const id = this.pending.add(key, text, this.conversations.get(key), this.threads.get(key)?.state === 'working');
+    const id = this.pending.add(key, text, this.conversations.get(key), isWorking(this.threads.get(key)));
     void this.deliver({ id, key, text, client: clientId });
   }
 

@@ -75,20 +75,35 @@ function nameOf(sessionKey: string, entry: SessionHistoryEntry): string {
   return shown || threadName(entry.topic ?? '', '', entry.projectName) || entry.projectName;
 }
 
+/** The `detail` of a thread that works on nothing else: its turn is over. */
+export const BACKGROUND_TASK = 'background task';
+
+export interface ThreadStanding {
+  state: ThreadState;
+  detail?: string;
+  since?: number;
+  /** What goes on in a thread that waits on the user. */
+  meanwhile?: 'working' | typeof BACKGROUND_TASK;
+}
+
 /** Where a thread stands, apart from Haiku's verdict: finished threads come back 'unchecked'. */
-export function threadState(sessionKey: string): { state: ThreadState; detail?: string; since?: number } {
+export function threadState(sessionKey: string): ThreadStanding {
   const wait = waitingOn(sessionKey);
+  const inBackground = hasRunningTasks(sessionKey);
+  const meanwhile = inBackground ? { meanwhile: BACKGROUND_TASK } as const : {};
   if (wait) {
+    // Nobody answered in time, so Claude went on without. Its own dialogs stay open, and hold it up.
+    const wentOn = wait.unanswered && wait.kind !== 'dialog' && pendingWork(sessionKey) === 'working';
     const detail = wait.unanswered ? `${WAIT_LABELS[wait.kind]}, timed out` : WAIT_LABELS[wait.kind];
-    return { state: 'waiting', detail, since: wait.since };
+    return { state: 'waiting', detail, since: wait.since, ...(wentOn ? { meanwhile: 'working' } : meanwhile) };
   }
   const work = pendingWork(sessionKey);
   // Until the bot asks about it, there is nothing for the user to do. That can take
   // for ever: one set aside while Claude is idle waits for the next turn.
   const setAside = work === 'message set aside';
-  if (setAside && questionsAboutSetAside(sessionKey).length > 0) return { state: 'waiting', detail: work };
+  if (setAside && questionsAboutSetAside(sessionKey).length > 0) return { state: 'waiting', detail: work, ...meanwhile };
   if (work && !setAside) return { state: 'working', detail: work === 'working' ? undefined : work };
-  if (hasRunningTasks(sessionKey)) return { state: 'working', detail: 'background task' };
+  if (inBackground) return { state: 'working', detail: BACKGROUND_TASK };
   return { state: 'unchecked' };
 }
 

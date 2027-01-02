@@ -47,7 +47,14 @@ const STATE_NAMES: Record<ThreadInfo['state'], string> = {
   waiting: 'Waits on you', working: 'Working', asks: 'Asked you something', open: 'Unfinished', done: 'Finished', idle: '',
 };
 
-/** How a thread is doing, in words: `Waits on you: question`. */
-export function describeState({ state, detail }: Pick<ThreadInfo, 'state' | 'detail'>): string {
-  return [STATE_NAMES[state], detail].filter(Boolean).join(': ');
+const MEANWHILE = { working: 'still working', 'background task': 'background task' };
+
+/** How a thread is doing, in words: `Waits on you: question`, `Asked you something · background task`. */
+export function describeState({ state, detail, meanwhile }: Pick<ThreadInfo, 'state' | 'detail' | 'meanwhile'>): string {
+  return [[STATE_NAMES[state], detail].filter(Boolean).join(': '), meanwhile && MEANWHILE[meanwhile]].filter(Boolean).join(' · ');
+}
+
+/** Whether Claude is at it, also when there is a question for you. A background task next to a question isn't Claude. */
+export function isWorking(thread: Pick<ThreadInfo, 'state' | 'meanwhile'> | undefined): boolean {
+  return thread?.state === 'working' || thread?.meanwhile === 'working';
 }

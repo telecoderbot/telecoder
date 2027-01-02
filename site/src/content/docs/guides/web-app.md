@@ -126,6 +126,10 @@ Next to the projects are the threads of the one you're in, each with how it's do
 | Unfinished | Its turn is over, with loose ends |
 | Finished | Its turn is over, and the work looks done |
 
+A question you can answer shows right away, also when something is still going on. The status then
+says both, like *Asked you something · background task*, and the dot gets a turning ring
+around it. *Still working* means nobody answered in time and Claude went on without the answer.
+
 Threads that wait on you are on top, the longest wait first. The rest are in the order
 Telegram has them in: the one with the latest message first, whether it's yours, Claude's or the
 bot's. So a thread where Claude is working moves up each time it says something.

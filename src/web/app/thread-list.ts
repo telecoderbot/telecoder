@@ -112,7 +112,7 @@ export class ThreadList {
     setText(row.draft, draft ? 'Draft' : '');
     setText(row.about, draft && about ? ` · ${about}` : about);
     setText(row.when, ago(thread.state === 'waiting' ? thread.since ?? thread.lastActivity : thread.lastActivity));
-    const className = ['row', fresh && 'new', fresh?.onItsWay && 'on-its-way', thread.state === 'open' ? 'open-ends' : thread.state, open && 'open', atCursor && 'cursor', thread.deleted && 'deleted'].filter(Boolean).join(' ');
+    const className = ['row', fresh && 'new', fresh?.onItsWay && 'on-its-way', thread.state === 'open' ? 'open-ends' : thread.state, thread.meanwhile && 'meanwhile', open && 'open', atCursor && 'cursor', thread.deleted && 'deleted'].filter(Boolean).join(' ');
     if (row.element.className !== className) row.element.className = className;
     row.element.setAttribute('aria-selected', String(open));
     return row.element;

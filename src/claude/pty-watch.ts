@@ -97,6 +97,8 @@ export interface ThreadStatus {
   key: string;
   state: 'waiting' | 'working' | 'asks' | 'open' | 'done';
   detail?: string;
+  /** What still goes on while it is the user's turn, for `waiting` and `asks`. */
+  meanwhile?: 'working' | 'background task';
   /** When the wait started. */
   since?: number;
   questions?: ThreadQuestion[];

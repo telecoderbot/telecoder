@@ -55,6 +55,8 @@ export interface ThreadInfo {
   state: ThreadState;
   /** What it waits on or is doing: `question`, `background task`. */
   detail?: string;
+  /** What still goes on while it is your turn, for `waiting` and `asks`. */
+  meanwhile?: 'working' | 'background task';
   /** When the wait started, for one that waits. */
   since?: number;
   questions?: Question[];

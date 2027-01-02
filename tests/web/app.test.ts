@@ -7,7 +7,7 @@ import { bind, isForBox, isTyping, namesOf, normalizeKeys, showKeys } from '../.
 import { describeNew, newThreadIn, projectOfNew, threadLike } from '../../src/web/app/new-thread.js';
 import { describePending, Pending } from '../../src/web/app/pending.js';
 import { abbreviate, colourProjects, nameProjects, projectsOf } from '../../src/web/app/projects.js';
-import { describeState, orderThreads, searchThreads, wantYou } from '../../src/web/app/search.js';
+import { describeState, isWorking, orderThreads, searchThreads, wantYou } from '../../src/web/app/search.js';
 import { findCommands, typedCommand } from '../../src/web/app/slash-commands.js';
 import type { Item, ItemsMessage, ThreadInfo } from '../../src/web/protocol.js';
 
@@ -223,6 +223,15 @@ describe('threads in the list', () => {
     expect(describeState({ state: 'waiting', detail: 'question' })).toBe('Waits on you: question');
     expect(describeState({ state: 'done' })).toBe('Finished');
     expect(describeState({ state: 'idle' })).toBe('');
+  });
+
+  it('says that there is a question and that something still runs', () => {
+    const asks = thread('a', { state: 'asks', meanwhile: 'background task' });
+    const missed = thread('b', { state: 'waiting', detail: 'question, timed out', meanwhile: 'working' });
+    expect(describeState(asks)).toBe('Asked you something · background task');
+    expect(describeState(missed)).toBe('Waits on you: question, timed out · still working');
+    expect([asks, missed, thread('c', { state: 'asks' })].map(isWorking)).toEqual([false, true, false]);
+    expect(projectsOf([asks])[0]).toMatchObject({ needsYou: 1, stopped: false, working: true });
   });
 });
 

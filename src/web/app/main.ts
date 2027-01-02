@@ -15,7 +15,7 @@ import { SlashCommands } from './slash-commands.js';
 import { StatusBar, statusLine } from './status-bar.js';
 import { ProjectRail } from './project-rail.js';
 import { projectsOf, type Project } from './projects.js';
-import { describeState, wantYou } from './search.js';
+import { describeState, isWorking, wantYou } from './search.js';
 import { ThreadList } from './thread-list.js';
 import { ThreadView } from './thread-view.js';
 
@@ -103,7 +103,7 @@ const view = new ThreadView(byId('pane'), {
   conversation: (key) => store.conversation(key),
   older: (key, limit) => store.older(key, limit),
   pending: (key) => store.pending.of(key),
-  isWorking: (key) => store.threads.get(key)?.state === 'working',
+  isWorking: (key) => isWorking(store.threads.get(key)),
   press: (key, message, data) => store.tap(key, message, data),
 }, byId('to-end'));
 const composer = new Composer(box, byId<HTMLButtonElement>('send'), drafts, (key, text) => {
