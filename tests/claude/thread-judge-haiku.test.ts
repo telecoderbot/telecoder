@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { buildQuotePrompt, parseQuotes } from '../../src/claude/question-quote-haiku.js';
+import { buildQuotePrompt, parseQuotes, quoteReplies } from '../../src/claude/reply-quote-haiku.js';
 import { buildJudgePrompt, parseVerdicts } from '../../src/claude/thread-judge-haiku.js';
 
 describe('thread judge', () => {
@@ -59,10 +59,20 @@ describe('judgeThreadsCached', () => {
   });
 });
 
-describe('quoting what a thread asks', () => {
+describe('quoting what to act on', () => {
   it('reads one quote per numbered line, and has none for an item that is not there', () => {
     expect(parseQuotes('Sure:\n1: Want me to push `a: b`?\n3) Your turn.\n9: what?', 4)).toEqual(['Want me to push `a: b`?', '', 'Your turn.', '']);
-    expect(buildQuotePrompt(['One?', 'Two?'])).toContain('1. One?\n\n2. Two?');
+    expect(parseQuotes('1: NONE\n2: **NONE**\n3: None of it is live yet.', 3)).toEqual(['', '', 'None of it is live yet.']);
+    expect(buildQuotePrompt([{ text: 'One?', asks: true }, { text: 'Two.', asks: false }])).toContain('1. [ASKS] One?\n\n2. Two.');
+  });
+
+  it('goes through many in groups, and stops at one that fails', async () => {
+    const replies = Array.from({ length: 20 }, (_, i) => ({ text: `reply ${i}`, asks: false }));
+    const quote = vi.fn(async (group: typeof replies) => group.map(({ text }) => text) as string[] | undefined);
+    expect(await quoteReplies(replies, quote)).toEqual(replies.map(({ text }) => text));
+    expect(quote.mock.calls.map(([group]) => group.length)).toEqual([8, 8, 4]);
+    quote.mockImplementation(async (group) => (group[0]!.text === 'reply 8' ? undefined : group.map(({ text }) => text)));
+    expect(await quoteReplies(replies, quote)).toHaveLength(8);
   });
 
   it('keeps the quote with the verdict, over a restart, until the thread moves on', async () => {
@@ -70,13 +80,16 @@ describe('quoting what a thread asks', () => {
     resetVerdictCacheForTest();
     const a = { sessionKey: '1:1', stamp: 't1', summary: { lastReply: 'Done.\n\nPush it?' } };
     const b = { sessionKey: '1:2', stamp: 't1', summary: { lastReply: 'Hm.' } };
-    await judgeThreadsCached([a, b], async () => ['asks', 'asks']);
-    expect(await quoteKept([a, b], async () => undefined)).toBe(false);
+    await judgeThreadsCached([a, b], async () => ['asks', 'done']);
+    expect(await quoteKept([a, b], async () => [])).toBe(false);
     expect(keptQuote('1:1', 't1')).toBeUndefined();
+    // Half of them: the rest is for the next time.
+    expect(await quoteKept([a, b], async () => ['Push it?'])).toBe(false);
+    expect([keptQuote('1:1', 't1'), keptQuote('1:2', 't1')]).toEqual(['Push it?', undefined]);
 
     const quote = vi.fn(async () => ['Push it?', '']);
     expect(await quoteKept([a, b], quote)).toBe(true);
-    expect(quote).toHaveBeenCalledWith(['Done. Push it?', 'Hm.']);
+    expect(quote).toHaveBeenCalledWith([{ text: 'Done. Push it?', asks: true }, { text: 'Hm.', asks: false }]);
     resetVerdictCacheForTest({ reload: true });
     // Nothing to quote is an answer too: it isn't asked for again.
     expect([keptQuote('1:1', 't1'), keptQuote('1:2', 't1'), keptQuote('1:1', 't2')]).toEqual(['Push it?', '', undefined]);

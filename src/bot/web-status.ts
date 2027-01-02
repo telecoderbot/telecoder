@@ -9,7 +9,7 @@
  *
  * A thread whose turn is over while a background task runs is read as well: a
  * question at the end of its last reply can be answered before the task is done.
- * Of a thread that asks something, Haiku then quotes the words that do.
+ * Haiku then quotes the words to act on, if the last reply has any.
  */
 
 import { sessionHistory } from '../claude/session-history.js';
@@ -70,16 +70,14 @@ function survey(): { threads: ThreadStatus[]; unjudged: JudgeItem[]; unquoted: J
   finished.sort((a, b) => b.stamp.localeCompare(a.stamp));
   const unjudged: JudgeItem[] = [];
   const unquoted: JudgeItem[] = [];
-  const asking = new Map<string, Pick<ThreadStatus, 'asked'>>();
+  const asking = new Map<string, Pick<ThreadStatus, 'quote'>>();
   finished.forEach((item, i) => {
     const key = item.sessionKey;
     const verdict = keptVerdict(key, item.stamp);
-    const asked = keptQuote(key, item.stamp);
-    const quote = asked ? { asked } : {};
-    if (verdict === 'asks') {
-      asking.set(key, quote);
-      if (asked === undefined && i < MAX_JUDGED) unquoted.push(item);
-    }
+    const words = keptQuote(key, item.stamp);
+    const quote = words ? { quote: words } : {};
+    if (verdict === 'asks') asking.set(key, quote);
+    if (words === undefined && i < MAX_JUDGED && (verdict === 'asks' || (verdict && !inBackground.has(key)))) unquoted.push(item);
     if (verdict && !inBackground.has(key)) threads.push({ key, state: verdict, ...quote });
     else if (!verdict && i < MAX_JUDGED) unjudged.push(item);
   });
@@ -95,7 +93,7 @@ export function webStatus(): { threads: ThreadStatus[]; unjudged: number } {
   return { threads, unjudged: unjudged.length + unquoted.length };
 }
 
-/** Have Haiku read the threads that changed since it last did, and quote what they ask. False when it couldn't. */
+/** Have Haiku read the threads that changed since it last did, and quote what to act on in them. False when it couldn't. */
 export async function judgeForWeb(): Promise<boolean> {
   const { unjudged } = survey();
   if (unjudged.length > 0 && (await judgeThreadsCached(unjudged)).failed) return false;

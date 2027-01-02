@@ -307,6 +307,8 @@ h1 { font-size: 16px; font-weight: 600; line-height: 1.35; }
 .item.command[data-time]::before { order: 1; margin-left: auto; }
 /* The words that ask you something (thread-view.ts). */
 ::highlight(asked) { background-color: color-mix(in srgb, var(--wait) 28%, transparent); }
+/* Or what is left for you to do, in one that asks nothing. */
+::highlight(to-do) { background-color: color-mix(in srgb, var(--teal) 24%, transparent); }
 /* A question Claude asked, and what you said to it. */
 .item.answer { margin: 14px 0 10px; padding: 8px 14px; border-left: 3px solid var(--teal); }
 .item.answer p { margin: 0 0 2px; }

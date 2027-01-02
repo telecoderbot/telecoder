@@ -317,11 +317,11 @@ describe('the web server', () => {
   it('says that a conversation is gone once its log is, and no longer that it asked something', async () => {
     const said = { id: 3_000_000_001, chatId: 5, sessionKey: '5:2', at: Date.now(), kind: 'said', text: 'Kitchen restarted', entities: [], rows: [] };
     fs.writeFileSync(path.join(fixture.dir, `chat-feed-${BOT}.json`), JSON.stringify({ entries: [said] }));
-    let now: ThreadStatus[] = [{ key: '5:2', state: 'asks', asked: 'Push it?' }];
+    let now: ThreadStatus[] = [{ key: '5:2', state: 'asks', quote: 'Push it?' }];
     setStatusSource({ botId: BOT, read: () => ({ threads: now, unjudged: 0 }), judge: async () => true });
     await startWatchServer('kitchen_bot', path.join(fixture.dir, 'watch'));
     const app = await listen('client-one');
-    const becomes = (state: string) => app.next('threads', (data: ThreadsMessage) => !!data.changed?.some((thread) => thread.key === key(2) && thread.state === state && thread.asked === (state === 'asks' ? 'Push it?' : undefined)));
+    const becomes = (state: string) => app.next('threads', (data: ThreadsMessage) => !!data.changed?.some((thread) => thread.key === key(2) && thread.state === state && thread.quote === (state === 'asks' ? 'Push it?' : undefined)));
     await becomes('asks');
     expect((await post<ItemsMessage>('/api/open', { key: key(2) })).missing).toBeUndefined();
     fs.rmSync(fixture.file(2));

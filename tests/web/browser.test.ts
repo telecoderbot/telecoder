@@ -511,19 +511,23 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     await page.until(`${button}.hidden`);
   });
 
-  it('highlights the words that ask you something, for as long as they do', async () => {
-    const marked = '[...(CSS.highlights.get("asked") ?? [])].map(String).join()';
+  it('highlights the words that ask you something or leave you something to do, for as long as they do', async () => {
+    const marks = (name: string) => `[...(CSS.highlights.get("${name}") ?? [])].map(String).join()`;
+    const marked = marks('asked');
     fixture.append(1, user('and now?'), reply('Shall I **push** it to `main`?\n\nThe tests pass.'));
     await page.until('document.querySelector(".scroller:not(.away) .content").lastElementChild.textContent.includes("The tests pass.")');
-    status.push({ key: '5:1', state: 'asks', asked: 'Shall I **push** it to `main`?' });
+    status.push({ key: '5:1', state: 'asks', quote: 'Shall I **push** it to `main`?' });
     await page.until(`${marked} === "Shall I push it to main?"`);
     // Another thread has its own, or none.
     await page.press('ArrowDown', ['alt']);
     expect(await page.evaluate(marked)).toBe('');
     await page.press('ArrowUp', ['alt']);
     await page.until(`${marked} === "Shall I push it to main?"`);
+    // In one that asks nothing it looks different.
+    status.splice(0, 1, { key: '5:1', state: 'open', quote: 'The tests pass.' });
+    await page.until(`${marked} === "" && ${marks('to-do')} === "The tests pass."`);
     status.length = 0;
-    await page.until(`${marked} === ""`);
+    await page.until(`${marks('to-do')} === ""`);
   });
 
   it('shows what the bot says itself, and presses its buttons', async () => {

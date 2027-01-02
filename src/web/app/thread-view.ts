@@ -108,7 +108,7 @@ function same(a: Item | undefined, b: Item | undefined): boolean {
 }
 
 /** Where the last reply says `words`. */
-function findAsked(content: HTMLElement, words: string): Range | undefined {
+function findQuote(content: HTMLElement, words: string): Range | undefined {
   for (let item = content.lastElementChild; item && !item.matches('.prompt'); item = item.previousElementSibling) {
     const range = item.matches('.reply') ? rangeOf(item, words) : undefined;
     if (range) return range;
@@ -127,8 +127,8 @@ export class ThreadView {
   private current: Pane | undefined;
   private toolsOpen = false;
   private day = new Date().toDateString();
-  /** What the highlighted question was last looked up for. */
-  private marked: { pane?: Pane; conversation?: Conversation; asked?: string } = {};
+  /** What the highlighted words were last looked up for. */
+  private marked: { pane?: Pane; conversation?: Conversation; quote?: string; asks?: boolean } = {};
   private readonly loading = el('p', 'empty', 'Loading…');
   /** Heights change as items come into view, and with the window: the end stays in view then. */
   private readonly resized = new ResizeObserver(() => {
@@ -143,8 +143,8 @@ export class ThreadView {
       older: (key: string, limit: number) => Promise<void>;
       pending: (key: string) => PendingMessage[];
       isWorking: (key: string) => boolean;
-      /** The words of the last reply that ask you something. */
-      asked: (key: string) => string | undefined;
+      /** The words of the last reply that ask you something, or else tell what is left for you to do. */
+      toActOn: (key: string) => { quote: string; asks: boolean } | undefined;
       /** Press a button of something the bot said. Resolves with what it says to that, if anything. */
       press: (key: string, message: number, data: string) => Promise<string | undefined>;
     },
@@ -185,7 +185,7 @@ export class ThreadView {
       this.resized.disconnect();
     }
     this.current = pane;
-    this.markAsked();
+    this.markQuote();
     if (!pane) {
       this.showJumps();
       this.host.append(this.loading);
@@ -276,21 +276,24 @@ export class ThreadView {
   /** What is below the conversation changed. */
   updateTail(key: string): void {
     if (this.current?.key !== key) return;
-    this.markAsked();
+    this.markQuote();
     this.drawTail(this.current);
   }
 
-  /** Highlight what the thread asks you. Drawn by app.css over the text, which itself stays as it is. */
-  private markAsked(): void {
-    const pane = this.current;
-    const asked = pane && this.source.asked(pane.key);
-    const { marked } = this;
+  /** Highlight what to act on. Drawn by app.css over the text, which itself stays as it is. */
+  private markQuote(): void {
     // A browser without highlights shows the text without.
-    if (!('highlights' in CSS) || (marked.pane === pane && marked.conversation === pane?.conversation && marked.asked === asked)) return;
-    this.marked = { pane, conversation: pane?.conversation, asked };
-    const range = pane && asked ? findAsked(pane.content, asked) : undefined;
-    if (range) CSS.highlights.set('asked', new Highlight(range));
-    else CSS.highlights.delete('asked');
+    if (!('highlights' in CSS)) return;
+    const pane = this.current;
+    const conversation = pane?.conversation;
+    const { quote, asks } = (pane && this.source.toActOn(pane.key)) ?? {};
+    const { marked } = this;
+    if (marked.pane === pane && marked.conversation === conversation && marked.quote === quote && marked.asks === asks) return;
+    this.marked = { pane, conversation, quote, asks };
+    CSS.highlights.delete('asked');
+    CSS.highlights.delete('to-do');
+    const range = pane && quote ? findQuote(pane.content, quote) : undefined;
+    if (range) CSS.highlights.set(asks ? 'asked' : 'to-do', new Highlight(range));
   }
 
   private drawTail({ key, tail }: Pane): void {

@@ -30,11 +30,11 @@ vi.mock('../../src/claude/put-off.js', () => ({ isPutOff: (key: string) => putOf
 vi.mock('../../src/claude/scheduler.js', () => ({ scheduler: { listSchedules: () => [] } }));
 const judgeThreads = vi.fn();
 const quoteKept = vi.fn(async (_items: Array<{ sessionKey: string }>) => true);
-const keptVerdicts = new Map<string, { verdict: string; asked?: string }>();
+const keptVerdicts = new Map<string, { verdict: string; quote?: string }>();
 vi.mock('../../src/claude/thread-judge-haiku.js', () => ({
   judgeThreads,
   keptVerdict: (key: string) => keptVerdicts.get(key)?.verdict,
-  keptQuote: (key: string) => keptVerdicts.get(key)?.asked,
+  keptQuote: (key: string) => keptVerdicts.get(key)?.quote,
   quoteKept,
   judgeThreadsCached: async (items: Array<{ summary: unknown }>) => {
     const verdicts = await judgeThreads(items.map((i) => i.summary));
@@ -201,13 +201,13 @@ describe('webStatus', () => {
     history.get(keyOf(5))!.lastAssistantPreview = undefined;
     startWaiting(keyOf(1), 'question', NOW);
     pendingWork.mockImplementation((key) => (key === keyOf(2) ? 'working' : undefined));
-    keptVerdicts.set(keyOf(3), { verdict: 'asks', asked: 'Push it?' });
+    keptVerdicts.set(keyOf(3), { verdict: 'asks', quote: 'Push it?' });
     judgeThreads.mockReset().mockResolvedValue(['done']);
     expect(webStatus()).toEqual({
       threads: [
         { key: keyOf(1), state: 'waiting', detail: 'question', since: NOW },
         { key: keyOf(2), state: 'working' },
-        { key: keyOf(3), state: 'asks', asked: 'Push it?' },
+        { key: keyOf(3), state: 'asks', quote: 'Push it?' },
       ],
       unjudged: 1,
     });
@@ -221,30 +221,42 @@ describe('webStatus', () => {
     resetWaitingForTest();
   });
 
-  it('has what a thread asks quoted once its verdict is there, which counts as something to read', async () => {
-    for (const id of [1, 2, 3]) thread(id, id);
+  it('has what to act on quoted once a thread has its verdict, which counts as something to read', async () => {
+    for (const id of [1, 2, 3, 4]) thread(id, id);
+    hasRunningTasks.mockImplementation((key) => key === keyOf(4));
     keptVerdicts.set(keyOf(1), { verdict: 'asks' });
-    keptVerdicts.set(keyOf(2), { verdict: 'asks', asked: '' });
-    keptVerdicts.set(keyOf(3), { verdict: 'done' });
+    keptVerdicts.set(keyOf(2), { verdict: 'open', quote: 'Run it.' });
+    keptVerdicts.set(keyOf(3), { verdict: 'done', quote: '' });
+    // What is left to do shows when the task is done.
+    keptVerdicts.set(keyOf(4), { verdict: 'open' });
     expect(webStatus()).toEqual({
-      threads: [{ key: keyOf(1), state: 'asks' }, { key: keyOf(2), state: 'asks' }, { key: keyOf(3), state: 'done' }], unjudged: 1,
+      threads: [
+        { key: keyOf(1), state: 'asks' }, { key: keyOf(2), state: 'open', quote: 'Run it.' }, { key: keyOf(3), state: 'done' },
+        { key: keyOf(4), state: 'working', detail: 'background task' },
+      ],
+      unjudged: 1,
     });
     judgeThreads.mockReset();
     quoteKept.mockClear().mockResolvedValueOnce(false);
     expect(await judgeForWeb()).toBe(false);
     expect(quoteKept.mock.calls[0]![0].map(({ sessionKey }) => sessionKey)).toEqual([keyOf(1)]);
     expect(judgeThreads).not.toHaveBeenCalled();
+    keptVerdicts.set(keyOf(3), { verdict: 'done' });
+    await judgeForWeb();
+    expect(quoteKept.mock.calls[1]![0].map(({ sessionKey }) => sessionKey)).toEqual([keyOf(1), keyOf(3)]);
+    hasRunningTasks.mockReset();
+    history.delete(keyOf(4));
     keptVerdicts.clear();
   });
 
   it('has a question at the end of a turn that left a background task running', async () => {
     for (const id of [1, 2, 3]) thread(id, id);
     hasRunningTasks.mockImplementation(() => true);
-    keptVerdicts.set(keyOf(1), { verdict: 'asks', asked: 'Which one?' });
+    keptVerdicts.set(keyOf(1), { verdict: 'asks', quote: 'Which one?' });
     keptVerdicts.set(keyOf(2), { verdict: 'done' });
     expect(webStatus()).toEqual({
       threads: [
-        { key: keyOf(1), state: 'asks', meanwhile: 'background task', asked: 'Which one?' },
+        { key: keyOf(1), state: 'asks', meanwhile: 'background task', quote: 'Which one?' },
         { key: keyOf(2), state: 'working', detail: 'background task' },
         { key: keyOf(3), state: 'working', detail: 'background task' },
       ],

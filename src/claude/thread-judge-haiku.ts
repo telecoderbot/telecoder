@@ -18,21 +18,22 @@
  *
  * /threads and the web app (bot/web-status.ts) show the same guess. The web app
  * also tells apart the loose end that is a question to the user, and has the
- * words that ask it quoted (question-quote-haiku.ts). Verdicts are
- * kept on disk: a restart of every bot would otherwise ask about every thread
- * again.
+ * words to act on quoted (reply-quote-haiku.ts). Verdicts are kept on disk: a
+ * restart of every bot would otherwise ask about every thread again.
  */
 
 import * as path from 'path';
 import { z } from 'zod';
 import { BOT_ID } from '../config.js';
 import { ensureStateDir, getStateDir, readJsonFile, writeJsonFile } from '../utils/json-store.js';
-import { quoteQuestions } from './question-quote-haiku.js';
+import { quoteReplies } from './reply-quote-haiku.js';
 import { sideCallText } from './side-call-options.js';
 
 const JUDGE_TIMEOUT_MS = 45_000;
 const MAX_USER_CHARS = 300;
 const MAX_REPLY_CHARS = 600;
+/** What to do isn't always at the very end. */
+const MAX_QUOTED_REPLY_CHARS = 2000;
 
 export type ThreadVerdict = 'done' | 'open';
 /** `asks` is an open one whose last reply asks the user something. */
@@ -110,14 +111,14 @@ export async function judgeThreads(threads: ThreadSummary[]): Promise<Array<Exac
 const MAX_CACHED_VERDICTS = 500;
 const keptSchema = z.object({
   verdicts: z.array(z.tuple([z.string(), z.object({
-    stamp: z.string(), verdict: z.enum(['done', 'open', 'asks']), asked: z.string().optional(),
+    stamp: z.string(), verdict: z.enum(['done', 'open', 'asks']), quote: z.string().optional(),
   })])),
 });
 interface Kept {
   stamp: string;
   verdict: ExactVerdict;
-  /** For `asks`: the words of the reply that ask it. Empty when there were none to quote, not there until Haiku was asked. */
-  asked?: string;
+  /** The words of the reply to act on. Empty when there are none, not there until Haiku was asked. */
+  quote?: string;
 }
 /** Loaded on first use. */
 let kept: Map<string, Kept> | undefined;
@@ -137,10 +138,10 @@ export function keptVerdict(sessionKey: string, stamp: string): ExactVerdict | u
   return hit?.stamp === stamp ? hit.verdict : undefined;
 }
 
-/** The words that ask something, in a thread whose verdict is `asks`. */
+/** The words of a thread's last reply that the user is to act on. Empty when there are none. */
 export function keptQuote(sessionKey: string, stamp: string): string | undefined {
   const hit = verdictCache().get(sessionKey);
-  return hit?.stamp === stamp ? hit.asked : undefined;
+  return hit?.stamp === stamp ? hit.quote : undefined;
 }
 
 function saveVerdicts(): void {
@@ -188,18 +189,20 @@ export async function judgeThreadsCached(
   return { verdicts, failed: false };
 }
 
-/** Have Haiku quote what these threads ask, and keep that with their verdicts. False when it couldn't. */
-export async function quoteKept(items: JudgeItem[], quote: typeof quoteQuestions = quoteQuestions): Promise<boolean> {
+/** Have Haiku quote what to act on in these threads, and keep that with their verdicts. False when it couldn't, or not for all. */
+export async function quoteKept(items: JudgeItem[], quote: typeof quoteReplies = quoteReplies): Promise<boolean> {
   if (items.length === 0) return true;
-  // What the verdict was based on, so the question is in it.
-  const quotes = await quote(items.map(({ summary }) => clip(summary.lastReply, MAX_REPLY_CHARS, true)));
-  if (!quotes) return false;
-  items.forEach(({ sessionKey, stamp }, i) => {
+  const quotes = await quote(items.map(({ sessionKey, stamp, summary }) => ({
+    text: clip(summary.lastReply, MAX_QUOTED_REPLY_CHARS, true), asks: keptVerdict(sessionKey, stamp) === 'asks',
+  })));
+  if (quotes.length === 0) return false;
+  quotes.forEach((words, i) => {
+    const { sessionKey, stamp } = items[i]!;
     const hit = verdictCache().get(sessionKey);
-    if (hit?.stamp === stamp) hit.asked = quotes[i] ?? '';
+    if (hit?.stamp === stamp) hit.quote = words;
   });
   saveVerdicts();
-  return true;
+  return quotes.length === items.length;
 }
 
 /** Test hook: forget every kept verdict; `reload` leaves the ones on disk to be read again. */
