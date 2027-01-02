@@ -96,8 +96,8 @@ export async function judgeForWeb(): Promise<boolean> {
 
 /**
  * What the footer in Telegram says about a thread and its log doesn't: what the
- * user picked for it, and what runs in the background. The rest the web app
- * reads from the log.
+ * user picked for it, and what runs in the background. And the next prompt that
+ * Claude Code suggests. The rest the web app reads from the log.
  */
 export function threadDetails(key: string): ThreadDetails {
   const running = taskTracker.getTasks(key);
@@ -110,6 +110,7 @@ export function threadDetails(key: string): ThreadDetails {
     tasks: running.length - monitors || undefined,
     monitors: monitors || undefined,
     shells: (pid !== undefined && getBgProcesses(pid).length) || undefined,
+    suggestion: getPtyProvider().promptSuggestion(key),
   };
   return JSON.parse(JSON.stringify(details)) as ThreadDetails;
 }

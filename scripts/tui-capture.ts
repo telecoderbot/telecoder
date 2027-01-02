@@ -8,7 +8,7 @@
  * rewords a footer changes what the bot sees without any change on its side.
  * This drives the real `claude` through the screens the bot reads (the input
  * box, the mode indicator, a permission prompt, a running command's ctrl+b
- * hint, plan approval, AskUserQuestion, /model, /btw, /tasks, and the dialogs with a text field), and saves the
+ * hint, a suggested prompt, plan approval, AskUserQuestion, /model, /btw, /tasks, and the dialogs with a text field), and saves the
  * pty's output for each as tests/claude/fixtures/tui/<scene>.ansi.gz.
  * tests/claude/tui-fixtures.test.ts replays them into a headless terminal and
  * runs the bot's own readers on them. After a CLI update: capture, run the
@@ -134,6 +134,21 @@ const SCENES: Scene[] = [
       await s.until('the reply', (t) => /fixture reply ok/i.test(t.split('\n').filter((l) => !l.includes('Reply with')).join('\n')) && !WORKING.test(t));
       await s.settle(2000);
       s.save('reply');
+    },
+  },
+  {
+    name: 'suggestion',
+    async run(s) {
+      await s.until('the input box', (t) => INPUT_READY.test(t));
+      // The box after a turn: the last row with its mark, and nothing in it until the suggestion comes.
+      const suggested = (t: string) => !WORKING.test(t) && /^❯\s+\S/.test(t.split('\n').filter((l) => l.startsWith('❯')).at(-1) ?? '');
+      await s.send('Write a small script fizz.py that prints fizzbuzz to 20. Do not run it.');
+      await s.until('the first turn to end', (t) => /fizz\.py/.test(t) && /· done|for \d+s/.test(t) && !WORKING.test(t));
+      await s.settle(2000);
+      await s.send('Add a --limit argument to it. Do not run or test it yet.');
+      await s.until('a suggestion', (t) => (t.match(/--limit/g)?.length ?? 0) > 2 && suggested(t));
+      await s.settle();
+      s.save('suggestion');
     },
   },
   {

@@ -781,6 +781,12 @@ export class PtyProvider implements Provider {
     return !isGenerating(screenText) && hasInputBox(screenText) && !parseModal(screenText, screenMarks(session.xterm));
   }
 
+  /** The next prompt Claude Code suggests in its input box now, if it does. Costs nothing: it is on the screen already. */
+  promptSuggestion(sessionKey: string): string | undefined {
+    if (!this.isSessionAtPrompt(sessionKey)) return undefined;
+    return scrapePromptSuggestion(this.sessions.get(sessionKey)!.xterm) ?? undefined;
+  }
+
   /**
    * Stop a turn the bot holds no handle on, which is one claude started itself.
    * A turn the bot started goes through its abort controller instead. Returns
@@ -1053,8 +1059,7 @@ export class PtyProvider implements Provider {
    * arrives within ~500ms of the last byte; we already waited
    * POST_STOP_SETTLE_MS (200ms) before reaching here, so a single fast poll
    * with a short cap is plenty. Returns null when:
-   *   - the chat hasn't opted in (we never set the env var, so claude won't
-   *     have generated one)
+   *   - the chat hasn't opted in to the button
    *   - the suggestion didn't arrive within the deadline (rate limit, growth-
    *     book gate off, API error during speculation, etc.)
    *   - the input box is showing the deterministic "Try ..." placeholder

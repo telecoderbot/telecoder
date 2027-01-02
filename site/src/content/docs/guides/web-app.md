@@ -167,6 +167,12 @@ A message goes to the bot, which treats it like one from Telegram:
 - While a question is open, it's the answer in your own words, if the question takes one.
 - Commands work too, and the answer shows in the thread, from Claude Code as well as from TeleCoder.
 
+When Claude is done, the empty box shows the next prompt Claude Code suggests, if it has one. **Tab**, **→** or the **Use**
+button puts it in the box, to send or change first. Enter alone doesn't send it. It's the same
+suggestion as in Claude Code's own terminal, so it takes no extra usage. It's there whether or not you have the
+buttons in Telegram on (`/suggestions`), and as long as the thread's Claude Code is running. To have none at all, set
+`"promptSuggestionEnabled": false` in Claude Code's settings and leave `/suggestions` off.
+
 Type `/` and the commands that fit show above the box, with what each one does: TeleCoder's,
 Claude Code's own, and the skills, plugins and [project commands](../reference/commands.md) of the project you're in.
 
@@ -289,6 +295,7 @@ Press Ctrl+/ for every command and its keys. These are the ones to start with:
 | Alt+Q | Back to the thread before this one |
 | Ctrl+Alt+1 to Ctrl+Alt+9 | That button of the question Claude asks |
 | Enter, Shift+Enter | Send, and a new line |
+| Tab, → | Take the suggested prompt, while the box is empty |
 | Ctrl+K | Search |
 | Ctrl+Shift+P or F1 | Command palette |
 | PgUp, PgDn, Ctrl+Home, Ctrl+End | Scroll the thread. ↑, ↓, Home and End do too while the box is empty |

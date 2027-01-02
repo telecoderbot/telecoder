@@ -245,6 +245,10 @@ h1 { font-size: 16px; font-weight: 600; line-height: 1.35; }
 #composer { position: relative; display: flex; align-items: flex-end; gap: 10px; width: 100%; max-width: 860px; margin: 0 auto; padding: 10px 24px 6px; }
 #message { flex: 1; min-width: 0; min-height: 44px; max-height: 40vh; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--side); color: var(--text); font: inherit; line-height: 1.45; resize: none; field-sizing: content; }
 #message:focus { outline: none; border-color: var(--teal); }
+/* As tall as the box is with one line in it, like the button next to it. */
+#use-suggestion { height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--side); color: var(--text); font: inherit; white-space: nowrap; cursor: pointer; }
+#use-suggestion:hover { background: var(--raised); }
+@media (pointer: coarse) { #use-suggestion kbd { display: none; } }
 #send { height: 44px; padding: 0 16px; border: 0; border-radius: 12px; background: var(--teal); color: var(--ground); font: inherit; font-weight: 600; cursor: pointer; }
 #send:disabled { background: var(--raised); color: var(--soft); cursor: default; }
 

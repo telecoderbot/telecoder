@@ -2,11 +2,12 @@
  * Scrape Claude Code's "prompt suggestion" ghost text from the rendered
  * xterm buffer.
  *
- * When `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=1` is set at spawn time (and
- * Anthropic's growthbook flag for it is on for the account), Claude Code
- * generates a speculative next-prompt after each turn and renders it as
- * ghost text inside the input box. The user would press Tab to accept; we
- * scrape it and offer it as an inline button instead.
+ * Claude Code predicts the next prompt after each turn and renders it as ghost
+ * text inside the input box, about a second after the turn's end. It does so
+ * by default (measured on 2.1.358), unless the user's settings have
+ * `promptSuggestionEnabled: false`; `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=1`
+ * goes over that. The user would press Tab to accept; we scrape it and offer it
+ * as a button in Telegram, and in the message box of the web app.
  *
  * Detection approach:
  *   The live input box always renders as three consecutive rows:
@@ -17,16 +18,11 @@
  *   (vs. earlier `❯ ` rows belonging to submitted prompts that have
  *   scrolled into the conversation history).
  *
- *   Within the prompt row, anything past col 2 is either user-typed input,
- *   the suggestion ghost text, or claude's deterministic placeholder
- *   ("Try \"how does X work?\""). We rely on the fact that we just finished
- *   a turn (so the user hasn't typed anything yet) and filter out the
- *   placeholder by prefix.
- *
- *   Styling-based detection (dim/inverse flags) was tried first but proved
- *   unreliable — the flags are present at the moment the suggestion is
- *   written but can be cleared by subsequent attribute resets before the
- *   scrape window.
+ *   Within the prompt row, anything past col 2 is either typed input, the
+ *   suggestion ghost text, or claude's deterministic placeholder
+ *   ("Try \"how does X work?\""). Typed input isn't dim and the other two are:
+ *   a prompt the bot is typing, or one an early Esc put back in the box, is no
+ *   suggestion. The placeholder is told apart by its prefix.
  */
 
 import type headless from '@xterm/headless';
@@ -46,6 +42,11 @@ function isBorderRow(line: headless.IBufferLine): boolean {
   return true;
 }
 
+/** Whether the row starts with ghost text. Its first cell can be drawn as the cursor instead. */
+function isGhostText(line: headless.IBufferLine): boolean {
+  return [2, 3].some((c) => !!line.getCell(c)?.isDim());
+}
+
 function readPromptRowText(line: headless.IBufferLine): string {
   let text = '';
   for (let c = 2; c < line.length; c++) {
@@ -59,7 +60,7 @@ function readPromptRowText(line: headless.IBufferLine): string {
 
 /**
  * Return the ghost-text prompt suggestion currently rendered in the input
- * box, or null when none is present (input is empty, user is mid-typing, or
+ * box, or null when none is present (input is empty, holds typed text, or
  * what's shown is the deterministic placeholder).
  */
 export function scrapePromptSuggestion(xterm: headless.Terminal): string | null {
@@ -79,7 +80,7 @@ export function scrapePromptSuggestion(xterm: headless.Terminal): string | null 
     if (!isBorderRow(above) || !isBorderRow(below)) continue;
 
     const text = readPromptRowText(line);
-    if (!text) return null;
+    if (!text || !isGhostText(line)) return null;
     if (PLACEHOLDER_PREFIXES.some((p) => text.startsWith(p))) return null;
     return text;
   }

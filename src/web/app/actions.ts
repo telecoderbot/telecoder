@@ -36,6 +36,7 @@ export const ACTIONS = {
   thread_9: { title: 'Open thread 9 in the list', keys: ['alt+9'] },
   send_message: { title: 'Send the message', keys: ['enter', 'ctrl+enter'] },
   new_line: { title: 'New line in the message', keys: ['shift+enter'] },
+  use_suggestion: { title: 'Take the suggested prompt, to send or change', keys: ['tab', 'right'] },
   answer_1: { title: 'Press button 1 of the question', keys: ['ctrl+alt+1'] },
   answer_2: { title: 'Press button 2 of the question', keys: ['ctrl+alt+2'] },
   answer_3: { title: 'Press button 3 of the question', keys: ['ctrl+alt+3'] },

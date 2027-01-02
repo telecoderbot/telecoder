@@ -33,6 +33,7 @@ const QUIET_MS = 3000;
 const search = byId<HTMLInputElement>('search');
 const box = byId<HTMLTextAreaElement>('message');
 const telegram = byId<HTMLAnchorElement>('telegram');
+const useSuggestion = byId<HTMLButtonElement>('use-suggestion');
 
 let offline: ReturnType<typeof setTimeout> | undefined;
 let typedAt = 0;
@@ -65,7 +66,17 @@ function nameJumps(): void {
     button.title = keys ? `${ACTIONS[name].title} (${keys})` : ACTIONS[name].title;
   }
 }
+
+/** Put the key for it on the button that takes the suggested prompt. */
+function nameUse(): void {
+  const keys = keysFor('use_suggestion');
+  useSuggestion.title = ACTIONS.use_suggestion.title;
+  const shown = useSuggestion.querySelector('kbd')!;
+  setText(shown, keys ?? '');
+  shown.hidden = !keys;
+}
 nameJumps();
+nameUse();
 
 const store = new Store({
   threads: () => {
@@ -86,6 +97,7 @@ const store = new Store({
     bindings = bind(DEFAULT_KEYS, message.shortcuts);
     questions.redraw();
     nameJumps();
+    nameUse();
     renderAround();
     const problem = message.error ?? bindings.problems[0];
     notice('shortcuts-problem', problem && `Shortcuts file: ${problem}`);
@@ -123,7 +135,7 @@ const view = new ThreadView(byId('pane'), {
   isWorking: (key) => isWorking(store.threads.get(key)),
   press: (key, message, data) => store.tap(key, message, data),
 }, { start: byId('to-start'), previous: byId('to-previous'), next: byId('to-next'), end: byId('to-end') });
-const composer = new Composer(box, byId<HTMLButtonElement>('send'), drafts, (key, text) => {
+const composer = new Composer(box, byId<HTMLButtonElement>('send'), useSuggestion, drafts, (key, text) => {
   if (projectOfNew(key) === undefined) store.send(key, text);
   else {
     const like = threadLike(store.threads.values(), key);
@@ -256,10 +268,10 @@ function renderAround(): void {
   const like = newIn === undefined ? undefined : threadLike(store.threads.values(), list.openKey!);
   setText(byId('title'), thread?.name ?? (newIn === undefined ? '' : 'New thread'));
   if (thread) {
-    composer.show(thread.key, thread.deleted ? 'This thread was deleted' : undefined);
+    composer.show(thread.key, { closed: thread.deleted ? 'This thread was deleted' : undefined, suggestion: thread.details?.suggestion });
     view.updateTail(thread.key);
   } else if (newIn !== undefined) {
-    composer.show(list.openKey!, like ? undefined : 'No thread is left in this project');
+    composer.show(list.openKey!, { closed: like ? undefined : 'No thread is left in this project' });
   }
   questions.show(thread);
   renderStatus();
@@ -419,6 +431,7 @@ on('search', () => {
 on('command_palette', () => overlay.palette(bindings));
 on('show_shortcuts', () => overlay.shortcuts(bindings, shortcuts));
 on('send_message', () => composer.submit());
+on('use_suggestion', () => composer.useSuggestion());
 on('new_line', () => { if (document.activeElement === box) composer.newLine(); });
 on('scroll_down', () => view.scroll('line', 1));
 on('scroll_up', () => view.scroll('line', -1));
@@ -479,7 +492,10 @@ window.addEventListener('keydown', (event) => {
   }
   const altGraph = event.getModifierState('AltGraph');
   if (inField && isTyping(event, altGraph)) return;
-  if (inBox && isForBox(event, composer.isEmpty, altGraph)) return;
+  const names = namesOf(event);
+  // These keys are the box's own while there is nothing to take.
+  const takes = composer.offers && names.some((name) => bindings.commands.get(name) === 'use_suggestion');
+  if (inBox && !takes && isForBox(event, composer.isEmpty, altGraph)) return;
   if (!inField && !inBox) {
     // Enter and the like on a button is for the button.
     if (plain && /^(Enter| |Tab)$/.test(event.key) && event.target !== document.body) return;
@@ -490,9 +506,9 @@ window.addEventListener('keydown', (event) => {
       return;
     }
   }
-  for (const name of namesOf(event)) {
+  for (const name of names) {
     const command = bindings.commands.get(name);
-    if (!command) continue;
+    if (!command || (command === 'use_suggestion' && !takes)) continue;
     event.preventDefault();
     run(command as ActionName);
     return;

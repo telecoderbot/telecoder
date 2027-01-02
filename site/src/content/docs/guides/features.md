@@ -117,7 +117,7 @@ Everything TeleCoder does, by area. Commands are listed in full in [Commands](..
 - Messages that have to wait say so, and can be taken back or set aside
 - A long paste that Telegram split up reaches Claude as one prompt, also behind a command
   such as `/steer`
-- Predicted next-prompt buttons under each reply (`/suggestions`)
+- Predicted next-prompt buttons under each reply (`/suggestions`), and in the message box of the [web app](web-app.md#sending-messages)
 - [Working while Claude works](working-while-claude-works.md)
 
 ## Background and scheduled work

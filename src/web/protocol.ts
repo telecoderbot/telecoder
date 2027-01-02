@@ -40,6 +40,8 @@ export interface ThreadDetails {
   tasks?: number;
   monitors?: number;
   shells?: number;
+  /** The next prompt Claude Code suggests. */
+  suggestion?: string;
 }
 
 export interface ThreadInfo {

@@ -89,6 +89,8 @@ export interface ThreadDetails {
   tasks?: number;
   monitors?: number;
   shells?: number;
+  /** The next prompt Claude Code suggests. */
+  suggestion?: string;
 }
 
 /** How a thread is doing. One that isn't listed is idle, and nobody has looked at whether it is finished. */

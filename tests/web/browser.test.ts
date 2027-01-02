@@ -43,13 +43,14 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
   const sent: WebMessage[] = [];
   const status: ThreadStatus[] = [];
   const taps: WebTap[] = [];
+  let suggestion: string | undefined;
   const homes = new Map<string, string>();
 
   beforeAll(async () => {
     fixture = makeFixture([...threads, lost]);
     const appDir = path.join(fixture.dir, 'app');
     execFileSync(process.execPath, ['scripts/build-web.mjs', appDir]);
-    setStatusSource({ botId: BOT, read: () => ({ threads: [...status], unjudged: 0 }), judge: async () => true, details: () => ({ tasks: 1 }) });
+    setStatusSource({ botId: BOT, read: () => ({ threads: [...status], unjudged: 0 }), judge: async () => true, details: () => ({ tasks: 1, suggestion }) });
     setMessageTaker(async (message) => {
       if (message.text === 'refuse this') throw new Error('Not now, thanks.');
       sent.push(message);
@@ -303,6 +304,54 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     expect(await page.evaluate('document.getElementById("message").value')).toBe('refuse this');
     expect(await page.evaluate('document.querySelector(".pending") === null')).toBe(true);
     await page.evaluate('(() => { const box = document.getElementById("message"); box.select(); document.execCommand("delete"); })()');
+  }, 20_000);
+
+  it('shows the next prompt Claude Code suggests, and takes it with a key or a click', async () => {
+    const box = () => page.evaluate<string[]>('[document.getElementById("message").value, document.getElementById("message").placeholder]');
+    const offered = () => page.evaluate('!document.getElementById("use-suggestion").hidden');
+    const empty = () => page.evaluate('(() => { const box = document.getElementById("message"); box.select(); document.execCommand("delete"); })()');
+    const placeholder = (text: string) => page.until(`document.getElementById("message").placeholder === ${JSON.stringify(text)}`);
+    expect(await offered()).toBe(false);
+    suggestion = 'run the tests';
+    await placeholder(suggestion);
+    expect(await offered()).toBe(true);
+    expect(await page.evaluate('document.getElementById("use-suggestion").textContent')).toBe('Use Tab');
+    // Enter in an empty box sends nothing.
+    const before = sent.length;
+    await page.press('Enter');
+    expect(await box()).toEqual(['', suggestion]);
+
+    for (const key of ['Tab', 'ArrowRight']) {
+      await page.press(key);
+      expect(await box()).toEqual([suggestion, suggestion]);
+      expect(await offered()).toBe(false);
+      await empty();
+      expect(await offered()).toBe(true);
+    }
+    await page.evaluate('document.getElementById("use-suggestion").click()');
+    expect(await page.evaluate('document.activeElement.id')).toBe('message');
+    await page.type(' again');
+    expect((await box())[0]).toBe('run the tests again');
+    expect(sent.length).toBe(before);
+
+    // Once something is sent it is gone, also while the bot still has it.
+    await page.press('Enter');
+    expect(await box()).toEqual(['', 'Message Claude']);
+    status.push({ key: '5:1', state: 'done' });
+    await page.until('document.querySelector(".row.done")');
+    expect(await box()).toEqual(['', 'Message Claude']);
+    expect(await offered()).toBe(false);
+    fixture.append(1, user('run the tests again'));
+    await page.until('!document.querySelector(".pending")');
+    suggestion = 'commit this';
+    await placeholder(suggestion);
+    suggestion = undefined;
+    status.length = 0;
+    await placeholder('Message Claude');
+    // Tab is the browser's again.
+    await page.press('Tab');
+    expect((await box())[0]).toBe('');
+    await page.evaluate('document.getElementById("message").focus()');
   }, 20_000);
 
   it('completes slash commands as you type', async () => {

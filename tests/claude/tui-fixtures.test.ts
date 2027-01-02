@@ -23,6 +23,7 @@ import { parsePermissionMode, type PermissionModeId } from '../../src/claude/per
 import { scrapeBackgroundHint } from '../../src/claude/background-hint.js';
 import { asksToApprovePlan, planFileOn } from '../../src/claude/plan-text.js';
 import { scrapeBtwPanel } from '../../src/claude/btw-panel.js';
+import { scrapePromptSuggestion } from '../../src/claude/prompt-suggestion-scraper.js';
 import { parseTaskDetail, scrapeTasksOverlay } from '../../src/claude/tasks-overlay-scraper.js';
 import { TESTED_CLAUDE_VERSION } from '../../src/claude/tested-cli-version.js';
 
@@ -89,6 +90,16 @@ describe('TUI fixtures', () => {
     } else {
       expect(hasInputBox(text)).toBe(true);
     }
+  });
+
+  it('suggestion: the next prompt Claude Code suggests, and none in a box without one', async () => {
+    const { term, text, marks } = await replay('suggestion');
+    expect(isGenerating(text)).toBe(false);
+    expect(blockingModal(text, marks)).toBeNull();
+    expect(scrapePromptSuggestion(term)).toMatch(/^\w.{3,}/);
+    // An example of Claude Code's own stands there before the first prompt.
+    expect(scrapePromptSuggestion((await replay('idle')).term)).toBeNull();
+    expect(scrapePromptSuggestion((await replay('running-bash')).term)).toBeNull();
   });
 
   it('permission-bash: a dialog with Yes first and No last, the cursor on Yes', async () => {
