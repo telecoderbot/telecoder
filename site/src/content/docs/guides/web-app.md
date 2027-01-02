@@ -307,8 +307,9 @@ Press Ctrl+/ for every command and its keys. These are the ones to start with:
 | Tab, → | Take the suggested prompt, while the box is empty |
 | Ctrl+K | Search |
 | Ctrl+Shift+P or F1 | Command palette |
-| PgUp, PgDn, Ctrl+Home, Ctrl+End | Scroll the thread. ↑, ↓, Home and End do too while the box is empty |
+| PgUp, PgDn | Scroll the thread. ↑ and ↓ do too while the box is empty |
 | Alt+N, Alt+P | Next and previous prompt of yours in the thread |
+| Alt+Shift+N, Alt+Shift+P | The end and the start of the thread. Also Alt+End and Alt+Home, and End and Home while the box is empty |
 | Alt+T | Show or hide what the tool calls were |
 | Ctrl+Alt+N | New thread in this project. Also Ctrl+N in the app's own window |
 | Esc | Close the new thread. What you typed stays in the list as a draft |

@@ -816,6 +816,19 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     expect(JSON.parse(await topItem())[0]).toMatch(/^Question 0:/);
     expect(await shown()).toEqual(['to-next', 'to-end']);
     expect(await page.evaluate('document.getElementById("to-previous").title')).toBe('Previous prompt of yours (Alt P)');
+    expect(await page.evaluate('document.getElementById("to-start").title')).toBe('Go to the start of the thread (Alt Shift P)');
+    // The keys for it work while you are typing something too.
+    await page.type('half a message');
+    for (const [start, end, mods] of [['P', 'N', ['alt', 'shift']], ['Home', 'End', ['alt']]] as const) {
+      await page.press(end, [...mods]);
+      await settle(200);
+      expect(await page.evaluate(TO_END)).toBeLessThan(2);
+      await page.press(start, [...mods]);
+      await settle(200);
+      expect(JSON.parse(await topItem())[0]).toMatch(/^Question 0:/);
+    }
+    expect(await page.evaluate('document.getElementById("message").value')).toBe('half a message');
+    await page.evaluate('(() => { const box = document.getElementById("message"); box.select(); document.execCommand("delete"); })()');
     // A tap leaves the keyboard of a phone down, a click gets you back to typing.
     const focused = (pointerType: string) => page.evaluate(`(() => {
       document.activeElement.blur();
