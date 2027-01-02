@@ -865,6 +865,43 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     expect(await title()).toBe(open);
   });
 
+  it('goes on to the next thread when you delete the open one, from where it was in the list', async () => {
+    const openThread = async (name: string) => {
+      await page.press('k', ['ctrl']);
+      await page.type(name);
+      await page.press('Enter');
+      expect(await title()).toBe(name);
+    };
+    const top = (name: string) => page.until(`document.querySelector('.row .name').textContent === '${name}'`);
+    const write = (id: number, change: object) => fixture.write([...threads.map((thread) => (thread.id === id ? { ...thread, ...change } : thread)), lost]);
+    await openThread('Thread 12');
+    await page.type('/threaddelete');
+    await page.press('Enter');
+    // The question whether you're sure puts it on top.
+    write(12, { minutesAgo: 0 });
+    await top('Thread 12');
+    expect(await title()).toBe('Thread 12');
+    write(12, { minutesAgo: 0, deleted: true });
+    await page.until('document.getElementById("title").textContent !== "Thread 12"');
+    expect(await title()).toBe('Thread 13');
+    expect(await page.evaluate('[...document.querySelectorAll(".row .name")].some((name) => name.textContent === "Thread 12")')).toBe(false);
+
+    // The last one has none below it.
+    await openThread('Thread 15');
+    await page.type('/threaddelete -y');
+    await page.press('Enter');
+    write(15, { deleted: true });
+    await page.until('document.getElementById("title").textContent !== "Thread 15"');
+    expect(await title()).toBe('Thread 14');
+
+    // One that is deleted somewhere else stays open: you may be reading it.
+    write(14, { deleted: true });
+    await page.until('document.getElementById("where").textContent.includes("deleted")');
+    expect(await title()).toBe('Thread 14');
+    fixture.write([...threads, lost]);
+    await page.until('!document.getElementById("where").textContent.includes("deleted")');
+  }, 20_000);
+
   it('runs a command from the palette, and closes it with Escape', async () => {
     await page.press('P', ['ctrl', 'shift']);
     await page.type('list 3');

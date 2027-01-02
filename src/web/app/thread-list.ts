@@ -124,6 +124,13 @@ export class ThreadList {
     return this.shown[at === -1 ? (by === 1 ? 0 : count - 1) : (at + by + count) % count]?.key;
   }
 
+  /** Where to go when the open thread goes, the best first: the ones below it, then the ones above it from there up. */
+  nearby(): string[] {
+    const keys = this.shown.map((thread) => thread.key);
+    const at = keys.indexOf(this.openKey ?? '');
+    return at === -1 ? keys : [...keys.slice(at + 1), ...keys.slice(0, at).reverse()];
+  }
+
   moveCursor(by: 1 | -1): void {
     if (this.shown.length === 0) return;
     this.cursor = (this.cursor + by + this.shown.length) % this.shown.length;

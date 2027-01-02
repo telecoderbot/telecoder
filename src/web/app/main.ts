@@ -43,6 +43,8 @@ let previousKey: string | undefined;
 let projects: Project[] = [];
 /** The thread last open in each project that isn't a new one. */
 const startedThreads = new Map<string, string>();
+/** The thread you sent /threaddelete in, and where to go once it's gone. Asking whether you're sure puts it on top of the list, so this is from before. */
+let deleting: { key: string; nearby: string[] } | undefined;
 const lastThreads = readSetting<Record<string, string>>(LAST_THREADS, {});
 
 function readSetting<T>(name: string, otherwise: T): T {
@@ -82,6 +84,7 @@ const store = new Store({
   threads: () => {
     list.render();
     renderAround();
+    leaveDeleted();
     if (!list.openKey) openFirst();
   },
   items: (key) => {
@@ -137,8 +140,10 @@ const view = new ThreadView(byId('pane'), {
   press: (key, message, data) => store.tap(key, message, data),
 }, { start: byId('to-start'), previous: byId('to-previous'), next: byId('to-next'), end: byId('to-end') });
 const composer = new Composer(box, byId<HTMLButtonElement>('send'), useSuggestion, drafts, (key, text) => {
-  if (projectOfNew(key) === undefined) store.send(key, text);
-  else {
+  if (projectOfNew(key) === undefined) {
+    deleting = /^\/threaddelete\b/i.test(text.trim()) ? { key, nearby: list.nearby() } : undefined;
+    store.send(key, text);
+  } else {
     const like = threadLike(store.threads.values(), key);
     if (like) store.start(key, like.key, text);
     else composer.giveBack(text);
@@ -317,6 +322,16 @@ function leaveNew(): void {
   const before = store.threads.get(startedThreads.get(path) ?? '');
   const next = before && !before.deleted ? before : list.shown.find((thread) => store.threads.has(thread.key));
   if (next) open(next.key);
+}
+
+/** Go on to the next thread once the open one is deleted, if you did that here. */
+function leaveDeleted(): void {
+  if (!deleting || (store.threads.has(deleting.key) && !store.threads.get(deleting.key)!.deleted)) return;
+  const { key, nearby } = deleting;
+  deleting = undefined;
+  if (list.openKey !== key) return;
+  const next = nearby.find((other) => isThere(other) && !store.threads.get(other)?.deleted);
+  if (next) open(next);
 }
 
 /** Drop a new thread, with what you typed in it. */

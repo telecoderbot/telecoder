@@ -232,7 +232,12 @@ deleted in the app as well.
 
 Two things don't work in a thread that isn't in Telegram: Claude can't send you a poll, so it asks an ordinary question
 instead, and of a file it sends you see the name. Claude tells you where on the server the file is.
-To delete such a thread, send `/threaddelete` in it.
+
+## Deleting a thread
+
+Send [`/threaddelete`](../reference/commands.md) in it, also in one that isn't in Telegram. The app then goes on to the
+next thread in the list, the one that was below it when you sent the command, or the one above if it was the last.
+A thread you delete in Telegram while it's open in the app stays open, so you can read on.
 
 ## What TeleCoder says
 
