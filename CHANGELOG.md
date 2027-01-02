@@ -70,6 +70,7 @@ reasoning — the commit bodies are the long form, this is the index.
   A thread you start in the app stays out of Telegram until you choose **Open in Telegram**,
   and is in both from then on. After a rebuild it
   starts again by itself.
+  The threads you deleted are in a section under the others, and **Restore** brings one back with its conversation.
   It's made to be fast and for the keyboard, with shortcuts you can change. It only runs when you start it, on a socket only your
   user can open, which you reach over SSH. The link it prints holds a key, so nothing
   else on your computer reads along through the tunnel. With `WEB_URL` it can have an

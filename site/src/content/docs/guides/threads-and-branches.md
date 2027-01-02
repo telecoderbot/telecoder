@@ -190,7 +190,8 @@ into a copy and never touch files.
 
 `/threaddelete`, sent inside a thread, deletes it with all its messages and ends its
 session, stopping a turn that's still running. The conversation stays on disk, so
-`/resume` in any chat can still pick it up. `/threaddelete -y` skips the confirmation.
+`/resume` in any chat can still pick it up, and the [web app](web-app.md#restoring-a-deleted-thread) can restore
+the thread. `/threaddelete -y` skips the confirmation.
 
 ### Reopening a deleted branch
 

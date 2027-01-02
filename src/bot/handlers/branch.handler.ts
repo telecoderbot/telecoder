@@ -91,6 +91,7 @@ import {
   recordBranchLink,
   type BranchLink,
 } from '../branch-links.js';
+import { isThreadForgotten } from '../deleted-threads.js';
 
 
 /** In front of a branched thread's name, so it reads apart from the one it came from. */
@@ -795,6 +796,10 @@ async function onReopen(ctx: Context, linkId: string | undefined): Promise<void>
   }
   if (!link.gone) {
     await ctx.answerCallbackQuery({ text: 'That branch is open already.' });
+    return;
+  }
+  if (!isThreadForgotten(link.threadKey)) {
+    await ctx.answerCallbackQuery({ text: 'That branch was restored in the web app. It goes on there.', show_alert: true });
     return;
   }
   if (!canBranchToThread(ctx)) {

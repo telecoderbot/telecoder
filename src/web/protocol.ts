@@ -78,6 +78,8 @@ export interface ThreadInfo {
   onlyHere?: true;
   /** The conversation itself is still on disk. */
   deleted?: true;
+  /** When that was, if it is known. */
+  deletedAt?: number;
 }
 
 /** `said`: by the bot itself, and not by Claude. */
@@ -209,6 +211,10 @@ export interface PutOffRequest {
 }
 
 export interface TelegramRequest {
+  key: string;
+}
+
+export interface RestoreRequest {
   key: string;
 }
 

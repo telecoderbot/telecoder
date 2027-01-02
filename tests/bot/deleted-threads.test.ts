@@ -8,6 +8,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Bot, Context } from 'grammy';
 import { GrammyError } from 'grammy';
+import * as fs from 'fs';
+import * as path from 'path';
+import { BOT_ID } from '../../src/config.js';
+import { getStateDir } from '../../src/utils/json-store.js';
 
 const stopTurn = vi.fn(async () => ({ stopped: true, dropped: 0 }));
 vi.mock('../../src/bot/middleware/queued-messages.js', () => ({ stopTurn }));
@@ -21,7 +25,7 @@ vi.mock('../../src/telegram/thread-titles.js', () => ({ forgetThreadTitle, markT
 const forgetPrefs = vi.fn();
 vi.mock('../../src/providers/user-preferences.js', () => ({ userPreferences: { forgetThread: forgetPrefs } }));
 
-const { forgetThread, isThreadGoneError, watchForDeletedThreads, resetDeletedThreadsForTest, probeThread, sweepDeletedThreads, isThreadForgotten } =
+const { forgetThread, isThreadGoneError, watchForDeletedThreads, resetDeletedThreadsForTest, probeThread, sweepDeletedThreads, isThreadForgotten, unforgetThread } =
   await import('../../src/bot/deleted-threads.js');
 const { sessionHistory } = await import('../../src/claude/session-history.js');
 const { recordBranchLink, resetBranchLinksForTest } = await import('../../src/bot/branch-links.js');
@@ -70,6 +74,15 @@ describe('forgetThread', () => {
     await forgetThread(api, KEY, 'first');
     expect(await forgetThread(api, KEY, 'second')).toBe(false);
     expect(clearConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps when it was, for the web app, until the thread is restored', async () => {
+    const onDisk = () => JSON.parse(fs.readFileSync(path.join(getStateDir(), `deleted-threads-${BOT_ID}.json`), 'utf8'));
+    await forgetThread(api, KEY, 'test');
+    expect(onDisk()).toEqual({ threads: [KEY], at: { [KEY]: expect.any(Number) } });
+    unforgetThread(KEY);
+    expect(onDisk()).toEqual({ threads: [], at: {} });
+    expect(isThreadForgotten(KEY)).toBe(false);
   });
 
   it('never touches a chat itself, only its threads', async () => {

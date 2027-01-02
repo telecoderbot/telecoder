@@ -44,7 +44,7 @@ import type {
   BotsMessage, CommandsAnswer, DevicesAnswer, HandledMessage, HelloMessage, IconsMessage, ItemsMessage, LoginHeader, NewLoginAnswer, SendAnswer, StartAnswer, TapAnswer,
   TelegramAnswer, ThreadInfo, ThreadsMessage,
 } from './protocol.js';
-import { BotAwayError, commandsOfBot, MessageRefusedError, putInTelegram, sendToBot, startInBot, tapInBot, tellPutOff } from './send.js';
+import { BotAwayError, commandsOfBot, MessageRefusedError, putInTelegram, restoreInBot, sendToBot, startInBot, tapInBot, tellPutOff } from './send.js';
 import { PutOff } from './put-off.js';
 import { readShortcuts } from './shortcuts-file.js';
 import { tokenCheck } from './token.js';
@@ -596,6 +596,12 @@ export function createWebServer(options: WebServerOptions): WebServer {
       const link = await withBot(asked.data.key, putInTelegram);
       update();
       json(response, { link } satisfies TelegramAnswer);
+    } else if (request.method === 'POST' && url.pathname === '/api/restore') {
+      const asked = threadSchema.safeParse(await readBody(request));
+      if (!asked.success) throw new HttpError(400, 'Not a thread');
+      await withBot(asked.data.key, restoreInBot);
+      update();
+      json(response, {});
     } else if (request.method === 'POST' && url.pathname === '/api/put-off') {
       const asked = putOffSchema.safeParse(await readBody(request));
       if (!asked.success) throw new HttpError(400, 'Not a thread');

@@ -1,7 +1,9 @@
 /** Threads that start in the web app: Telegram hears nothing of them until they are put there, and then they are like any other. */
 
+import * as fs from 'fs';
+import * as path from 'path';
 import { describe, expect, it, vi } from 'vitest';
-import { CHAT, WAIT, answer, askForSecret, callsTo, fx, later, now, pause, promptsAre, restart, send, updateFor, useWholeBot } from '../helpers/whole-bot.js';
+import { CHAT, HOME, WAIT, answer, askForSecret, callsTo, fx, later, now, pause, promptsAre, restart, send, updateFor, useWholeBot } from '../helpers/whole-bot.js';
 
 useWholeBot();
 
@@ -228,5 +230,98 @@ describe('putting a thread in Telegram', () => {
     const { putInTelegram, isOnlyInApp } = await modules();
     await expect(putInTelegram(now.bot, key)).rejects.toThrow('Threads are off for this bot');
     expect(isOnlyInApp(CHAT, Number(key.split(':')[1]))).toBe(true);
+    // Or it gets there in the next test.
+    await vi.waitFor(() => expect(fx.prompts).toContain('from the app'), WAIT);
+  });
+});
+
+describe('restoring a deleted thread', () => {
+  const CONVERSATION = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const more = async () => ({
+    ...await modules(),
+    ...await import('../../src/bot/deleted-threads.js'),
+    ...await import('../../src/claude/session-manager.js'),
+    ...await import('../../src/claude/session-history.js'),
+    ...await import('../../src/claude/session-jsonl.js'),
+  });
+
+  /** A thread with a conversation in Claude Code's log, in Telegram unless it has an id of ours. */
+  async function threadWith(key: string, project = HOME) {
+    const { sessionManager, sessionJsonlPath } = await more();
+    sessionManager.createSession(key, project);
+    sessionManager.setClaudeSessionId(key, CONVERSATION);
+    const log = sessionJsonlPath(project, CONVERSATION);
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    fs.writeFileSync(log, '{}\n');
+    return log;
+  }
+
+  it('goes on in the app with the same conversation, and can go to Telegram again', async () => {
+    await chatExists();
+    const key = `${CHAT}:55`;
+    await threadWith(key);
+    const { forgetThread, restoreThread } = await more();
+    await forgetThread(now.bot.api, key, 'test');
+    await expect(type(key, 'too soon')).rejects.toThrow('deleted');
+    await restoreThread(key);
+    // A second press changes nothing.
+    await restoreThread(key);
+
+    // The next bot knows of it too.
+    await restart();
+    const { sessionManager, sessionHistory, isThreadForgotten, isOnlyInApp, putInTelegram, sweepDeletedThreads } = await more();
+    expect(isThreadForgotten(key)).toBe(false);
+    expect(isOnlyInApp(CHAT, 55)).toBe(true);
+    const { handled } = await type(key, 'hello again');
+    await vi.waitFor(() => expect(fx.prompts).toContain('hello again'), WAIT);
+    expect(sessionManager.getSession(key)).toMatchObject({ claudeSessionId: CONVERSATION, workingDirectory: HOME });
+    await answer('hello again');
+    await handled;
+    await pause(200);
+    expect(sentCalls()).toBe(0);
+    // Telegram would say that it is gone.
+    expect(await sweepDeletedThreads(now.bot.api, 0)).toEqual([]);
+
+    telegramMakes(81);
+    expect(await putInTelegram(now.bot, key)).toBe('https://t.me/probe_bot/81');
+    expect(JSON.stringify(inThread(`${CHAT}:81`))).toContain('was restored in the web app');
+    void now.bot.handleUpdate(from(81, 'from telegram') as never);
+    await vi.waitFor(() => expect(fx.prompts).toContain('from telegram'), WAIT);
+    expect(sessionHistory.getLastSession(`${CHAT}:81`)).toBeUndefined();
+    await answer('from telegram');
+    await vi.waitFor(() => expect(JSON.stringify(fx.calls)).toContain('answer to from telegram'), WAIT);
+    expect(inThread(key)).toEqual([]);
+
+    // Deleted there once more, and restored once more.
+    const again = await more();
+    await again.forgetThread(now.bot.api, key, 'test');
+    expect(again.isThreadForgotten(key)).toBe(true);
+    await again.restoreThread(key);
+    expect(again.isOnlyInApp(CHAT, 55)).toBe(true);
+  });
+
+  it('says why when it can\'t, and leaves the thread deleted', async () => {
+    const { forgetThread, isThreadForgotten, restoreThread, sessionManager } = await more();
+    const key = `${CHAT}:56`;
+    const project = path.join(HOME, 'shop');
+    fs.mkdirSync(project);
+    const log = await threadWith(key, project);
+    await forgetThread(now.bot.api, key, 'test');
+
+    const other = `${CHAT}:57`;
+    sessionManager.createSession(other, project);
+    sessionManager.setClaudeSessionId(other, CONVERSATION);
+    await expect(restoreThread(key)).rejects.toThrow('goes on in another thread');
+    sessionManager.startNewConversation(other);
+
+    fs.rmdirSync(project);
+    await expect(restoreThread(key)).rejects.toThrow(`Its folder is gone: ${project}`);
+    fs.mkdirSync(project);
+    fs.renameSync(log, `${log}.away`);
+    await expect(restoreThread(key)).rejects.toThrow('no longer on the server');
+    fs.renameSync(`${log}.away`, log);
+    expect(isThreadForgotten(key)).toBe(true);
+    await restoreThread(key);
+    expect(isThreadForgotten(key)).toBe(false);
   });
 });

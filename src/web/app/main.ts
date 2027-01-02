@@ -131,7 +131,7 @@ const store = new Store({
 const drafts = new Drafts();
 const list = new ThreadList(byId('list'), {
   threads: () => store.threads.values(), newThreads, hasDraft: (key) => drafts.has(key),
-}, open, discard);
+}, open, discard, (key) => void restoreThread(key));
 const view = new ThreadView(byId('pane'), {
   conversation: (key) => store.conversation(key),
   older: (key, limit) => store.older(key, limit),
@@ -299,6 +299,7 @@ function renderAround(): void {
   const putOff = byId('put-off');
   putOff.hidden = thread?.state !== 'waiting' && thread?.state !== 'asks';
   setText(putOff, thread?.putOff ? 'Bring back' : 'Not now');
+  byId('restore').hidden = !thread?.deleted;
   telegram.hidden = !thread?.link && !(thread?.onlyHere && !thread.deleted);
   if (thread?.link) telegram.href = thread.link;
   // It is put there first.
@@ -353,6 +354,7 @@ function discard(key: string): void {
 }
 
 let placing = false;
+let restoring = false;
 
 /** Put the open thread in Telegram, and go there. */
 async function putInTelegram(): Promise<void> {
@@ -370,6 +372,27 @@ async function putInTelegram(): Promise<void> {
   } finally {
     placing = false;
     telegram.classList.remove('busy');
+  }
+}
+
+/** Bring a deleted thread back, and go to it. */
+async function restoreThread(key: string): Promise<void> {
+  if (restoring || !store.threads.get(key)?.deleted) return;
+  restoring = true;
+  const from = list.openKey;
+  const button = byId('restore');
+  notice('problem', undefined);
+  button.classList.add('busy');
+  try {
+    await store.restoreThread(key);
+    // Unless you went on to something else meanwhile.
+    if (list.openKey === from) open(key);
+  } catch (err) {
+    notice('problem', `Not restored: ${err instanceof Error && err.message ? err.message : 'no connection'}`);
+    setTimeout(() => notice('problem', undefined), PROBLEM_MS);
+  } finally {
+    restoring = false;
+    button.classList.remove('busy');
   }
 }
 
@@ -466,7 +489,9 @@ on('toggle_deleted', () => {
   list.showDeleted = !list.showDeleted;
   list.render();
   renderAround();
+  if (list.showDeleted) list.showSection();
 });
+on('restore_thread', () => { if (list.openKey) void restoreThread(list.openKey); });
 on('toggle_sidebar', () => {
   const hidden = document.body.classList.toggle('no-sidebar');
   localStorage.setItem(SIDEBAR, hidden ? 'hidden' : '');

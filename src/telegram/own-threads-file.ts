@@ -24,7 +24,7 @@ export const ownThreadsFileName = (botId: string | number) => `own-threads-${bot
 /** Telegram numbers threads and messages by chat, from one up. It doesn't get here. */
 const OWN_THREADS_FROM = 3_000_000_000;
 
-/** Whether this is the id of a thread that didn't start in Telegram. It keeps that id when it goes there. */
+/** Whether this is the id of a thread that didn't start in Telegram. It keeps that id when it goes there. One that was restored has Telegram's old id, so the file knows that one. */
 export const isOwnThread = (threadId: number | undefined): threadId is number => threadId !== undefined && threadId >= OWN_THREADS_FROM;
 
 export const firstOwnThread = () => OWN_THREADS_FROM + (Math.floor(Date.now() / 1000) % 1_000_000_000);

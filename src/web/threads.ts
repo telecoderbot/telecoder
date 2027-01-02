@@ -43,7 +43,7 @@ const titlesSchema = z.object({
     status: z.string().optional(),
   })),
 });
-const deletedSchema = z.object({ threads: z.array(z.string()) });
+const deletedSchema = z.object({ threads: z.array(z.string()), at: z.record(z.string(), z.number()).optional() });
 type Title = z.infer<typeof titlesSchema>['threads'][string];
 
 /** A thread as its files have it: without what it is doing now. */
@@ -233,11 +233,14 @@ function botsOfProjects(botHomes: Map<string, string>): Map<string, string> {
 }
 
 function threadsOf(botId: string, files: BotFiles): StoredThread[] {
-  const deleted = new Set(files.deleted.get()?.threads ?? []);
+  const { threads: gone = [], at: goneAt = {} } = files.deleted.get() ?? {};
+  const deleted = new Set(gone);
   const titles = files.titles.get()?.threads ?? {};
   const lastMessages = files.activity.get()?.threads ?? {};
   const threads: StoredThread[] = [];
-  for (const [sessionKey, history] of Object.entries(files.sessions.get()?.sessions ?? {})) {
+  const sessions = Object.entries(files.sessions.get()?.sessions ?? {});
+  const goOn = new Set(sessions.flatMap(([key, history]) => (deleted.has(key) ? [] : history[0]?.claudeSessionId ?? [])));
+  for (const [sessionKey, history] of sessions) {
     const entry = history[0];
     if (!entry) continue;
     // The one the chat is in, or the last that got anywhere: a new one has no log until its first message.
@@ -245,8 +248,11 @@ function threadsOf(botId: string, files: BotFiles): StoredThread[] {
     const file = started && sessionJsonlPath(started.projectPath, started.claudeSessionId!);
     // Claude Code clears out old logs. Without one, a deleted thread has nothing left to show.
     if (deleted.has(sessionKey) && !(file && fs.existsSync(file))) continue;
+    // Resumed or reopened in another thread, so it is there.
+    if (deleted.has(sessionKey) && goOn.has(started!.claudeSessionId!)) continue;
     const { chatId, threadId: ours } = parseSessionKey(sessionKey);
-    const threadId = isOwnThread(ours) ? files.own.get()?.threads[sessionKey]?.telegram : ours;
+    const own = files.own.get()?.threads[sessionKey];
+    const threadId = own || isOwnThread(ours) ? own?.telegram : ours;
     threads.push({
       chatId,
       lastTurn: entry.lastActivity,
@@ -265,6 +271,7 @@ function threadsOf(botId: string, files: BotFiles): StoredThread[] {
         prompt: preview(entry.lastMessagePreview),
         reply: preview(entry.lastAssistantPreview),
         ...(deleted.has(sessionKey) ? { deleted: true as const } : {}),
+        ...(deleted.has(sessionKey) && goneAt[sessionKey] ? { deletedAt: goneAt[sessionKey] } : {}),
         ...(threadId === ours || threadId !== undefined ? {} : { onlyHere: true as const }),
       },
     });

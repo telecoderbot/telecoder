@@ -24,7 +24,8 @@
  * conversation up, and so does the chat history entry /resume takes its
  * titles from. A message that linked to the thread as a branch offers to
  * reopen it instead (branch-links.ts). Which threads were let go is kept on
- * disk, so /threadcleanup doesn't offer a deleted thread again after a restart.
+ * disk, so /threadcleanup doesn't offer a deleted thread again after a restart,
+ * and the web app can list them and restore one (web-threads.ts).
  */
 
 import { notInFeed } from '../telegram/chat-feed.js';
@@ -45,24 +46,47 @@ import { stopTurn } from './middleware/queued-messages.js';
 import { forgetKeptThread } from './kept-threads.js';
 import { linkedBranchThreads, onBranchThreadGone } from './branch-links.js';
 
-const fileSchema = z.object({ threads: z.array(z.string()) });
+const fileSchema = z.object({
+  threads: z.array(z.string()),
+  /** When each was let go, for those since this is kept. */
+  at: z.record(z.string(), z.number()).optional(),
+});
 
 function stateFile(): string {
   return path.join(getStateDir(), `deleted-threads-${BOT_ID}.json`);
 }
 
-/** Thread ids aren't reused, so a thread let go stays let go. Loaded on first use. */
-let forgottenSet: Set<string> | undefined;
+/**
+ * The threads let go, with when, as far as that is known. Thread ids aren't
+ * reused, so only the web app's Restore takes one off. Loaded on first use.
+ */
+let forgottenThreads: Map<string, number | undefined> | undefined;
 
-function forgotten(): Set<string> {
-  forgottenSet ??= new Set(readJsonFile(stateFile(), fileSchema, 'DeletedThreads')?.threads ?? []);
-  return forgottenSet;
+function forgotten(): Map<string, number | undefined> {
+  if (!forgottenThreads) {
+    const { threads = [], at = {} } = readJsonFile(stateFile(), fileSchema, 'DeletedThreads') ?? {};
+    forgottenThreads = new Map(threads.map((key) => [key, at[key]]));
+  }
+  return forgottenThreads;
+}
+
+function save(): void {
+  const all = [...forgotten()];
+  ensureStateDir(getStateDir(), 'DeletedThreads');
+  writeJsonFile(stateFile(), {
+    threads: all.map(([key]) => key),
+    at: Object.fromEntries(all.filter(([, at]) => at !== undefined)),
+  }, 'DeletedThreads');
 }
 
 function remember(sessionKey: string): void {
-  forgotten().add(sessionKey);
-  ensureStateDir(getStateDir(), 'DeletedThreads');
-  writeJsonFile(stateFile(), { threads: [...forgotten()] }, 'DeletedThreads');
+  forgotten().set(sessionKey, Date.now());
+  save();
+}
+
+/** This thread is there again: it was restored (web-threads.ts). */
+export function unforgetThread(sessionKey: string): void {
+  if (forgotten().delete(sessionKey)) save();
 }
 
 /** Whether this thread was deleted, by /threaddelete, /threadcleanup or by hand as far as the bot noticed. */
@@ -233,7 +257,6 @@ export function startDeletedThreadSweep(bot: Bot): void {
 export function resetDeletedThreadsForTest(): void {
   sweepCursor = 0;
   sweepOff = false;
-  forgottenSet = new Set();
-  ensureStateDir(getStateDir(), 'DeletedThreads');
-  writeJsonFile(stateFile(), { threads: [] }, 'DeletedThreads');
+  forgottenThreads = new Map();
+  save();
 }

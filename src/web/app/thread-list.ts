@@ -15,6 +15,7 @@ interface Row {
   draft: HTMLElement;
   about: HTMLElement;
   when: HTMLElement;
+  deleted: boolean;
 }
 
 interface Source {
@@ -40,6 +41,16 @@ function discardButton(): HTMLElement {
   return button;
 }
 
+function restoreButton(): HTMLElement {
+  const button = el('button', 'restore', 'Restore') as HTMLButtonElement;
+  button.type = 'button';
+  button.tabIndex = -1;
+  return button;
+}
+
+/** The ones deleted last on top. */
+const goneSince = (thread: ThreadInfo) => thread.deletedAt ?? thread.lastActivity;
+
 export class ThreadList {
   shown: ThreadInfo[] = [];
   query = '';
@@ -50,20 +61,26 @@ export class ThreadList {
   /** Where the arrow keys are while searching. */
   cursor = 0;
   private readonly rows = new Map<string, Row>();
+  /** Above the deleted threads, which are at the end. */
+  private readonly section = el('button', 'section', 'Deleted', el('span', 'count')) as HTMLButtonElement;
 
-  constructor(private readonly host: HTMLElement, private readonly source: Source, open: (key: string) => void, discard: (key: string) => void) {
+  constructor(private readonly host: HTMLElement, private readonly source: Source, open: (key: string) => void, discard: (key: string) => void, restore: (key: string) => void) {
+    this.section.type = 'button';
+    this.section.tabIndex = -1;
+    this.section.dataset.action = 'toggle_deleted';
     const keyAt = (event: Event) => (event.target as Element).closest<HTMLElement>('.row')?.dataset.key;
-    const onDiscard = (event: Event) => (event.target as Element).closest('.discard') !== null;
+    const on = (event: Event, button: string) => (event.target as Element).closest(button) !== null;
     // On the way down: a click that waits for the button to come up feels slower.
     host.addEventListener('mousedown', (event) => {
       const key = keyAt(event);
       if (event.button !== 0 || !key) return;
       event.preventDefault();
-      if (!onDiscard(event)) open(key);
+      if (!on(event, '.discard, .restore')) open(key);
     });
     host.addEventListener('click', (event) => {
       const key = keyAt(event);
-      if (key && onDiscard(event)) discard(key);
+      if (key && on(event, '.discard')) discard(key);
+      if (key && on(event, '.restore')) restore(key);
     });
   }
 
@@ -79,25 +96,35 @@ export class ThreadList {
     const candidates = searching ? [...this.source.threads(), ...fresh] : this.listed().filter((thread) => !this.project || thread.projectPath === this.project);
     const names = searching ? namesOfProjects(this.source.threads()) : undefined;
     const withBot = !searching && new Set(candidates.map((thread) => thread.botId)).size > 1;
-    const found = searching ? searchThreads(candidates, this.query) : placeNew(orderThreads(candidates), fresh);
-    this.shown = found.slice(0, MAX_ROWS);
+    const found = searching ? searchThreads(candidates, this.query) : placeNew(orderThreads(candidates.filter((thread) => !thread.deleted)), fresh);
+    const gone = searching ? [] : candidates.filter((thread) => thread.deleted).sort((a, b) => goneSince(b) - goneSince(a));
+    const rowsAbove = Math.min(found.length, MAX_ROWS);
+    this.shown = [...found.slice(0, MAX_ROWS), ...gone.slice(0, MAX_ROWS)];
     this.cursor = Math.max(0, Math.min(this.cursor, this.shown.length - 1));
 
-    const elements: Node[] = this.shown.map((thread, i) => this.row(thread, searching && i === this.cursor, names?.get(thread.projectPath) ?? (withBot ? thread.bot : '')));
-    if (found.length > MAX_ROWS) elements.push(el('p', 'empty', `${found.length - MAX_ROWS} more. Add a word to narrow it down.`));
-    if (found.length === 0) elements.push(el('p', 'empty', searching ? 'No thread has all of these words.' : 'No threads yet.'));
+    const elements: Node[] = this.shown.map((thread, i) => this.row(thread, searching, searching && i === this.cursor, names?.get(thread.projectPath) ?? (withBot ? thread.bot : '')));
+    const allGone = searching ? 0 : [...this.source.threads()].filter((thread) => thread.deleted && (!this.project || thread.projectPath === this.project)).length;
+    if (allGone > 0) {
+      setText(this.section.querySelector('.count')!, String(allGone));
+      this.section.setAttribute('aria-expanded', String(this.showDeleted));
+      elements.splice(rowsAbove, 0, this.section);
+    }
+    if (gone.length > MAX_ROWS) elements.push(el('p', 'empty', `${gone.length - MAX_ROWS} more. Search to find one.`));
+    if (found.length > MAX_ROWS) elements.splice(rowsAbove, 0, el('p', 'empty', `${found.length - MAX_ROWS} more. Add a word to narrow it down.`));
+    if (found.length === 0) elements.unshift(el('p', 'empty', searching ? 'No thread has all of these words.' : allGone > 0 ? 'No threads left.' : 'No threads yet.'));
     const same = elements.length === this.host.childNodes.length && elements.every((element, i) => element === this.host.childNodes[i]);
     if (!same) this.host.replaceChildren(...elements);
     const keys = new Set(this.shown.map((thread) => thread.key));
     for (const key of this.rows.keys()) if (!keys.has(key)) this.rows.delete(key);
   }
 
-  private row(thread: ThreadInfo, atCursor: boolean, where: string): HTMLElement {
+  private row(thread: ThreadInfo, searching: boolean, atCursor: boolean, where: string): HTMLElement {
     let row = this.rows.get(thread.key);
-    if (!row) {
+    if (!row || row.deleted !== (thread.deleted ?? false)) {
       const [name, draft, about, when] = [el('span', 'name'), el('span', 'draft'), el('span'), el('span', 'when')];
-      row = { name, draft, about, when, element: el('div', 'row', el('i', 'state'), name, when, el('span', 'about', draft, about)) };
+      row = { name, draft, about, when, deleted: thread.deleted ?? false, element: el('div', 'row', el('i', 'state'), name, when, el('span', 'about', draft, about)) };
       if (isNewThread(thread)) when.replaceWith(discardButton());
+      if (thread.deleted) when.after(restoreButton());
       row.element.dataset.key = thread.key;
       row.element.setAttribute('role', 'option');
       this.rows.set(thread.key, row);
@@ -106,15 +133,20 @@ export class ThreadList {
     const fresh = isNewThread(thread) ? thread : undefined;
     // In the open one you see it in the box. A new one has nothing else to say, until you sent it.
     const draft = this.source.hasDraft(thread.key) && (!open || (fresh !== undefined && !fresh.progress));
-    const about = [fresh?.progress ?? (thread.deleted ? 'Deleted' : describeState(thread)), where].filter(Boolean).join(' · ');
+    const about = [fresh?.progress ?? (thread.deleted ? searching && 'Deleted' : describeState(thread)), where].filter(Boolean).join(' · ');
     setText(row.name, thread.name);
     setText(row.draft, draft ? 'Draft' : '');
     setText(row.about, draft && about ? ` · ${about}` : about);
-    setText(row.when, ago(isStopped(thread) ? thread.since ?? thread.lastActivity : thread.lastActivity));
+    setText(row.when, ago(thread.deleted ? goneSince(thread) : isStopped(thread) ? thread.since ?? thread.lastActivity : thread.lastActivity));
     const className = ['row', fresh && 'new', fresh?.onItsWay && 'on-its-way', thread.putOff ? 'put-off' : thread.state === 'open' ? 'open-ends' : thread.state, thread.meanwhile && 'meanwhile', open && 'open', atCursor && 'cursor', thread.deleted && 'deleted'].filter(Boolean).join(' ');
     if (row.element.className !== className) row.element.className = className;
     row.element.setAttribute('aria-selected', String(open));
     return row.element;
+  }
+
+  /** Put the deleted threads in view, as they start below what you see. */
+  showSection(): void {
+    this.host.scrollTop += this.section.nextElementSibling ? this.section.nextElementSibling.getBoundingClientRect().top - this.section.offsetHeight - this.host.getBoundingClientRect().top : 0;
   }
 
   /** The thread `by` places from the open one, around the ends. */

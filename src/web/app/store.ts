@@ -8,7 +8,7 @@
 
 import type {
   BotsMessage, CommandsAnswer, CommandsRequest, DevicesAnswer, HandledMessage, HelloMessage, IconsMessage, ItemsMessage, LoginHeader, OlderRequest, OpenRequest, PutOffRequest, SendAnswer, SendRequest, ShortcutsMessage, StartAnswer, TapAnswer,
-  TapRequest, TelegramAnswer, TelegramRequest, ThreadInfo, ThreadsMessage,
+  RestoreRequest, TapRequest, TelegramAnswer, TelegramRequest, ThreadInfo, ThreadsMessage,
 } from '../protocol.js';
 import { Pending } from './pending.js';
 import { applyItems, prependItems, type Conversation } from './conversation.js';
@@ -321,6 +321,11 @@ export class Store {
   /** Give a thread a place in Telegram. Resolves to the link to it. */
   async putInTelegram(key: string): Promise<string> {
     return (await post<TelegramAnswer>('/api/telegram', { key } satisfies TelegramRequest)).link;
+  }
+
+  /** Bring a deleted thread back. */
+  async restoreThread(key: string): Promise<void> {
+    await post('/api/restore', { key } satisfies RestoreRequest);
   }
 
   /** The slash commands that work in a thread. */

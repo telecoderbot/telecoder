@@ -59,7 +59,7 @@ import { loadsUserSetup } from './claude/pty-spawn-config.js';
 import { redactSecrets, sanitizeError } from './utils/sanitize.js';
 import { setCommandLister, setMessageTaker, setPutOffListener, setStatusSource, setTapTaker, setWebThreads, startWatchServer, stopWatchServer } from './claude/pty-watch.js';
 import { takeWebTap } from './bot/web-taps.js';
-import { putInTelegram, startWebThread } from './bot/web-threads.js';
+import { putInTelegram, restoreThread, startWebThread } from './bot/web-threads.js';
 import { judgeForWeb, threadDetails, webStatus } from './bot/web-status.js';
 
 export { requestRestart, requestSiblingRestart, requestRestartAll } from './worker-restart.js';
@@ -329,7 +329,7 @@ async function main() {
   setTapTaker((tap) => takeWebTap(bot, tap));
   setCommandLister(commandsForWeb);
   setPutOffListener(putOffChanged);
-  setWebThreads({ start: (message) => startWebThread(bot, message), putInTelegram: (key) => putInTelegram(bot, key) });
+  setWebThreads({ start: (message) => startWebThread(bot, message), putInTelegram: (key) => putInTelegram(bot, key), restore: restoreThread });
 
   // The recap in recently used chats after a restart that ended Claude Code
   try {

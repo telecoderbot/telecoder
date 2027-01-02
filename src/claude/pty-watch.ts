@@ -161,12 +161,14 @@ export interface CommandList {
 
 export type CommandLister = (key: string) => Promise<CommandList>;
 
-/** Threads that start in the web app, and what puts one in Telegram. */
+/** Threads that start in the web app, what puts one in Telegram, and what brings back a deleted one. */
 export interface WebThreads {
   /** Start one like the thread `key` is, with this message. Resolves with the key of the new one. */
   start: (message: WebMessage) => Promise<WebMessageTaken & { key: string }>;
   /** Resolves to a link to the thread. */
   putInTelegram: (key: string) => Promise<string>;
+  /** Bring a deleted thread back. Rejects with what to tell the user. */
+  restore: (key: string) => Promise<void>;
 }
 
 interface Watcher {
@@ -326,6 +328,16 @@ async function putInTelegram(socket: net.Socket, id: string, key: string): Promi
   }
 }
 
+async function restore(socket: net.Socket, id: string, key: string): Promise<void> {
+  try {
+    if (!webThreads) throw new NotNowError('The bot is starting.');
+    await webThreads.restore(key);
+    send(socket, { type: 'restored', id });
+  } catch (err) {
+    send(socket, { type: 'refused', id, message: err instanceof Error ? err.message : 'It went wrong.', later: err instanceof NotNowError });
+  }
+}
+
 async function takeTap(socket: net.Socket, id: string, tap: WebTap): Promise<void> {
   if (!tapTaker) {
     send(socket, { type: 'refused', id, message: 'The bot is starting.', later: true });
@@ -452,6 +464,8 @@ function onConnection(socket: net.Socket): void {
         void takeMessage(socket, { id: request.id, key: request.key, text: request.text }, request.op === 'send' ? messageTaker : webThreads?.start);
       } else if (request?.op === 'telegram' && typeof request.id === 'string' && typeof request.key === 'string') {
         void putInTelegram(socket, request.id, request.key);
+      } else if (request?.op === 'restore' && typeof request.id === 'string' && typeof request.key === 'string') {
+        void restore(socket, request.id, request.key);
       } else if (request?.op === 'commands' && typeof request.id === 'string' && typeof request.key === 'string') {
         void listCommands(socket, request.id, request.key);
       } else if (request?.op === 'put-off' && typeof request.key === 'string') {

@@ -59,6 +59,7 @@ export const ACTIONS = {
   previous_prompt: { title: 'Previous prompt of yours', keys: ['alt+p'] },
   toggle_tools: { title: 'Show or hide what the tool calls were', keys: ['alt+t'] },
   toggle_deleted: { title: 'Show or hide deleted threads', keys: ['alt+d'] },
+  restore_thread: { title: 'Restore this deleted thread', keys: ['alt+r'] },
   toggle_sidebar: { title: 'Show or hide the projects and threads', keys: ['ctrl+b'] },
   devices: { title: 'Devices that are signed in, and signing out', keys: ['ctrl+alt+d'] },
   open_in_telegram: { title: 'Open this thread in Telegram, and put it there if it isn\'t', keys: ['alt+o'] },

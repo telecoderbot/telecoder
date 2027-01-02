@@ -38,7 +38,7 @@ const PROJECT = path.join(home, 'project');
 fs.mkdirSync(PROJECT);
 
 const { handleSpinoffCommand, handleBranchCallback } = await import('../../src/bot/handlers/branch.handler.js');
-const { forgetThread, resetDeletedThreadsForTest } = await import('../../src/bot/deleted-threads.js');
+const { forgetThread, resetDeletedThreadsForTest, unforgetThread } = await import('../../src/bot/deleted-threads.js');
 const { resetBranchLinksForTest, recordBranchLink, REOPEN_BUTTON_TEXT } = await import('../../src/bot/branch-links.js');
 const { getStateDir } = await import('../../src/utils/json-store.js');
 const { BOT_ID } = await import('../../src/config.js');
@@ -197,6 +197,19 @@ describe('reopening a deleted branch', () => {
     const api = fakeApi(0);
     await forgetThread(api as unknown as Api, '904:6', 'test');
     expect(api.editMessageReplyMarkup).not.toHaveBeenCalled();
+  });
+
+  it('opens no second thread for a branch that was restored in the web app', async () => {
+    const chatId = 908;
+    recordBranchLink({ chatId, messageId: 81, originKey: String(chatId), threadKey: `${chatId}:21`, keep: [] });
+    const api = fakeApi(0);
+    await forgetThread(api as unknown as Api, `${chatId}:21`, 'test');
+    const button = api.editMessageReplyMarkup.mock.calls[0]![2].reply_markup.inline_keyboard[0][0];
+    unforgetThread(`${chatId}:21`);
+    const ctx = tap(chatId, button.callback_data!);
+    await handleBranchCallback(ctx as unknown as Context);
+    expect(ctx.api.createForumTopic).not.toHaveBeenCalled();
+    expect(ctx.answerCallbackQuery).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('restored') }));
   });
 
   it('forgets a link whose message can no longer be edited', async () => {

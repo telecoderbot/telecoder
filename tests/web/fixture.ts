@@ -28,6 +28,10 @@ export interface FixtureThread {
   records: object[];
   minutesAgo?: number;
   deleted?: boolean;
+  /** When, for one where that is known. */
+  deletedAt?: number;
+  /** The thread whose conversation it goes on with, instead of one of its own. */
+  conversationOf?: number;
   /** Its directory, instead of PROJECT. */
   project?: string;
 }
@@ -51,7 +55,7 @@ export function makeFixture(threads: FixtureThread[]): Fixture {
     fs.writeFileSync(path.join(dir, `sessions-${BOT}.json`), JSON.stringify({
       sessions: Object.fromEntries(all.map((thread) => [`5:${thread.id}`, [{
         conversationId: `conv-${thread.id}`,
-        claudeSessionId: session(thread.id),
+        claudeSessionId: session(thread.conversationOf ?? thread.id),
         projectPath: thread.project ?? PROJECT,
         projectName: path.basename(thread.project ?? PROJECT),
         lastMessagePreview: `prompt of ${thread.title}`,
@@ -64,6 +68,7 @@ export function makeFixture(threads: FixtureThread[]): Fixture {
     }));
     fs.writeFileSync(path.join(dir, `deleted-threads-${BOT}.json`), JSON.stringify({
       threads: all.filter((thread) => thread.deleted).map((thread) => `5:${thread.id}`),
+      at: Object.fromEntries(all.filter((thread) => thread.deletedAt).map((thread) => [`5:${thread.id}`, thread.deletedAt])),
     }));
   };
   write(threads);

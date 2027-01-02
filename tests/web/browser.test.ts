@@ -585,6 +585,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
         inTelegram(812);
         return 'https://t.me/kitchen_bot/812';
       },
+      restore: async () => {},
     });
     const box = 'document.getElementById("message")';
     const waiting = () => page.evaluate<string[]>('[...document.querySelectorAll(".scroller:not(.away) .pending .plain")].map((p) => p.textContent)');
@@ -721,7 +722,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
       .toEqual(expect.arrayContaining(['buy sugar too', 'fix the oven\nit is cold', 'from there', 'wait, also']));
 
     // One that doesn't start stays, with what you sent.
-    setWebThreads({ start: async () => { throw new Error('The oven is off.'); }, putInTelegram: async () => '' });
+    setWebThreads({ start: async () => { throw new Error('The oven is off.'); }, putInTelegram: async () => '', restore: async () => {} });
     await page.press('Enter');
     await page.until('document.querySelector(".row.new .about").textContent.includes("The oven is off.")');
     await at(named('Thread 1'), 'mousedown');
@@ -1053,6 +1054,66 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     expect(await title()).toBe('Thread 14');
     fixture.write([...threads, lost]);
     await page.until('!document.getElementById("where").textContent.includes("deleted")');
+  }, 20_000);
+
+  it('has the deleted threads of the project in a section of their own, and restores one', async () => {
+    const two = [{ ...lost, deletedAt: Date.now() - 60_000 }, { ...threads[13]!, deleted: true, deletedAt: Date.now() - 3_600_000 }];
+    const write = (...gone: object[]) => fixture.write([...threads.filter((thread) => !gone.some((one) => (one as typeof thread).id === thread.id)), ...gone as typeof threads]);
+    const names = () => page.evaluate<string[]>('[...document.querySelectorAll(".row.deleted .name")].map((name) => name.textContent)');
+    const section = '.section';
+    await page.press('k', ['ctrl']);
+    await page.type('thread 3');
+    await page.press('Enter');
+    write(...two);
+    await page.until(`document.querySelector('${section} .count')?.textContent === '2'`);
+    expect(await names()).toEqual([]);
+    // In sight, without scrolling to the end of the list.
+    const inSight = () => page.evaluate<boolean>(`(() => {
+      const [list, section] = [document.getElementById('list'), document.querySelector('${section}')].map((e) => e.getBoundingClientRect());
+      return section.top >= list.top - 1 && section.bottom <= list.bottom + 1;
+    })()`);
+    expect(await inSight()).toBe(true);
+    await page.evaluate(`document.querySelector('${section}').click()`);
+    // The one deleted last is on top.
+    expect(await names()).toEqual(['Lost and found', 'Thread 14']);
+    expect(await inSight()).toBe(true);
+    expect(await page.evaluate('document.activeElement.id')).toBe('message');
+
+    const asked: string[] = [];
+    setWebThreads({
+      start: async () => { throw new Error('no'); }, putInTelegram: async () => '',
+      restore: async (key) => {
+        asked.push(key);
+        if (asked.length === 1) throw new Error('Its folder is gone: /work/mealplan');
+        if (key === '5:90') write({ ...lost, deleted: false, minutesAgo: 0 }, two[1]!);
+        else write({ ...lost, deleted: false, minutesAgo: 0 });
+      },
+    });
+    const press = (name: string) => page.evaluate(`[...document.querySelectorAll('.row.deleted')].find((row) => row.textContent.includes('${name}')).querySelector('.restore').click()`);
+    await press('Lost');
+    await page.until('document.getElementById("problem").textContent === "Not restored: Its folder is gone: /work/mealplan"');
+    expect(await title()).toBe('Thread 3');
+    await press('Lost');
+    await page.until('document.getElementById("title").textContent === "Lost and found"');
+    await page.until(`document.querySelector('${section} .count').textContent === '1'`);
+    expect(await names()).toEqual(['Thread 14']);
+    expect(await page.evaluate('document.getElementById("restore").hidden')).toBe(true);
+    expect(await page.evaluate('document.getElementById("message").disabled')).toBe(false);
+
+    // From the thread itself, with the section closed.
+    await page.press('d', ['alt']);
+    expect(await names()).toEqual([]);
+    await page.press('k', ['ctrl']);
+    await page.type('thread 14');
+    await page.press('Enter');
+    expect(await names()).toEqual(['Thread 14']);
+    expect(await page.evaluate('document.getElementById("restore").hidden')).toBe(false);
+    await page.press('r', ['alt']);
+    await page.until(`!document.querySelector('${section}') && document.getElementById("restore").hidden`);
+    expect(asked).toEqual(['5:90', '5:90', '5:14']);
+    expect(await title()).toBe('Thread 14');
+    fixture.write([...threads, lost]);
+    await page.until(`document.querySelector('${section}')`);
   }, 20_000);
 
   it('runs a command from the palette, and closes it with Escape', async () => {

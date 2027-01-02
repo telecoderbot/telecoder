@@ -4,7 +4,7 @@ import * as http from 'http';
 import * as net from 'net';
 import * as path from 'path';
 import {
-  NotNowError, setMessageTaker, setPutOffListener, setStatusSource, setTapTaker, startWatchServer, stopWatchServer, type ThreadStatus, type WebMessage, type WebTap,
+  NotNowError, setMessageTaker, setPutOffListener, setStatusSource, setTapTaker, setWebThreads, startWatchServer, stopWatchServer, type ThreadStatus, type WebMessage, type WebTap,
 } from '../../src/claude/pty-watch.js';
 import { createWebServer, isLocalHost, TAIL_ITEMS, type WebServer } from '../../src/web/server.js';
 import type { ItemsMessage, ThreadsMessage } from '../../src/web/protocol.js';
@@ -43,6 +43,7 @@ afterEach(async () => {
   setMessageTaker(null);
   setTapTaker(null);
   setPutOffListener(null);
+  setWebThreads(null);
   fixture.remove();
 });
 
@@ -179,6 +180,48 @@ describe('the web server', () => {
     const change = await app.next('threads') as ThreadsMessage;
     expect(change.changed!.map((thread) => thread.name)).toContain('Renamed');
     expect(change.removed).toEqual([key(3)]);
+    app.close();
+  });
+
+  it('lists a deleted thread with when that was, unless its conversation goes on in another one', async () => {
+    fixture.write([threads[0]!, threads[1]!, { ...threads[2]!, deletedAt: 1234 }]);
+    const app = await listen('client-one');
+    const { all } = await app.next('threads') as ThreadsMessage;
+    expect(all!.find((thread) => thread.key === key(3))).toMatchObject({ deleted: true, deletedAt: 1234 });
+    fixture.write([threads[0]!, { ...threads[1]!, conversationOf: 3 }, { ...threads[2]!, deletedAt: 1234 }]);
+    const { removed } = await app.next('threads') as ThreadsMessage;
+    expect(removed).toEqual([key(3)]);
+    app.close();
+  });
+
+  it('has the bot restore a deleted thread, and passes on why it won\'t', async () => {
+    const restore = (body: object) => request('/api/restore', { method: 'POST', body });
+    expect((await restore({ key: key(3) })).status).toBe(503);
+    setStatusSource({ botId: BOT, read: () => ({ threads: [], unjudged: 0 }), judge: async () => true, details: () => undefined });
+    await startWatchServer('kitchen_bot', path.join(fixture.dir, 'watch'));
+    const app = await listen('client-one');
+    await app.next('threads');
+    let problem: string | undefined = 'Its folder is gone: /work/mealplan';
+    setWebThreads({
+      start: async () => { throw new Error('no'); }, putInTelegram: async () => '',
+      restore: async (its) => {
+        expect(its).toBe('5:3');
+        if (problem) throw new Error(problem);
+        // What it is then: a thread that Telegram doesn't have, under the id it had there.
+        fs.writeFileSync(path.join(fixture.dir, `own-threads-${BOT}.json`), JSON.stringify({ threads: { '5:3': {} }, messages: {} }));
+        fixture.write([threads[0]!, threads[1]!, { ...threads[2]!, deleted: false }]);
+      },
+    });
+    // Once the server has found the bot.
+    await vi.waitFor(async () => expect(await restore({ key: key(3) })).toMatchObject({ status: 409, text: problem }), { timeout: 5000 });
+    problem = undefined;
+    expect((await restore({ key: key(3) })).status).toBe(200);
+    const { changed } = await app.next('threads', (data: ThreadsMessage) => Boolean(data.changed?.some((thread) => thread.key === key(3)))) as ThreadsMessage;
+    const restored = changed!.find((thread) => thread.key === key(3))!;
+    expect(restored.onlyHere).toBe(true);
+    expect(restored.deleted).toBeUndefined();
+    expect(restored.link).toBeUndefined();
+    expect((await restore({})).status).toBe(400);
     app.close();
   });
 

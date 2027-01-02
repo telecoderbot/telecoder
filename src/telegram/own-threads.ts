@@ -1,5 +1,6 @@
 /**
- * Threads that aren't in Telegram: the ones started in the web app.
+ * Threads that aren't in Telegram: the ones started in the web app, and the ones
+ * restored there after they were deleted in Telegram.
  *
  * All of the bot goes by a chat and a thread in it, so such a thread has an id
  * like any other, one Telegram doesn't give out. This is where Telegram would
@@ -68,7 +69,9 @@ export function isLaterMessage(id: number, other: number): boolean {
 
 /** Telegram's id for a thread. Undefined for one that isn't there. */
 export function threadInTelegram(chatId: number, threadId: number): number | undefined {
-  return isOwnThread(threadId) ? state().threads[buildSessionKey(chatId, threadId)]?.telegram : threadId;
+  const own = state().threads[buildSessionKey(chatId, threadId)];
+  // One that was restored has an id Telegram gave it once, and is in here all the same.
+  return own || isOwnThread(threadId) ? own?.telegram : threadId;
 }
 
 /** Whether only the web app has this thread. */
@@ -105,6 +108,14 @@ export async function openThreadBeside(api: Api, sessionKey: string, chatId: num
 export function linkToTelegram(sessionKey: string, telegram: number): void {
   const { threads } = state();
   threads[sessionKey] = { ...threads[sessionKey], telegram };
+  save();
+}
+
+/** This thread is no longer in Telegram, and goes on without it. */
+export function keepInApp(sessionKey: string): void {
+  const { threads } = state();
+  const { telegram: _, ...own } = threads[sessionKey] ?? {};
+  threads[sessionKey] = own;
   save();
 }
 
@@ -173,10 +184,10 @@ export function standInForTelegram(bot: Bot): void {
     const { messages } = state();
     const changes: Payload = {};
 
-    if (isOwnThread(threadId)) {
+    if (threadId !== undefined) {
       const there = threadInTelegram(chatId, threadId);
       if (there === undefined) return done(answerFor(method, chatId, threadId, given));
-      changes.message_thread_id = there;
+      if (there !== threadId) changes.message_thread_id = there;
     }
     if (given.reply_parameters && isOwnMessage(given.reply_parameters.message_id)) {
       const there = messages[given.reply_parameters.message_id];
@@ -220,7 +231,7 @@ export function standInForTelegram(bot: Bot): void {
   });
 }
 
-/** Put our ids in an update from a thread that started here. */
+/** Put our ids in an update from a thread that started here, or was restored. */
 function asOurs(update: Update): void {
   const pressed = update.callback_query?.message;
   const message = update.message ?? update.edited_message ?? pressed;

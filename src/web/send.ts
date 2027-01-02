@@ -50,7 +50,7 @@ function askBot(socketPath: string, request: object, onHandled?: () => void): Pr
         if (taken) {
           if (answer.type === 'handled') onHandled?.();
           socket.destroy();
-        } else if (answer.type === 'sent' || answer.type === 'tapped' || answer.type === 'placed' || answer.type === 'noted' || answer.type === 'commands') {
+        } else if (answer.type === 'sent' || answer.type === 'tapped' || answer.type === 'placed' || answer.type === 'restored' || answer.type === 'noted' || answer.type === 'commands') {
           taken = true;
           resolve(answer);
           if (!onHandled) socket.destroy();
@@ -86,6 +86,11 @@ export async function startInBot(socketPath: string, message: WebMessage, onHand
 /** Put a thread in Telegram. Resolves with the link to it there. */
 export async function putInTelegram(socketPath: string, key: string): Promise<string> {
   return (await askBot(socketPath, { op: 'telegram', id: randomUUID(), key })).url!;
+}
+
+/** Bring a deleted thread back. */
+export async function restoreInBot(socketPath: string, key: string): Promise<void> {
+  await askBot(socketPath, { op: 'restore', id: randomUUID(), key });
 }
 
 /** Have the bot look again at what was put off in a thread. */

@@ -251,6 +251,26 @@ Send [`/threaddelete`](../reference/commands.md) in it, also in one that isn't i
 next thread in the list, the one that was below it when you sent the command, or the one above if it was the last.
 A thread you delete in Telegram while it's open in the app stays open, so you can read on.
 
+## Restoring a deleted thread
+
+Under the threads of a project is **Deleted**, with how many there are. Click it, or press Alt+D, to see them, the one
+deleted last on top. That also shows the projects that have only deleted threads left. You can open one to read it, and
+**Restore** brings it back: in the list when you point at it, or at the top of the thread when it's open (Alt+R).
+
+Claude goes on in the same conversation, with all it knew. It doesn't matter where you deleted the thread, or how long
+ago, as long as Claude Code still has the conversation. It keeps those for
+[30 days after their last use](#threads-and-their-status), unless you set that higher.
+
+Telegram can't bring back a thread, so a restored one is only in the app. **Open in Telegram** gives it a new thread there,
+without the old messages. The name you gave the thread and what you set for it alone, like its model, are gone.
+
+A thread can't be restored when:
+
+- the folder it worked in is gone. Put the folder back first
+- its conversation goes on in another thread, as after `/resume`. It isn't under **Deleted** then either
+- its conversation is open in another Claude Code, like one in your terminal
+- it was in a group
+
 ## What TeleCoder says
 
 What TeleCoder itself says in a thread stands between the messages, in a frame: the answers to its
@@ -299,7 +319,7 @@ Search looks in every project, at a thread's name, project and bot, and at the s
 last message and Claude's last reply. It doesn't look through whole conversations.
 
 It finds threads you deleted too, as long as Claude Code still has the
-conversation. Alt+D lists them all.
+conversation, and you can [restore them](#restoring-a-deleted-thread) from there.
 
 ## Keyboard shortcuts
 
@@ -327,6 +347,8 @@ Press Ctrl+/ for every command and its keys. These are the ones to start with:
 | Esc | Close the new thread. What you typed stays in the list as a draft |
 | Ctrl+Alt+D | Devices that are signed in, and signing out |
 | Alt+O | Open the thread in Telegram, and put it there if it isn't yet |
+| Alt+D | Show or hide the deleted threads |
+| Alt+R | Restore the deleted thread that's open |
 
 Change them in `~/.telecoder/web-shortcuts.json` on the server. It works like Telegram
 Desktop's `shortcuts-custom.json`, on top of the defaults, and a change works as soon as you
