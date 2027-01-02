@@ -213,6 +213,9 @@ The buttons at the bottom right of the thread take you around in it:
 - **↓** goes to the next message of yours. It's there when you've scrolled up.
 - **⤓** goes to the end. It's there when you've scrolled up, and is filled in when something new arrived.
 
+Between them is where you are: **12 / 34** is the answer to the 12th of the 34 messages you sent since the
+conversation started. In a narrow window it's there when you've scrolled up.
+
 ## Starting a thread
 
 Press Ctrl+Alt+N, or the **+** above the threads, and type. The thread starts with your first message,

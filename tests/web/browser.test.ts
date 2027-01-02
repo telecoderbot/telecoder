@@ -78,6 +78,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
   }, 30_000);
 
   const title = () => page.evaluate<string>('document.getElementById("title").textContent');
+  const position = () => page.evaluate<string>('document.getElementById("position").textContent');
   const settle = (ms = 100) => new Promise((resolve) => setTimeout(resolve, ms));
   const goTo = (project: string) => page.evaluate(`document.querySelector('.tile[data-path="${project}"]').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`);
   const topItem = () => page.evaluate<string>(`(() => {
@@ -879,10 +880,16 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
   }, 30_000);
 
   it('goes back to the very start of a long thread', async () => {
+    // It counts what it has yet to get from the server too.
+    expect(await page.evaluate('document.querySelector(".scroller:not(.away) .item").textContent.startsWith("Question 0:")')).toBe(false);
+    const [at, of] = (await position()).split(' / ').map(Number);
+    expect(of).toBeGreaterThanOrEqual(100);
+    expect(at).toBe(of);
     await page.press('Home', ['ctrl']);
     await page.until('document.querySelector(".scroller:not(.away) .item").textContent.startsWith("Question 0:")');
     await settle(200);
     expect(JSON.parse(await topItem())[0]).toMatch(/^Question 0:/);
+    expect(await position()).toBe(`1 / ${of}`);
     await page.press('n', ['alt']);
     await settle();
     expect(JSON.parse(await topItem())[0]).toMatch(/^Question 1:/);
@@ -900,12 +907,16 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     };
     // At the very start, where the test before this one left it.
     expect(await shown()).toEqual(['to-next', 'to-end']);
+    const of = await page.evaluate<number>('document.querySelectorAll(".scroller:not(.away) .content .item.prompt").length');
+    expect(await position()).toBe(`1 / ${of}`);
     await click('to-next');
     expect(JSON.parse(await topItem())[0]).toMatch(/^Question 1:/);
+    expect(await position()).toBe(`2 / ${of}`);
     expect(await shown()).toEqual(['to-start', 'to-previous', 'to-next', 'to-end']);
     await click('to-end');
     expect(await page.evaluate(TO_END)).toBeLessThan(2);
     expect(await shown()).toEqual(['to-start', 'to-previous']);
+    expect(await position()).toBe(`${of} / ${of}`);
     const above = await page.evaluate<string>(`(() => {
       const pane = document.querySelector('.scroller:not(.away)');
       const top = pane.getBoundingClientRect().top;
@@ -913,6 +924,12 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     })()`);
     await click('to-previous');
     expect(JSON.parse(await topItem())[0]).toBe(above);
+    expect(await position()).toBe(await page.evaluate(`(() => {
+      const pane = document.querySelector('.scroller:not(.away)');
+      const prompts = [...pane.querySelectorAll('.content .item.prompt')];
+      const at = prompts.findIndex((p) => p.getBoundingClientRect().top >= pane.getBoundingClientRect().top);
+      return (at + 1) + ' / ' + prompts.length;
+    })()`));
     expect(await shown()).toEqual(['to-start', 'to-previous', 'to-next', 'to-end']);
     await click('to-start');
     expect(JSON.parse(await topItem())[0]).toMatch(/^Question 0:/);

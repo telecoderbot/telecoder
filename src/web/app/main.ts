@@ -142,7 +142,7 @@ const view = new ThreadView(byId('pane'), {
     return quote ? { quote, asks: state === 'asks' } : undefined;
   },
   press: (key, message, data) => store.tap(key, message, data),
-}, { start: byId('to-start'), previous: byId('to-previous'), next: byId('to-next'), end: byId('to-end') });
+}, { start: byId('to-start'), previous: byId('to-previous'), next: byId('to-next'), end: byId('to-end'), position: byId('position') });
 const composer = new Composer(box, byId<HTMLButtonElement>('send'), useSuggestion, drafts, (key, text) => {
   if (projectOfNew(key) === undefined) {
     deleting = /^\/threaddelete\b/i.test(text.trim()) ? { key, nearby: list.nearby() } : undefined;

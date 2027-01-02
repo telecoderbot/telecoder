@@ -10,8 +10,8 @@
  */
 
 import type { Item, ItemButton } from '../protocol.js';
-import type { Conversation } from './conversation.js';
-import { clock, el } from './dom.js';
+import { promptsIn, type Conversation } from './conversation.js';
+import { clock, el, setText } from './dom.js';
 import { rangeOf } from './find-words.js';
 import { describePending, type PendingMessage } from './pending.js';
 
@@ -149,7 +149,7 @@ export class ThreadView {
       press: (key: string, message: number, data: string) => Promise<string | undefined>;
     },
     /** The first two show whenever there is a prompt above, the last two while you are further up. */
-    private readonly jumps: { start: HTMLElement; previous: HTMLElement; next: HTMLElement; end: HTMLElement },
+    private readonly jumps: { start: HTMLElement; previous: HTMLElement; next: HTMLElement; end: HTMLElement; position: HTMLElement },
   ) {
     host.addEventListener('click', (event) => {
       const button = (event.target as Element).closest<HTMLButtonElement>('button[data-press]');
@@ -252,10 +252,33 @@ export class ThreadView {
   private showJumps(): void {
     const pane = this.current;
     if (pane?.atEnd) pane.unseen = false;
-    const { start, previous, next, end } = this.jumps;
+    const { start, previous, next, end, position } = this.jumps;
     start.hidden = previous.hidden = !pane || !this.hasPromptAbove(pane);
     next.hidden = end.hidden = !pane || pane.atEnd;
     end.classList.toggle('unseen', pane?.unseen === true);
+    const at = pane && this.position(pane);
+    position.hidden = !at;
+    if (!at) return;
+    setText(position, `${at.prompt} / ${at.of}`);
+    position.title = `Prompt ${at.prompt} of the ${at.of} you sent`;
+  }
+
+  /** The prompt you are reading the answer to, and how many there are. Nothing for a thread with fewer than two. */
+  private position({ atEnd, content, conversation, scroller }: Pane): { prompt: number; of: number } | undefined {
+    if (conversation.promptsBefore === undefined) return undefined;
+    const of = conversation.promptsBefore + promptsIn(conversation.items);
+    if (of < 2) return undefined;
+    if (atEnd) return { prompt: of, of };
+    const prompts = content.querySelectorAll('.item.prompt');
+    const top = scroller.getBoundingClientRect().top;
+    // They are in order, and looking at all of them takes long in a thread with hundreds.
+    let [reached, below] = [0, prompts.length];
+    while (reached < below) {
+      const middle = (reached + below) >> 1;
+      if (prompts[middle]!.getBoundingClientRect().top > top + PROMPT_AT_TOP_PX) below = middle;
+      else reached = middle + 1;
+    }
+    return { prompt: Math.max(1, of - (prompts.length - reached)), of };
   }
 
   private hasPromptAbove({ first, content, scroller }: Pane): boolean {

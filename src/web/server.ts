@@ -369,12 +369,12 @@ export function createWebServer(options: WebServerOptions): WebServer {
     });
     const end = (): ItemsMessage => {
       const from = Math.max(0, feed.length - TAIL_ITEMS);
-      return { key, conversation: id, from, items: feed.items(from), ...about(), reset: true };
+      return { key, conversation: id, ...feed.part(from), ...about(), reset: true };
     };
     // From here on nothing is awaited, so no item falls between the answer and what follows it.
     if (client && following && client.following === following && clients.get(client.id) === client) {
       const tell = (from: number) => send(client, 'items', feed.length - from > MAX_CHANGED_ITEMS
-        ? end() : { key, conversation: id, from, items: feed.items(from), ...about() } satisfies ItemsMessage);
+        ? end() : { key, conversation: id, ...feed.part(from), ...about() } satisfies ItemsMessage);
       let toldUsage = transcript?.usage;
       if (transcript) {
         following.stop = transcript.onChange((changed) => {
@@ -396,7 +396,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
     if (has.conversation === id && has.last !== undefined && has.lastId && feed.idAt(has.last) === has.lastId) {
       // What the bot said can have changed since, unlike what is in the log.
       const from = Math.min(has.last, feed.firstSaid(Math.max(0, feed.length - TAIL_ITEMS)) ?? Infinity);
-      return { key, conversation: id, from, items: feed.items(from), ...about() };
+      return { key, conversation: id, ...feed.part(from), ...about() };
     }
     return end();
   }
@@ -637,7 +637,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
       const transcript = current && transcriptOf(current.file);
       await transcript?.refresh();
       const from = Math.max(0, before - limit);
-      json(response, { key, conversation, from, items: feedOf(key, transcript).items(from, before) } satisfies ItemsMessage);
+      json(response, { key, conversation, ...feedOf(key, transcript).part(from, before) } satisfies ItemsMessage);
     } else {
       throw new HttpError(404, 'Not found');
     }

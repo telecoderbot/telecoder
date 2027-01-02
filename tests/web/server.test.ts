@@ -217,6 +217,9 @@ describe('the web server', () => {
     const older = await post<ItemsMessage>('/api/older', { key: key(1), conversation: opened.conversation, before: opened.from, limit: 30 });
     expect(older.from).toBe(50);
     expect(older.items).toHaveLength(30);
+    const prompts = (items: ItemsMessage['items']) => items.filter((item) => item.kind === 'prompt').length;
+    expect(older.promptsBefore).toBeGreaterThan(0);
+    expect(opened.promptsBefore).toBe(older.promptsBefore + prompts(older.items));
     // With the last item in hand, only that one and what follows come back.
     const again = await post<ItemsMessage>('/api/open', { key: key(1), conversation: opened.conversation, last: 199, lastId: opened.items.at(-1)!.id });
     expect(again).toMatchObject({ from: 199 });

@@ -8,7 +8,7 @@
 
 import type { FeedEntry } from '../telegram/chat-feed-file.js';
 import { entitiesToHtml, plainToHtml } from './markdown-html.js';
-import type { Item } from './protocol.js';
+import type { Item, ItemsMessage } from './protocol.js';
 import type { Transcript } from './transcript.js';
 
 /** Something the bot said, and how many items of the conversation come before it. */
@@ -60,6 +60,12 @@ export class ThreadFeed {
 
   idAt(index: number): string | undefined {
     return this.items(index, index + 1)[0]?.id;
+  }
+
+  /** Items as the app is sent them. */
+  part(from: number, to?: number): Pick<ItemsMessage, 'from' | 'items' | 'promptsBefore'> {
+    const said = this.placed.filter(({ before }, i) => before + i < from).length;
+    return { from, items: this.items(from, to), promptsBefore: this.transcript?.promptsBefore(from - said) ?? 0 };
   }
 
   items(from: number, to = this.length): Item[] {

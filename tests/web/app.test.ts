@@ -92,7 +92,7 @@ describe('keys', () => {
 describe('conversation', () => {
   const item = (id: string): Item => ({ id, kind: 'reply', html: id });
   const message = (from: number, ids: string, extra: Partial<ItemsMessage> = {}): ItemsMessage =>
-    ({ key: 'k', conversation: 'c', from, items: [...ids].map(item), ...extra });
+    ({ key: 'k', conversation: 'c', from, items: [...ids].map(item), promptsBefore: 0, ...extra });
   const have = { id: 'c', from: 10, items: [...'abc'].map(item) };
   const ids = (applied: ReturnType<typeof applyItems>) => (applied === 'gap' ? 'gap' : applied.items.map((i) => i.id).join(''));
 
@@ -111,6 +111,16 @@ describe('conversation', () => {
   it('starts over when told to, or when what changed is before what it has', () => {
     expect(applyItems(have, message(50, 'z', { reset: true }))).toMatchObject({ from: 50, items: [{ id: 'z' }] });
     expect(applyItems(have, message(4, 'xy'))).toMatchObject({ from: 4, items: [{ id: 'x' }, { id: 'y' }] });
+  });
+
+  it('knows how many prompts are ahead of what it has, whatever part it is told of', () => {
+    const prompt = (id: string): Item => ({ id, kind: 'prompt', html: id });
+    // Two of the three it has are prompts, and a copy from an older app doesn't say what was before.
+    const kept = { id: 'c', from: 10, items: [prompt('a'), item('b'), prompt('c')] };
+    expect(applyItems(kept, message(13, 'd', { promptsBefore: 7 }))).toMatchObject({ from: 10, promptsBefore: 5 });
+    expect(applyItems(kept, message(12, 'd', { promptsBefore: 6 }))).toMatchObject({ from: 10, promptsBefore: 5 });
+    expect(applyItems(kept, message(50, 'z', { promptsBefore: 20, reset: true }))).toMatchObject({ from: 50, promptsBefore: 20 });
+    expect(prependItems(kept, message(8, 'yz', { promptsBefore: 4 }))).toMatchObject({ from: 8, promptsBefore: 4 });
   });
 
   it('puts older items in front only where they join up', () => {

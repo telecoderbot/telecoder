@@ -43,6 +43,14 @@ async function follow(records: object[], said: FeedEntry[]) {
 }
 
 describe('a thread with what the bot says in it', () => {
+  it('counts the prompts ahead of a part, and not what the bot said', async () => {
+    const { feed } = await follow(
+      [user('one', at(0)), reply('two', at(10)), user('five', at(40)), reply('six', at(50))],
+      [says(20, '/model', { kind: 'command' }), says(20, 'four'), says(60, 'seven')],
+    );
+    expect(Array.from({ length: feed.length + 1 }, (_, from) => feed.part(from).promptsBefore)).toEqual([0, 1, 1, 1, 1, 2, 2, 2]);
+  });
+
   it('has everything in the order it was said, without what is from before the conversation', async () => {
     const { feed, texts } = await follow(
       [user('one', at(0)), reply('two', at(10)), user('five', at(40)), reply('six', at(50))],

@@ -105,6 +105,12 @@ export class Transcript {
     return this.entries[index]?.at;
   }
 
+  promptsBefore(index: number): number {
+    let prompts = 0;
+    for (let i = 0; i < Math.min(index, this.entries.length); i++) if (this.entries[i]!.kind === 'prompt') prompts++;
+    return prompts;
+  }
+
   items(from: number, to = this.entries.length): Item[] {
     return this.entries.slice(Math.max(0, from), to).map((entry) => {
       const item: Item = { id: entry.id, kind: entry.kind };

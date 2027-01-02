@@ -131,6 +131,8 @@ export interface ItemsMessage {
   conversation: string;
   from: number;
   items: Item[];
+  /** How many prompts there are ahead of `from`. */
+  promptsBefore: number;
   usage?: Usage;
   /** Nothing the app had can be kept: `from` is where its copy now begins. */
   reset?: true;
