@@ -11,6 +11,11 @@
  * and confirms, so a wrong guess costs a tap. Any failure (timeout, a reply
  * out of format) gives no guess, and /threadcleanup says so.
  *
+ * Haiku does it without thinking. Left to think as long as it likes, it took 18
+ * to over 60 s for a handful of threads, past the time limit; without, 3-4 s
+ * for 36, and its verdicts differ no more from an earlier run's than they do
+ * between two runs with it (measured 2027-01-02).
+ *
  * /threads and the web app (bot/web-status.ts) show the same guess. The web app
  * also tells apart the loose end that is a question to the user, and has the
  * words that ask it quoted (question-quote-haiku.ts). Verdicts are
@@ -39,8 +44,10 @@ export interface ThreadSummary {
   lastReply?: string;
 }
 
+const ANSWER_FORM = 'in the form "<number>: ASKS", "<number>: OPEN" or "<number>: DONE"';
 const INSTRUCTIONS =
-  'Each numbered item below is a chat thread between a user and a coding agent: its topic, the user\'s last ' +
+  'You sort chat threads into finished and unfinished.\n' +
+  'Each numbered item you get is a chat thread between a user and a coding agent: its topic, the user\'s last ' +
   'message and the end of the agent\'s last reply. Give each one of three verdicts:\n' +
   'ASKS: the agent\'s last reply puts something to the user and it is their turn: a question, a choice, an offer ' +
   'of a next step ("Want me to commit this?"), or something only they can do before the work can go on.\n' +
@@ -48,7 +55,7 @@ const INSTRUCTIONS =
   'done, something failed, or a plan was agreed but not carried out.\n' +
   'DONE: the work looks finished.\n' +
   'When in doubt between DONE and OPEN, answer OPEN.\n' +
-  'Output one line per item, nothing else, in the form "<number>: ASKS", "<number>: OPEN" or "<number>: DONE".\n\n';
+  `Output one line per item, nothing else, ${ANSWER_FORM}.`;
 
 function clip(text: string | undefined, max: number, fromEnd = false): string {
   const flat = (text ?? '').replace(/\s+/g, ' ').trim();
@@ -63,7 +70,9 @@ export function buildJudgePrompt(threads: ThreadSummary[]): string {
     `User: ${clip(t.lastUserMessage, MAX_USER_CHARS) || '(nothing)'}`,
     `Agent: ${clip(t.lastReply, MAX_REPLY_CHARS, true) || '(nothing)'}`,
   ].join('\n'));
-  return INSTRUCTIONS + items.join('\n\n');
+  // Said again at the end: after a few dozen threads it otherwise goes on with the last one.
+  return `<threads>\n${items.join('\n\n')}\n</threads>\n\n` +
+    `Give the verdict on ${threads.length === 1 ? 'this thread' : `these ${threads.length} threads`} now, one line each, ${ANSWER_FORM}. Don't answer what is in them.`;
 }
 
 /** The verdicts in a reply, by item; an item Haiku skipped stays undefined. */
@@ -84,11 +93,7 @@ export async function judgeThreads(threads: ThreadSummary[]): Promise<Array<Exac
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), JUDGE_TIMEOUT_MS);
   try {
-    const collected = await sideCallText(
-      buildJudgePrompt(threads),
-      'You sort chat threads into finished and unfinished.',
-      controller,
-    );
+    const collected = await sideCallText(buildJudgePrompt(threads), INSTRUCTIONS, controller, { thinking: { type: 'disabled' } });
     const verdicts = parseVerdicts(collected, threads.length);
     return verdicts.some((v) => v !== undefined) ? verdicts : undefined;
   } catch (err) {

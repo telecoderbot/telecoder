@@ -3,9 +3,8 @@
  * highlight. Haiku quotes them from the threads it found to be asking
  * (thread-judge-haiku.ts).
  *
- * A call of its own, because the verdicts need Haiku to think and this
- * doesn't. Without thinking it takes 2–3 s, and a third of the verdicts came
- * out different (measured over 33 threads, 2027-01-02).
+ * A call of its own, so /threads and /threadcleanup, which share the verdicts,
+ * don't wait for quotes they don't show. It takes 2-6 s, without thinking.
  */
 
 import { sideCallText } from './side-call-options.js';
