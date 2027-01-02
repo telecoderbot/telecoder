@@ -519,6 +519,21 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     await page.until('document.querySelector(".scroller:not(.away) .content").lastElementChild.textContent.includes("The tests pass.")');
     status.push({ key: '5:1', state: 'asks', quote: 'Shall I **push** it to `main`?' });
     await page.until(`${marked} === "Shall I push it to main?"`);
+    // The line in the margin is as high as the words, also when the window gets narrower.
+    const beside = (name: string) => `(() => {
+      const item = document.querySelector('.scroller:not(.away) .item[data-marked="${name}"]');
+      const [range] = CSS.highlights.get("${name}") ?? [];
+      if (!item || !range) return false;
+      const line = getComputedStyle(item, '::after');
+      const words = range.getBoundingClientRect();
+      const top = item.getBoundingClientRect().top + parseFloat(line.top);
+      return Math.abs(top - words.top) < 1 && Math.abs(parseFloat(line.height) - words.height) < 1;
+    })()`;
+    await page.until(beside('asked'));
+    const height = await page.evaluate<number>('[...CSS.highlights.get("asked")][0].getBoundingClientRect().height');
+    await page.evaluate('document.querySelector(".scroller:not(.away) .content").style.width = "150px"');
+    await page.until(`${beside('asked')} && [...CSS.highlights.get("asked")][0].getBoundingClientRect().height > ${height}`);
+    await page.evaluate('document.querySelector(".scroller:not(.away) .content").style.width = ""');
     // Another thread has its own, or none.
     await page.press('ArrowDown', ['alt']);
     expect(await page.evaluate(marked)).toBe('');
@@ -526,10 +541,10 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     await page.until(`${marked} === "Shall I push it to main?"`);
     // In one that asks nothing it looks different.
     status.splice(0, 1, { key: '5:1', state: 'open', quote: 'The tests pass.' });
-    await page.until(`${marked} === "" && ${marks('to-do')} === "The tests pass."`);
+    await page.until(`${marked} === "" && ${marks('to-do')} === "The tests pass." && ${beside('to-do')}`);
     status.length = 0;
-    await page.until(`${marks('to-do')} === ""`);
-  });
+    await page.until(`${marks('to-do')} === "" && !document.querySelector("[data-marked]")`);
+  }, 20_000);
 
   it('shows what the bot says itself, and presses its buttons', async () => {
     const entry = { kind: 'said', sessionKey: '5:1', chatId: 5, messageId: 9 };

@@ -133,10 +133,10 @@ function same(a: Item | undefined, b: Item | undefined): boolean {
 }
 
 /** Where the last reply says `words`. */
-function findQuote(content: HTMLElement, words: string): Range | undefined {
-  for (let item = content.lastElementChild; item && !item.matches('.prompt'); item = item.previousElementSibling) {
+function findQuote(content: HTMLElement, words: string): { item: HTMLElement; range: Range } | undefined {
+  for (let item = content.lastElementChild as HTMLElement | null; item && !item.matches('.prompt'); item = item.previousElementSibling as HTMLElement | null) {
     const range = item.matches('.reply') ? rangeOf(item, words) : undefined;
-    if (range) return range;
+    if (range) return { item, range };
   }
   return undefined;
 }
@@ -154,9 +154,12 @@ export class ThreadView {
   private day = new Date().toDateString();
   /** What the highlighted words were last looked up for. */
   private marked: { pane?: Pane; conversation?: Conversation; quote?: string; asks?: boolean } = {};
+  /** The reply with the highlighted words, and where they are. */
+  private mark: { item: HTMLElement; range: Range } | undefined;
   private readonly loading = el('p', 'empty', 'Loading…');
   /** Heights change as items come into view, and with the window: the end stays in view then. */
   private readonly resized = new ResizeObserver(() => {
+    this.placeLine();
     this.follow();
     this.showJumps();
   });
@@ -328,7 +331,7 @@ export class ThreadView {
     this.drawTail(this.current);
   }
 
-  /** Highlight what to act on. Drawn by app.css over the text, which itself stays as it is. */
+  /** Highlight what to act on, with a line beside it. Both are drawn by app.css, and the text itself stays as it is. */
   private markQuote(): void {
     // A browser without highlights shows the text without.
     if (!('highlights' in CSS)) return;
@@ -340,8 +343,22 @@ export class ThreadView {
     this.marked = { pane, conversation, quote, asks };
     CSS.highlights.delete('asked');
     CSS.highlights.delete('to-do');
-    const range = pane && quote ? findQuote(pane.content, quote) : undefined;
-    if (range) CSS.highlights.set(asks ? 'asked' : 'to-do', new Highlight(range));
+    delete this.mark?.item.dataset.marked;
+    this.mark = pane && quote ? findQuote(pane.content, quote) : undefined;
+    if (!this.mark) return;
+    const name = asks ? 'asked' : 'to-do';
+    CSS.highlights.set(name, new Highlight(this.mark.range));
+    this.mark.item.dataset.marked = name;
+    this.placeLine();
+  }
+
+  /** Put the line beside the highlighted words, which move when the text wraps differently. */
+  private placeLine(): void {
+    if (!this.mark) return;
+    const { item, range } = this.mark;
+    const words = range.getBoundingClientRect();
+    item.style.setProperty('--line-top', `${words.top - item.getBoundingClientRect().top}px`);
+    item.style.setProperty('--line-height', `${words.height}px`);
   }
 
   private drawTail({ key, tail }: Pane): void {

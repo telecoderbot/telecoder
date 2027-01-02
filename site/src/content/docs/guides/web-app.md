@@ -130,10 +130,10 @@ Next to the projects are the threads of the one you're in, each with how it's do
 | Unfinished | Its turn is over, with loose ends |
 | Finished | Its turn is over, and the work looks done |
 
-In a thread that asked you something, the words that ask it are highlighted in amber, so you don't
-have to look for them in a long reply. In one that is unfinished or finished, what is left for you to
-do is highlighted in teal, like a command to run. Many replies leave you nothing to do, and have no
-highlight. Haiku picks the words too, so now and then it marks another sentence than you would, or none.
+In a thread that asked you something, the words that ask it have an amber line beside them and are
+lightly highlighted, so you don't have to look for them in a long reply. In one that is unfinished or
+finished, what is left for you to do is marked the same way in teal, like a command to run. Many
+replies leave you nothing to do, and have no mark. Haiku picks the words too, so now and then it marks another sentence than you would, or none.
 
 A question you can answer shows right away, also when something is still going on. The status then
 says both, like *Asked you something · background task*, and the dot gets a turning ring

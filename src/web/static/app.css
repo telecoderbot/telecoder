@@ -338,9 +338,13 @@ h1 { font-size: 16px; font-weight: 600; line-height: 1.35; }
 /* Laid out in a row, like the commands of the palette. */
 .item.command[data-time]::before { order: 1; margin-left: auto; }
 /* The words that ask you something (thread-view.ts). */
-::highlight(asked) { background-color: color-mix(in srgb, var(--wait) 28%, transparent); }
+::highlight(asked) { background-color: color-mix(in srgb, var(--wait) 8%, transparent); }
 /* Or what is left for you to do, in one that asks nothing. */
-::highlight(to-do) { background-color: color-mix(in srgb, var(--teal) 24%, transparent); }
+::highlight(to-do) { background-color: color-mix(in srgb, var(--teal) 7%, transparent); }
+/* The colour is faint, to read well, so a line in the margin makes them easy to find. Nothing is drawn outside an item, so it gets wider for it. */
+.item[data-marked] { position: relative; margin-inline: -14px; padding-inline: 14px; }
+.item[data-marked]::after { content: ''; position: absolute; left: 0; top: var(--line-top); width: 3px; height: var(--line-height); border-radius: 2px; background: var(--wait); }
+.item[data-marked="to-do"]::after { background: var(--teal); }
 /* A question Claude asked, and what you said to it. */
 .item.answer { margin: 14px 0 10px; padding: 8px 14px; border-left: 3px solid var(--teal); }
 .item.answer p { margin: 0 0 2px; }
