@@ -12,6 +12,7 @@ export const ACTIONS = {
   next_thread: { title: 'Next thread in the list', keys: ['ctrl+alt+tab', 'alt+down'] },
   previous_thread: { title: 'Previous thread in the list', keys: ['ctrl+alt+shift+tab', 'alt+up'] },
   new_thread: { title: 'New thread in this project', keys: ['ctrl+alt+n', 'ctrl+n'] },
+  leave_new_thread: { title: 'Close the new thread, and keep what you typed as a draft', keys: ['escape'] },
   next_waiting: { title: 'Next thread that wants something from you, in any project', keys: ['alt+w'] },
   last_thread: { title: 'Back to the thread before this one', keys: ['alt+q'] },
   all_projects: { title: 'Threads of all projects', keys: ['alt+0', 'ctrl+0'] },

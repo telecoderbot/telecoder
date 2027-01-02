@@ -545,6 +545,16 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     await page.press('ArrowDown', ['alt']);
     expect(await box()).toBe('fix the oven\nit is cold');
 
+    // Esc goes to the thread you came from, past the other drafts, and keeps what you typed.
+    await page.press('Escape');
+    expect([await title(), await fresh()]).toEqual(['Thread 1', ['buy flour|Draft', 'fix the oven|Draft']]);
+    await page.press('Escape');
+    expect(await title()).toBe('Thread 1');
+    await another();
+    await page.press('Escape');
+    expect([await title(), await fresh()]).toEqual(['Thread 1', ['buy flour|Draft', 'fix the oven|Draft']]);
+    await at(named('fix the oven'), 'mousedown');
+
     // A project opens where you left it, and a page too.
     await page.press('Tab', ['ctrl']);
     expect(await title()).not.toBe('New thread');

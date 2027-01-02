@@ -190,7 +190,8 @@ For another project, send [`/dir`](../reference/commands.md) in it.
 
 Until you send that message, the new thread is in the list as a draft, named after what you typed. It's above the other
 threads, but below the ones that wait on you. You can leave it, and start several next to each other. One with
-nothing in it goes away when you leave it, and the **×** drops one with what you typed. If a thread can't
+nothing in it goes away when you leave it, and the **×** drops one with what you typed. Esc takes you back to
+the thread you were in, and keeps what you typed. If a thread can't
 start, it stays in the list with your message, to try again or edit.
 
 Such a thread is only in the app, and Telegram gets nothing of it. The rest works as in any
@@ -277,6 +278,7 @@ Press Ctrl+/ for every command and its keys. These are the ones to start with:
 | Alt+N, Alt+P | Next and previous prompt of yours in the thread |
 | Alt+T | Show or hide what the tool calls were |
 | Ctrl+Alt+N | New thread in this project. Also Ctrl+N in the app's own window |
+| Esc | Close the new thread. What you typed stays in the list as a draft |
 | Ctrl+Alt+D | Devices that are signed in, and signing out |
 | Alt+O | Open the thread in Telegram, and put it there if it isn't yet |
 

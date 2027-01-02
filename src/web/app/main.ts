@@ -41,6 +41,8 @@ let bindings = bind(DEFAULT_KEYS, []);
 let shortcuts: ShortcutsMessage | undefined;
 let previousKey: string | undefined;
 let projects: Project[] = [];
+/** The thread last open in each project that isn't a new one. */
+const startedThreads = new Map<string, string>();
 const lastThreads = readSetting<Record<string, string>>(LAST_THREADS, {});
 
 function readSetting<T>(name: string, otherwise: T): T {
@@ -215,7 +217,10 @@ function open(key: string): void {
     list.render();
     renderAround();
     localStorage.setItem(OPEN_THREAD, key);
-    if (path && fresh === undefined) rememberLast(path, key);
+    if (path && fresh === undefined) {
+      rememberLast(path, key);
+      startedThreads.set(path, key);
+    }
     rememberProject();
     if (fresh === undefined) void store.open(key);
     else store.leave();
@@ -282,6 +287,15 @@ function newThread(): void {
   else open(newThreadIn(path, store.threads.values(), key));
 }
 
+/** Go from a new thread back to the one you were in. What you typed stays, as a draft. */
+function leaveNew(): void {
+  const path = projectOfNew(list.openKey);
+  if (path === undefined) return;
+  const before = store.threads.get(startedThreads.get(path) ?? '');
+  const next = before && !before.deleted ? before : list.shown.find((thread) => store.threads.has(thread.key));
+  if (next) open(next.key);
+}
+
 /** Drop a new thread, with what you typed in it. */
 function discard(key: string): void {
   const messages = store.pending.of(key);
@@ -291,8 +305,7 @@ function discard(key: string): void {
   drafts.save();
   if (key === list.openKey) {
     composer.refresh();
-    const next = previousKey && isThere(previousKey) ? previousKey : list.shown.find((thread) => thread.key !== key)?.key;
-    if (next) open(next);
+    leaveNew();
   }
   list.render();
 }
@@ -365,6 +378,7 @@ on('next_thread', () => step(1));
 on('previous_thread', () => step(-1));
 on('next_waiting', nextWaiting);
 on('new_thread', newThread);
+on('leave_new_thread', leaveNew);
 on('last_thread', () => { if (previousKey && isThere(previousKey)) open(previousKey); });
 on('next_project', () => stepProject(1));
 on('previous_project', () => stepProject(-1));
