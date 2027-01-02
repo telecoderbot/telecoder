@@ -9,8 +9,10 @@
   --soft: #8d99a8;
   --teal: #3ec9b8;
   --teal-wash: #12302f;
-  /* Behind the one of a list that is open, or that the arrow keys are at. */
+  /* Behind the project you are in, and the one of a list that the arrow keys are at. */
   --chosen: #12302f;
+  /* Behind the thread that is open. */
+  --open: #1b665e;
   --wait: #f2b45c;
   --bad: #f08a80;
   --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
@@ -28,11 +30,12 @@
     --teal: #0b7f74;
     --teal-wash: #dcefec;
     --chosen: #bfe0da;
+    --open: #0a6f66;
     --wait: #9a5b00;
     --bad: #b3362b;
   }
   /* That one is darker than what these are made for. */
-  .row.open, .tile.chosen, .command.cursor, .suggestion.cursor { --soft: #43525a; --teal: #075f57; --wait: #7a4700; }
+  .tile.chosen, .command.cursor, .suggestion.cursor { --soft: #43525a; --teal: #075f57; --wait: #7a4700; }
 }
 
 * { box-sizing: border-box; }
@@ -43,7 +46,7 @@ html, body { height: 100%; }
 body {
   margin: 0;
   display: grid;
-  grid-template-columns: 84px 316px minmax(0, 1fr);
+  grid-template-columns: 90px 348px minmax(0, 1fr);
   background: var(--ground);
   color: var(--text);
   font: 15px/1.55 ui-sans-serif, system-ui, "Segoe UI", "Noto Sans", sans-serif;
@@ -66,12 +69,12 @@ a { color: var(--teal); }
   overflow-y: auto;
   overflow-anchor: none;
   scrollbar-width: none;
-  padding: 8px 6px;
+  padding: 10px 7px;
   background: var(--rail);
   border-right: 1px solid var(--line);
 }
 
-.tile { position: relative; padding: 6px 2px 5px; border-radius: 10px; cursor: pointer; text-align: center; }
+.tile { position: relative; margin-bottom: 4px; padding: 8px 2px 7px; border-radius: 10px; cursor: pointer; text-align: center; }
 .tile:hover { background: color-mix(in srgb, var(--raised) 60%, transparent); }
 .tile.chosen { background: var(--chosen); }
 
@@ -96,7 +99,7 @@ a { color: var(--teal); }
 
 .badge {
   position: absolute;
-  top: 1px;
+  top: 3px;
   left: calc(50% + 11px);
   min-width: 18px;
   padding: 0 4px;
@@ -123,38 +126,41 @@ a { color: var(--teal); }
 }
 
 #search {
-  margin: 12px 12px 6px;
-  padding: 7px 11px;
+  margin: 14px 14px 10px;
+  padding: 8px 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--ground);
 }
 
-#about-project { position: relative; padding: 4px 52px 8px 16px; }
-#about-project button { position: absolute; top: 4px; right: 10px; width: 32px; height: 32px; padding: 0; font-size: 20px; line-height: 1; }
+#about-project { position: relative; padding: 4px 56px 12px 22px; }
+#about-project button { position: absolute; top: 4px; right: 14px; width: 32px; height: 32px; padding: 0; font-size: 20px; line-height: 1; }
 #about-project h2 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.4; }
 #project-path { margin: 0; font: 12px/1.4 var(--mono); color: var(--soft); }
 #about-project > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-#list { flex: 1; min-height: 0; overflow-y: auto; contain: strict; padding: 0 6px 6px; }
+#list { flex: 1; min-height: 0; overflow-y: auto; contain: strict; padding: 0 10px 10px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 
 .row {
   display: grid;
   grid-template-columns: 11px minmax(0, 1fr) auto;
-  column-gap: 8px;
+  column-gap: 10px;
   align-items: baseline;
-  padding: 6px 8px 7px;
-  border-radius: 8px;
+  margin-bottom: 3px;
+  padding: 10px 12px 11px;
+  border-radius: 10px;
   cursor: pointer;
 }
 
 .row:hover { background: color-mix(in srgb, var(--raised) 55%, transparent); }
-.row.open { background: var(--chosen); box-shadow: inset 3px 0 0 var(--teal); }
+/* The one solid block in the list, with the colours that can be read on it. */
+.row.open { --text: #fff; --soft: #d2e9e5; --teal: #a5f2e7; --wait: #ffe0ab; --raised: rgb(0 0 0 / 22%); background: var(--open); color: var(--text); }
 .row.cursor { box-shadow: inset 0 0 0 2px var(--teal); }
 .row .name, .row .about { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row .name { font-weight: 550; }
+.row .name { font-weight: 400; }
+.row.open .name { font-weight: 600; }
 .row .when { font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; }
-.row .about { grid-column: 2 / -1; font-size: 12.5px; line-height: 1.4; color: var(--soft); }
+.row .about { grid-column: 2 / -1; margin-top: 2px; font-size: 12.5px; line-height: 1.4; color: var(--soft); }
 .row .state { width: 10px; height: 10px; border-radius: 50%; align-self: center; }
 .row.waiting .state { background: var(--wait); }
 .row.asks .state { border: 2px solid var(--wait); }
@@ -179,7 +185,7 @@ a { color: var(--teal); }
 .row .draft { color: var(--teal); font-weight: 550; }
 .row .discard { padding: 0 6px; font-size: 16px; line-height: 1.2; }
 .row.on-its-way .discard { visibility: hidden; }
-.row.deleted .name { color: var(--soft); font-weight: 450; }
+.row.deleted .name { color: var(--soft); }
 .row .restore { display: none; padding: 0 8px; font-size: 12px; color: var(--teal); }
 .row.deleted:is(:hover, .open, .cursor) .restore { display: block; }
 .row.deleted:is(:hover, .open, .cursor) .when { display: none; }
@@ -195,7 +201,7 @@ a { color: var(--teal); }
 .section .count { margin-left: 6px; font-variant-numeric: tabular-nums; }
 
 .notice { margin: 0; padding: 8px 14px; font-size: 13px; line-height: 1.4; border-top: 1px solid var(--line); color: var(--wait); }
-#foot { display: flex; gap: 4px; padding: 6px 8px; border-top: 1px solid var(--line); font-size: 13px; }
+#foot { display: flex; gap: 4px; padding: 8px 14px; border-top: 1px solid var(--line); font-size: 13px; }
 
 /* The thread */
 
@@ -379,7 +385,7 @@ th { font-weight: 600; }
 .tools b { font-weight: 600; color: var(--text); }
 
 .empty { padding: 24px; color: var(--soft); }
-#list .empty { padding: 12px 10px; font-size: 13px; }
+#list .empty { padding: 12px; font-size: 13px; }
 
 /* A Markdown file, in a tab of its own (files.ts) */
 

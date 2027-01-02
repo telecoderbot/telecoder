@@ -171,7 +171,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     const mouse = (x: number, y: number) => page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
     await page.press('1', ['ctrl'], 'Digit1');
     // Room for one and a half.
-    await page.evaluate('document.getElementById("projects").style.height = "100px"');
+    await page.evaluate('document.getElementById("projects").style.height = "115px"');
     await settle();
     expect(await scrolled()).toBe(0);
     await page.press('3', ['ctrl'], 'Digit3');
@@ -783,7 +783,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
   }, 20_000);
 
   /** A middle click beside the text, where no link can be, and then the mouse this much further down. */
-  const middleClickAndMove = async (on: Page, by: number, { x = 430, y = 450 } = {}) => {
+  const middleClickAndMove = async (on: Page, by: number, { x = 480, y = 450 } = {}) => {
     await mouse(on, 'mouseMoved', x, y);
     await click(on, x, y, 'middle');
     for (let n = 1; n <= 5; n++) await mouse(on, 'mouseMoved', x, y + (by * n) / 5);
@@ -795,7 +795,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     await mouse(on, 'mouseReleased', x, y, button);
   };
   /** The same, with the button still down. */
-  const middleHoldAndMove = async (on: Page, by: number, { x = 430, y = 450 } = {}) => {
+  const middleHoldAndMove = async (on: Page, by: number, { x = 480, y = 450 } = {}) => {
     await mouse(on, 'mouseMoved', x, y);
     await mouse(on, 'mousePressed', x, y, 'middle');
     for (let n = 1; n <= 5; n++) await on.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y: y + (by * n) / 5, button: 'middle', buttons: 4 });
@@ -843,7 +843,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     const from = await page.evaluate<number>(TOP);
     await middleHoldAndMove(page, -150);
     await page.until(`${MARKER} && ${TOP} < ${from - 300}`);
-    await mouse(page, 'mouseReleased', 430, 300, 'middle');
+    await mouse(page, 'mouseReleased', 480, 300, 'middle');
     await standsStill();
     expect(await page.evaluate(MARKER)).toBeNull();
 
@@ -881,7 +881,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
 
       // Held down too, fast and slow, and where it can't go any further.
       for (const by of [-150, -24, 24, 150]) {
-        await click(other, 430, 450, 'left');
+        await click(other, 480, 450, 'left');
         await other.press(by < 0 ? 'End' : 'Home', ['ctrl']);
         await settle(300);
         for (const way of [-by, by]) {
@@ -890,7 +890,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
           if (way === by) await other.until(`Math.abs(${TOP} - ${before}) > 20`);
           else await settle(300);
           await settle(300);
-          await mouse(other, 'mouseReleased', 430, 450 + way, 'middle');
+          await mouse(other, 'mouseReleased', 480, 450 + way, 'middle');
           await settle(50);
         }
       }
