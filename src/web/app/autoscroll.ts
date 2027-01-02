@@ -1,17 +1,20 @@
 /**
- * Middle click, then move the mouse up or down to scroll, for browsers that
- * don't have it themselves. Chrome on Linux has it switched off, for one.
+ * Middle click and move the mouse up or down to scroll, or hold the button
+ * while you do, for browsers that don't have it themselves. Chrome on Linux has
+ * it switched off, for one.
  *
- * A Chrome that has it keeps the click: the page gets no `auxclick`. So this
- * starts on that event, and there is nothing to find out about the browser.
+ * Nothing says whether a browser has it, but it shows. The page then scrolls
+ * while the mouse is away from where you clicked, and Chrome keeps the click:
+ * the page gets no `auxclick`. Until that's clear, this stays out of sight.
  */
 
 import { el } from './dom.js';
 
 /** Around where you clicked, where the mouse can be without anything moving. */
 const STILL_PX = 15;
-/** How long to see first whether the browser scrolls by itself after all. */
+/** How long to see first whether the browser scrolls by itself, and how far it would have to get in that time. */
 const WATCH_MS = 120;
+const WATCH_PX = 8;
 /** Going up by less a frame doesn't count as you leaving the end of a thread. */
 const STEP_PX = 2;
 /** After a hitch it goes on from where it was, and doesn't catch up. */
@@ -35,58 +38,90 @@ function scrollerOf(target: Element): Element | undefined {
 /** Call it before anything else listens for keys: Esc that stops the scrolling does nothing more. */
 export function setUpAutoscroll(): void {
   let stop: (() => void) | undefined;
+  /** The middle button came up. */
+  let release: (() => void) | undefined;
   /** The click that stopped it is for that only. */
   let swallow = false;
   /** Seen that this browser leaves it to us. */
   let ours = false;
+  let gotClick = false;
 
   function start(scroller: Element, x: number, y: number): void {
     const marker = el('div', 'autoscroll');
     marker.style.left = `${x}px`;
     marker.style.top = `${y}px`;
-    document.body.append(marker);
-    document.body.classList.add('autoscrolling');
+    const show = () => {
+      document.body.append(marker);
+      document.body.classList.add('autoscrolling');
+    };
+    if (ours) show();
+    let held = true;
+    /** Whether the mouse went far enough to scroll. Letting go is the end of it then. */
+    let moved = false;
     let mouseY = y;
     let before = performance.now();
     /** Less than a step, for a later frame. */
     let rest = 0;
-    let watched: { since: number; top: number; frames: number; moved: number } | undefined;
+    let watched: { since: number; top: number; expected: number; got: number } | undefined;
     let frame = requestAnimationFrame(function move(now) {
       // You went to another thread, or the list it was in is gone.
       if (!scroller.isConnected || scroller.matches('.away')) return stop?.();
       frame = requestAnimationFrame(move);
       const speed = speedAt(mouseY - y);
-      const passed = Math.min(now - before, MAX_FRAME_MS);
+      const passed = Math.max(0, Math.min(now - before, MAX_FRAME_MS));
       before = now;
-      if (!speed) {
+      const room = speed < 0 ? scroller.scrollTop > 0 : scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop > 1;
+      if (!speed || !room) {
         rest = 0;
+        // Standing still says nothing about the browser here.
+        watched = undefined;
         return;
       }
+      const wanted = speed * passed / 1000;
       if (!ours) {
-        watched ??= { since: now, top: scroller.scrollTop, frames: 0, moved: 0 };
-        // By frame: a thread that grows, or gets its older messages on top, moves too, but now and then.
-        watched.frames++;
-        if ((scroller.scrollTop - watched.top) * speed > 0) watched.moved++;
+        watched ??= { since: now, top: scroller.scrollTop, expected: 0, got: 0 };
+        const went = (scroller.scrollTop - watched.top) * Math.sign(speed);
         watched.top = scroller.scrollTop;
-        if (now - watched.since < WATCH_MS) return;
-        if (watched.moved > watched.frames / 2) return stop?.();
+        watched.expected += Math.abs(wanted);
+        // No more than it would: a thread that grows, or gets its older messages on top, makes one big jump.
+        watched.got += Math.max(0, Math.min(went, 2 * Math.abs(wanted) + 1));
+        if (now - watched.since < WATCH_MS || watched.expected < WATCH_PX) return;
+        if (watched.got > watched.expected / 3) return stop?.();
         ours = true;
+        show();
       }
-      rest += speed * passed / 1000;
+      rest += wanted;
       if (Math.abs(rest) < STEP_PX) return;
       const step = Math.trunc(rest);
       rest -= step;
       // From where it is now: the thread can have grown, or got its older messages on top.
       scroller.scrollTop += step;
     });
-    const follow = (event: MouseEvent) => { mouseY = event.clientY; };
+    const follow = (event: MouseEvent) => {
+      mouseY = event.clientY;
+      if (held && speedAt(mouseY - y)) moved = true;
+    };
     window.addEventListener('mousemove', follow, { passive: true });
-    stop = () => {
-      stop = undefined;
+    const end = () => {
+      stop = release = undefined;
       cancelAnimationFrame(frame);
       window.removeEventListener('mousemove', follow);
       marker.remove();
       document.body.classList.remove('autoscrolling');
+    };
+    stop = end;
+    release = () => {
+      release = undefined;
+      held = false;
+      gotClick = false;
+      if (moved) end();
+      // The click comes right after this, if it does.
+      setTimeout(() => {
+        if (!gotClick) {
+          ours = false;
+          if (stop === end) end();
+        } else if (stop === end) show();
+      });
     };
   }
 
@@ -98,20 +133,25 @@ export function setUpAutoscroll(): void {
     event.stopPropagation();
   }, { capture: true });
 
+  window.addEventListener('mousedown', (event) => {
+    if (swallow || event.button !== 1 || event.defaultPrevented || !(event.target instanceof Element) || event.target.closest(NOT_ON)) return;
+    const scroller = scrollerOf(event.target);
+    if (scroller) start(scroller, event.clientX, event.clientY);
+  });
+
+  window.addEventListener('mouseup', (event) => {
+    if (event.button === 1) release?.();
+  }, { capture: true });
+
   for (const type of ['click', 'auxclick'] as const) {
     window.addEventListener(type, (event) => {
+      if (event.button === 1) gotClick = true;
       if (!swallow) return;
       swallow = false;
       event.preventDefault();
       event.stopImmediatePropagation();
     }, { capture: true });
   }
-
-  window.addEventListener('auxclick', (event) => {
-    if (event.button !== 1 || event.defaultPrevented || !(event.target instanceof Element) || event.target.closest(NOT_ON)) return;
-    const scroller = scrollerOf(event.target);
-    if (scroller) start(scroller, event.clientX, event.clientY);
-  });
 
   window.addEventListener('keydown', (event) => {
     if (!stop || /^(Shift|Control|Alt|AltGraph|Meta)$/.test(event.key)) return;

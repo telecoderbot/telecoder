@@ -793,6 +793,12 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     await mouse(on, 'mousePressed', x, y, button);
     await mouse(on, 'mouseReleased', x, y, button);
   };
+  /** The same, with the button still down. */
+  const middleHoldAndMove = async (on: Page, by: number, { x = 430, y = 450 } = {}) => {
+    await mouse(on, 'mouseMoved', x, y);
+    await mouse(on, 'mousePressed', x, y, 'middle');
+    for (let n = 1; n <= 5; n++) await on.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y: y + (by * n) / 5, button: 'middle', buttons: 4 });
+  };
   const TOP = 'document.querySelector(".scroller:not(.away)").scrollTop';
   const MARKER = 'document.querySelector(".autoscroll")';
   const standsStill = async () => {
@@ -832,6 +838,14 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     await page.press('Escape');
     await standsStill();
 
+    // Held down: letting go stops it, and the click that comes of that doesn't start it again.
+    const from = await page.evaluate<number>(TOP);
+    await middleHoldAndMove(page, -150);
+    await page.until(`${MARKER} && ${TOP} < ${from - 300}`);
+    await mouse(page, 'mouseReleased', 430, 300, 'middle');
+    await standsStill();
+    expect(await page.evaluate(MARKER)).toBeNull();
+
     await middleClickAndMove(page, 0);
     await page.until(MARKER);
     await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 800, y: 450, deltaX: 0, deltaY: -50 });
@@ -864,16 +878,23 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
       await other.until(`${TOP} < ${end - 500}`);
       expect(await other.evaluate('window.markers')).toBe(0);
 
-      // And to one that says nothing about the click, yet scrolls.
-      await click(other, 430, 450, 'left');
-      await other.press('End', ['ctrl']);
-      await other.until(`${TO_END} < 2`);
-      await other.evaluate(`document.querySelector('.scroller:not(.away) .item').dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true, clientX: 800, clientY: 450 }))`);
-      await other.until(MARKER);
-      await other.evaluate(`window.own = setInterval(() => { document.querySelector(".scroller:not(.away)").scrollTop -= 3; }, 16)`);
-      await mouse(other, 'mouseMoved', 430, 350);
-      await other.until(`!${MARKER}`);
-      await other.evaluate('clearInterval(window.own)');
+      // Held down too, fast and slow, and where it can't go any further.
+      for (const by of [-150, -24, 24, 150]) {
+        await click(other, 430, 450, 'left');
+        await other.press(by < 0 ? 'End' : 'Home', ['ctrl']);
+        await settle(300);
+        for (const way of [-by, by]) {
+          const before = await other.evaluate<number>(TOP);
+          await middleHoldAndMove(other, way);
+          if (way === by) await other.until(`Math.abs(${TOP} - ${before}) > 20`);
+          else await settle(300);
+          await settle(300);
+          await mouse(other, 'mouseReleased', 430, 450 + way, 'middle');
+          await settle(50);
+        }
+      }
+      expect(await other.evaluate('window.markers')).toBe(0);
+      expect(other.errors).toEqual([]);
     } finally {
       await other.close();
     }
