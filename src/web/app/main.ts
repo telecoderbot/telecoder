@@ -122,7 +122,7 @@ const view = new ThreadView(byId('pane'), {
   pending: (key) => store.pending.of(key),
   isWorking: (key) => isWorking(store.threads.get(key)),
   press: (key, message, data) => store.tap(key, message, data),
-}, { previous: byId('to-previous'), next: byId('to-next'), end: byId('to-end') });
+}, { start: byId('to-start'), previous: byId('to-previous'), next: byId('to-next'), end: byId('to-end') });
 const composer = new Composer(box, byId<HTMLButtonElement>('send'), drafts, (key, text) => {
   if (projectOfNew(key) === undefined) store.send(key, text);
   else {

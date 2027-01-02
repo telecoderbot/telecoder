@@ -736,10 +736,10 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     expect(await shown()).toEqual(['to-next', 'to-end']);
     await click('to-next');
     expect(JSON.parse(await topItem())[0]).toMatch(/^Question 1:/);
-    expect(await shown()).toEqual(['to-previous', 'to-next', 'to-end']);
+    expect(await shown()).toEqual(['to-start', 'to-previous', 'to-next', 'to-end']);
     await click('to-end');
     expect(await page.evaluate(TO_END)).toBeLessThan(2);
-    expect(await shown()).toEqual(['to-previous']);
+    expect(await shown()).toEqual(['to-start', 'to-previous']);
     const above = await page.evaluate<string>(`(() => {
       const pane = document.querySelector('.scroller:not(.away)');
       const top = pane.getBoundingClientRect().top;
@@ -747,7 +747,10 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     })()`);
     await click('to-previous');
     expect(JSON.parse(await topItem())[0]).toBe(above);
-    expect(await shown()).toEqual(['to-previous', 'to-next', 'to-end']);
+    expect(await shown()).toEqual(['to-start', 'to-previous', 'to-next', 'to-end']);
+    await click('to-start');
+    expect(JSON.parse(await topItem())[0]).toMatch(/^Question 0:/);
+    expect(await shown()).toEqual(['to-next', 'to-end']);
     expect(await page.evaluate('document.getElementById("to-previous").title')).toBe('Previous prompt of yours (Alt P)');
     // A tap leaves the keyboard of a phone down, a click gets you back to typing.
     const focused = (pointerType: string) => page.evaluate(`(() => {

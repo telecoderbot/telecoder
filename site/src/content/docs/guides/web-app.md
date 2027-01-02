@@ -192,6 +192,8 @@ The thread follows what comes in while you're at its end. Scroll up and it stays
 
 The buttons at the bottom right of the thread take you around in it:
 
+- **⤒** goes to the start. After a `/clear` that is where the new conversation starts, as the app shows the one
+  the thread is in now. A `/compact` doesn't change where the start is.
 - **↑** goes to the previous message of yours. After a long answer, it takes you to where the answer starts.
 - **↓** goes to the next message of yours. It's there when you've scrolled up.
 - **⤓** goes to the end. It's there when you've scrolled up, and is filled in when something new arrived.

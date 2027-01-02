@@ -134,8 +134,8 @@ export class ThreadView {
       /** Press a button of something the bot said. Resolves with what it says to that, if anything. */
       press: (key: string, message: number, data: string) => Promise<string | undefined>;
     },
-    /** The last two show while you are further up, the first whenever there is a prompt above. */
-    private readonly jumps: { previous: HTMLElement; next: HTMLElement; end: HTMLElement },
+    /** The first two show whenever there is a prompt above, the last two while you are further up. */
+    private readonly jumps: { start: HTMLElement; previous: HTMLElement; next: HTMLElement; end: HTMLElement },
   ) {
     host.addEventListener('click', (event) => {
       const button = (event.target as Element).closest<HTMLButtonElement>('button[data-press]');
@@ -237,8 +237,8 @@ export class ThreadView {
   private showJumps(): void {
     const pane = this.current;
     if (pane?.atEnd) pane.unseen = false;
-    const { previous, next, end } = this.jumps;
-    previous.hidden = !pane || !this.hasPromptAbove(pane);
+    const { start, previous, next, end } = this.jumps;
+    start.hidden = previous.hidden = !pane || !this.hasPromptAbove(pane);
     next.hidden = end.hidden = !pane || pane.atEnd;
     end.classList.toggle('unseen', pane?.unseen === true);
   }
@@ -353,6 +353,7 @@ export class ThreadView {
     // What came in from the server may have left a part undrawn.
     await this.more(pane, pane.first);
     if (this.current === pane) pane.scroller.scrollTop = 0;
+    this.showJumps();
   }
 
   /** Go to the prompt before or after the top of the screen. */
