@@ -16,7 +16,6 @@ export const ACTIONS = {
   next_waiting: { title: 'Next thread that wants something from you, in any project', keys: ['alt+w'] },
   put_off: { title: 'Put off what this thread asks you, or bring it back', keys: ['alt+l'] },
   last_thread: { title: 'Back to the thread before this one', keys: ['alt+q'] },
-  all_projects: { title: 'Threads of all projects', keys: ['alt+0', 'ctrl+0'] },
   project_1: { title: 'Go to project 1', keys: ['ctrl+1'] },
   project_2: { title: 'Go to project 2', keys: ['ctrl+2'] },
   project_3: { title: 'Go to project 3', keys: ['ctrl+3'] },

@@ -21,7 +21,6 @@ import { ThreadView } from './thread-view.js';
 
 const OPEN_THREAD = 'telecoder:open';
 const SIDEBAR = 'telecoder:sidebar';
-const PROJECT = 'telecoder:project';
 /** The thread last open in each project. */
 const LAST_THREADS = 'telecoder:last-threads';
 const TIMES_MS = 30_000;
@@ -225,8 +224,7 @@ function open(key: string): void {
     view.show(key);
     const fresh = projectOfNew(key);
     const path = projectOf(key);
-    // With all projects in the list, it stays that way.
-    if (path && list.project) list.project = path;
+    if (path) list.project = path;
     list.render();
     renderAround();
     localStorage.setItem(OPEN_THREAD, key);
@@ -234,7 +232,6 @@ function open(key: string): void {
       rememberLast(path, key);
       startedThreads.set(path, key);
     }
-    rememberProject();
     if (fresh === undefined) void store.open(key);
     else store.leave();
     // Until the browser has drawn it: a frame's callback runs ahead of drawing, a task after it comes behind.
@@ -249,10 +246,7 @@ function open(key: string): void {
 function openFirst(): void {
   const last = localStorage.getItem(OPEN_THREAD) ?? '';
   const key = store.threads.has(last) || threadLike(store.threads.values(), last) ? last : list.shown[0]?.key;
-  if (!key) return;
-  // The first time there is no choice yet: start in a project.
-  list.project = localStorage.getItem(PROJECT) === '' ? undefined : projectOf(key);
-  open(key);
+  if (key) open(key);
 }
 
 /** Everything that says something about the open thread or the list as a whole. */
@@ -272,7 +266,7 @@ function renderAround(): void {
   projects = projectsOf(list.listed());
   rail.render(projects, list.project, store.icons);
   const project = projects.find((other) => other.path === list.project);
-  setText(byId('project'), project?.name ?? 'All projects');
+  setText(byId('project'), project?.name ?? '');
   setText(byId('project-path'), project?.path ?? '');
 
   setText(byId('where'), thread ? [thread.projectPath, thread.bot, thread.deleted ? 'deleted' : thread.onlyHere ? 'not in Telegram' : ''].filter(Boolean).join(' · ')
@@ -347,21 +341,16 @@ async function putInTelegram(): Promise<void> {
   }
 }
 
-function rememberProject(): void {
-  localStorage.setItem(PROJECT, list.project ?? '');
-}
-
-/** Go to a project, to the thread that was open there the last time, or to the threads of them all. */
-function showProject(path: string | undefined): void {
+/** Go to a project, to the thread that was open there the last time. */
+function showProject(path: string): void {
   list.project = path;
   list.query = search.value = '';
   list.render();
-  if (path && projectOf(list.openKey) !== path) {
+  if (projectOf(list.openKey) !== path) {
     const last = list.shown.find((thread) => thread.key === lastThreads[path]) ?? list.shown[0];
     if (last) open(last.key);
   }
   renderAround();
-  rememberProject();
   rail.showChosen();
 }
 
@@ -411,7 +400,6 @@ on('leave_new_thread', leaveNew);
 on('last_thread', () => { if (previousKey && isThere(previousKey)) open(previousKey); });
 on('next_project', () => stepProject(1));
 on('previous_project', () => stepProject(-1));
-on('all_projects', () => showProject(undefined));
 for (let i = 1; i <= 9; i++) {
   on(`thread_${i}` as ActionName, () => {
     const thread = list.shown[i - 1];

@@ -43,7 +43,7 @@ function discardButton(): HTMLElement {
 export class ThreadList {
   shown: ThreadInfo[] = [];
   query = '';
-  /** Only the threads in this directory. */
+  /** Only the threads in this directory. There is none until a thread is open. */
   project: string | undefined;
   showDeleted = false;
   openKey: string | undefined;
@@ -77,9 +77,8 @@ export class ThreadList {
     // A search looks everywhere, in deleted threads too: finding one back is half the point of it.
     const fresh = this.source.newThreads().filter((thread) => searching || !this.project || thread.projectPath === this.project);
     const candidates = searching ? [...this.source.threads(), ...fresh] : this.listed().filter((thread) => !this.project || thread.projectPath === this.project);
-    const withProject = searching || !this.project;
-    const names = withProject ? namesOfProjects(this.source.threads()) : undefined;
-    const withBot = !withProject && new Set(candidates.map((thread) => thread.botId)).size > 1;
+    const names = searching ? namesOfProjects(this.source.threads()) : undefined;
+    const withBot = !searching && new Set(candidates.map((thread) => thread.botId)).size > 1;
     const found = searching ? searchThreads(candidates, this.query) : placeNew(orderThreads(candidates), fresh);
     this.shown = found.slice(0, MAX_ROWS);
     this.cursor = Math.max(0, Math.min(this.cursor, this.shown.length - 1));

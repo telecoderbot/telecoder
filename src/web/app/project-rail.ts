@@ -3,6 +3,9 @@
 import { el, setText } from './dom.js';
 import type { Project } from './projects.js';
 
+/** Below the chosen project, when it is the last one you see. */
+const MARGIN_PX = 8;
+
 interface Tile {
   element: HTMLElement;
   icon: HTMLElement;
@@ -13,34 +16,49 @@ interface Tile {
 
 export class ProjectRail {
   private readonly tiles = new Map<string, Tile>();
+  private mouseOver = false;
 
-  /** `choose` gets a project's directory, or undefined for all projects. */
-  constructor(private readonly host: HTMLElement, choose: (path: string | undefined) => void) {
+  /** `choose` gets a project's directory. */
+  constructor(private readonly host: HTMLElement, choose: (path: string) => void) {
     host.addEventListener('mousedown', (event) => {
       const tile = (event.target as Element).closest<HTMLElement>('.tile');
       if (event.button !== 0 || !tile) return;
       event.preventDefault();
-      choose(tile.dataset.path || undefined);
+      choose(tile.dataset.path!);
     });
+    // You can scroll down to look for a project: it goes back up when the mouse leaves.
+    host.addEventListener('pointerenter', (event) => { this.mouseOver = event.pointerType === 'mouse'; });
+    host.addEventListener('pointerleave', () => {
+      if (!this.mouseOver) return;
+      this.mouseOver = false;
+      this.scrollUp();
+    });
+    new ResizeObserver(() => this.scrollUp()).observe(host);
   }
 
   /** `pictures` has the icons that aren't letters, by directory. */
   render(projects: Project[], chosen: string | undefined, pictures: Record<string, string>): void {
-    const all: Project = {
-      path: '', name: 'All', short: '∗', hue: 0,
-      needsYou: projects.reduce((sum, project) => sum + project.needsYou, 0),
-      stopped: projects.some((project) => project.stopped),
-      working: projects.some((project) => project.working),
-      active: 0,
-    };
-    const elements = [all, ...projects].map((project) => this.tile(project, project.path === (chosen ?? ''), pictures[project.path]));
+    const elements = projects.map((project) => this.tile(project, project.path === chosen, pictures[project.path]));
     const same = elements.length === this.host.childNodes.length && elements.every((element, i) => element === this.host.childNodes[i]);
-    if (!same) this.host.replaceChildren(...elements);
-    for (const path of this.tiles.keys()) if (path && !projects.some((project) => project.path === path)) this.tiles.delete(path);
+    if (!same) {
+      this.host.replaceChildren(...elements);
+      this.scrollUp();
+    }
+    for (const path of this.tiles.keys()) if (!projects.some((project) => project.path === path)) this.tiles.delete(path);
   }
 
   showChosen(): void {
-    this.host.querySelector('.chosen')?.scrollIntoView({ block: 'nearest' });
+    // Not further than it takes: what you just clicked stays under the mouse.
+    if (this.mouseOver) this.host.querySelector('.chosen')?.scrollIntoView({ block: 'nearest' });
+    else this.scrollUp();
+  }
+
+  /** As far up as it goes with the chosen project in view: the ones with the latest activity are on top. */
+  private scrollUp(): void {
+    if (this.mouseOver) return;
+    const bottom = this.host.querySelector('.chosen')?.getBoundingClientRect().bottom;
+    const below = bottom === undefined ? 0 : bottom + MARGIN_PX - this.host.getBoundingClientRect().top + this.host.scrollTop - this.host.clientHeight;
+    this.host.scrollTop = Math.max(0, below);
   }
 
   private tile(project: Project, chosen: boolean, picture: string | undefined): HTMLElement {
@@ -62,10 +80,10 @@ export class ProjectRail {
     if (tile.icon.style.getPropertyValue('--hue') !== String(project.hue)) tile.icon.style.setProperty('--hue', String(project.hue));
     setText(tile.name, project.name);
     setText(tile.badge, project.needsYou ? String(project.needsYou) : '');
-    const says = [project.path ? `${project.name}\n${project.path}` : 'All projects', project.needsYou && `${project.needsYou} want something from you`, project.working && 'working'];
+    const says = [`${project.name}\n${project.path}`, project.needsYou && `${project.needsYou} want something from you`, project.working && 'working'];
     const title = says.filter(Boolean).join('\n');
     if (tile.element.title !== title) tile.element.title = title;
-    const className = ['tile', !project.path && 'all', chosen && 'chosen', project.stopped && 'stopped', project.working && 'working'].filter(Boolean).join(' ');
+    const className = ['tile', chosen && 'chosen', project.stopped && 'stopped', project.working && 'working'].filter(Boolean).join(' ');
     if (tile.element.className !== className) tile.element.className = className;
     tile.element.setAttribute('aria-selected', String(chosen));
     return tile.element;

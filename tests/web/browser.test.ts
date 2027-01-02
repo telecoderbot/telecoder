@@ -78,6 +78,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
 
   const title = () => page.evaluate<string>('document.getElementById("title").textContent');
   const settle = (ms = 100) => new Promise((resolve) => setTimeout(resolve, ms));
+  const goTo = (project: string) => page.evaluate(`document.querySelector('.tile[data-path="${project}"]').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`);
   const topItem = () => page.evaluate<string>(`(() => {
     const pane = document.querySelector('.scroller:not(.away)').getBoundingClientRect();
     const item = [...document.querySelectorAll(".scroller:not(.away) .item")].find((i) => i.getBoundingClientRect().bottom > pane.top + 1);
@@ -87,14 +88,16 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
   it(`switches threads within ${SWITCH_MS} ms`, async () => {
     // Let what is fetched ahead arrive, as it has by the time a person starts.
     await settle(2000);
-    await page.press('0', ['alt'], 'Digit0');
     await page.evaluate('performance.clearMeasures()');
     for (let i = 0; i < THREADS * 2; i++) {
-      await page.press('ArrowDown', ['alt']);
+      // Through the threads of every project.
+      if (i % 10 === 9) await page.press('Tab', ['ctrl']);
+      else await page.press('ArrowDown', ['alt']);
       await settle(40);
     }
     const times = JSON.parse(await page.evaluate<string>(
       'JSON.stringify(performance.getEntriesByName("switch", "measure").map((m) => m.duration))')) as number[];
+    await goTo('/work/mealplan');
     times.sort((a, b) => a - b);
     expect(times.length).toBeGreaterThan(THREADS);
     const [median, slow] = [times[Math.floor(times.length / 2)]!, times[Math.floor(times.length * 0.9)]!];
@@ -132,7 +135,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
   it('goes through projects, and back to the thread you had open in each', async () => {
     const project = () => page.evaluate<string>('document.getElementById("project").textContent');
     const tiles = 'JSON.stringify([...document.querySelectorAll(".tile")].map((t) => t.querySelector(".icon").textContent + " " + t.querySelector(".label").textContent))';
-    expect(JSON.parse(await page.evaluate(tiles))).toEqual(['∗ All', 'Me work/mealplan', 'SO sjs-ops', 'Me old/mealplan']);
+    expect(JSON.parse(await page.evaluate(tiles))).toEqual(['Me work/mealplan', 'SO sjs-ops', 'Me old/mealplan']);
     await page.press('2', ['ctrl'], 'Digit2');
     expect(await project()).toBe('sjs-ops');
     expect(await page.evaluate('document.querySelectorAll(".row").length')).toBe(5);
@@ -151,12 +154,49 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     expect([await project(), await title()]).toEqual(['sjs-ops', 'Thread 18']);
     // Something happens in the last project, and it goes to the top. You stay where you are.
     status.push({ key: '5:23', state: 'waiting', since: Date.now() });
-    await page.until('document.querySelectorAll(".tile")[1].textContent.includes("old/mealplan")');
+    await page.until('document.querySelectorAll(".tile")[0].textContent.includes("old/mealplan")');
     expect([await project(), await title()]).toEqual(['sjs-ops', 'Thread 18']);
     status.length = 0;
-    await page.until('document.querySelectorAll(".tile")[1].textContent.includes("work/mealplan")');
-    await page.press('0', ['alt'], 'Digit0');
+    await page.until('document.querySelectorAll(".tile")[0].textContent.includes("work/mealplan")');
     expect(await title()).toBe('Thread 18');
+  });
+
+  it('keeps the projects scrolled up, as far as the one you are in stays in view', async () => {
+    const project = () => page.evaluate<string>('document.getElementById("project").textContent');
+    const scrolled = () => page.evaluate<number>('document.getElementById("projects").scrollTop');
+    // How far the chosen one is from the bottom edge.
+    const room = () => page.evaluate<number>('Math.round(document.getElementById("projects").getBoundingClientRect().bottom - document.querySelector(".tile.chosen").getBoundingClientRect().bottom)');
+    const mouse = (x: number, y: number) => page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+    await page.press('1', ['ctrl'], 'Digit1');
+    // Room for one and a half.
+    await page.evaluate('document.getElementById("projects").style.height = "100px"');
+    await settle();
+    expect(await scrolled()).toBe(0);
+    await page.press('3', ['ctrl'], 'Digit3');
+    expect(await project()).toBe('old/mealplan');
+    const down = await scrolled();
+    expect(down).toBeGreaterThan(0);
+    expect(await room()).toBe(8);
+    await page.press('2', ['ctrl'], 'Digit2');
+    expect(await scrolled()).toBeLessThan(down);
+    expect(await room()).toBe(8);
+    // It moves to the top, and the list with it.
+    status.push({ key: '5:18', state: 'waiting', since: Date.now() });
+    await page.until('document.querySelector(".tile").classList.contains("chosen")');
+    expect(await scrolled()).toBe(0);
+    status.length = 0;
+    await page.until('!document.querySelector(".tile").classList.contains("chosen")');
+    expect(await room()).toBe(8);
+    // With the mouse you can look further down, until it leaves.
+    await page.press('1', ['ctrl'], 'Digit1');
+    await mouse(40, 50);
+    await page.evaluate('document.getElementById("projects").scrollTop = 60');
+    await settle();
+    expect(await scrolled()).toBe(60);
+    await mouse(600, 300);
+    await settle();
+    expect(await scrolled()).toBe(0);
+    await page.evaluate('document.getElementById("projects").style.height = ""');
   });
 
   it('shows what is added at the end, and holds your place when you read further up', async () => {
@@ -429,7 +469,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     });
     const say = (...entries: object[]) => fs.writeFileSync(path.join(fixture.dir, `chat-feed-${BOT}.json`), JSON.stringify({ entries }));
     const command = { ...entry, id: 3e9, kind: 'command', at: Date.now(), text: '/model', rows: [] };
-    await page.press('0', ['alt'], 'Digit0');
+    await goTo('/work/mealplan');
     await page.press('1', ['alt'], 'Digit1');
     expect(await title()).toBe('Thread 1');
     const last = 'document.querySelector(".scroller:not(.away) .content").lastElementChild';
@@ -479,7 +519,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     });
     const box = 'document.getElementById("message")';
     const waiting = () => page.evaluate<string[]>('[...document.querySelectorAll(".scroller:not(.away) .pending .plain")].map((p) => p.textContent)');
-    await page.press('0', ['alt'], 'Digit0');
+    await goTo('/work/sjs-ops');
     await page.evaluate(`[...document.querySelectorAll('.row')].find((row) => row.textContent.includes('Thread 17')).dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`);
     expect(await title()).toBe('Thread 17');
     await page.press('n', ['ctrl', 'alt']);
@@ -527,9 +567,9 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
     expect(await waiting()).toEqual([]);
     fs.rmSync(fixture.file(OWN));
     fixture.write([...threads, lost]);
-    await page.press('0', ['alt'], 'Digit0');
+    await goTo('/work/mealplan');
     await page.until('document.querySelector(".row:not(.new)").textContent.startsWith("Thread 1")');
-    await page.press('2', ['alt'], 'Digit2');
+    await page.press('1', ['alt'], 'Digit1');
     expect(await title()).toBe('Thread 1');
   }, 15_000);
 
@@ -629,7 +669,7 @@ describe.skipIf(!CHROME)('the web app in a browser', () => {
       await page.evaluate('(() => { document.getElementById("message").select(); document.execCommand("delete"); })()');
     }
     expect(await page.evaluate('[...document.querySelectorAll(".draft")].some((mark) => mark.textContent)')).toBe(false);
-    await page.press('0', ['alt'], 'Digit0');
+    await goTo('/work/mealplan');
     // The refused start is one the browser logs.
     page.errors.length = 0;
   }, 30_000);

@@ -107,9 +107,10 @@ open there.
 - A number on a project says how many of its threads want something from you. It's filled in
   when Claude is stopped until you answer.
 - A ring around the icon means Claude is working there.
-- *All* at the top lists the threads of every project together.
 
 The project with the latest activity is on top. Claude stopping to ask you something counts too.
+When they don't all fit, the column stays scrolled up as far as it goes with the project you're in
+still in view. Scroll down to look for another one, and it goes back up when your mouse leaves it.
 
 Where several bots work in one project, a thread says which bot it's with, by the bot's name in
 Telegram. A name you change in Telegram shows within ten minutes, and the bot keeps it after a restart.
@@ -279,7 +280,7 @@ Press Ctrl+/ for every command and its keys. These are the ones to start with:
 |---|---|
 | Ctrl+Tab, Ctrl+Shift+Tab | Next and previous project. Also Alt+PgDn and Alt+PgUp |
 | Ctrl+Alt+Tab, Ctrl+Alt+Shift+Tab | Next and previous thread in the project. Also Alt+↓ and Alt+↑ |
-| Ctrl+1 to Ctrl+9 | That project. Alt+0 is all of them |
+| Ctrl+1 to Ctrl+9 | That project |
 | Alt+1 to Alt+9 | That thread in the list |
 | Alt+W | Next thread that wants something from you, in any project |
 | Alt+L | Put off what the thread asks you, or bring it back |
